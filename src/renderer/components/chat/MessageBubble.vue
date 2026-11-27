@@ -421,10 +421,18 @@ async function copyMessage(): Promise<void> {
 
 /* P5 挂载点 A：role 行容器（原型 .bubble__role-row :161 形态——flex + gap 8px + margin-bottom
    6px；原 .bubble__role 的 margin-bottom 迁入此行，role 文本样式不变）。 */
+/* p13（2026-11-25）：flex-wrap 收窄态兜底——≤400px 视口下消息列内容宽仅约 80px，而角色行
+   min-content（Claude 45px + gap + 行尾切换钮 pill ~83px，pill 文本 nowrap）≈136px，放不下时
+   气泡被 min-content 顶到 178px → 消息区横向滚动条（A1-1 违约）。允许换行后角色行收缩到
+   pill 自然宽，超窄时由 .swap-pill 的收缩兜底接管；正常宽度（≥300px 列）单行放得下，布局
+   零变化（A5-N1/N2「T 右缘=行右缘」由 margin-left:auto 在任意行内成立）。与 p9 右栏卡片
+   （.subagent-group__body :deep 同款规则，backup-p9-green）一致。 */
 .bubble__role-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  row-gap: 4px;
   margin-bottom: 6px;
 }
 
@@ -432,7 +440,6 @@ async function copyMessage(): Promise<void> {
   font-size: 0.6875rem;
   font-weight: 700;
   text-transform: uppercase;
-  row-gap: 4px;
   opacity: 0.7;
   display: flex;
   align-items: center;
@@ -517,13 +524,6 @@ async function copyMessage(): Promise<void> {
   font-size: 0.6875rem;
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
-}
-
-/* C6：中断回合脚注「已中断」字样（fail 语义色 + 加粗，与 ToolCallBlock ✗ 已中断同族）。 */
-.bubble__meta-interrupted {
-  color: var(--color-fail-strong);
-  font-weight: 600;
-}
   white-space: nowrap;
 }
 
@@ -549,6 +549,13 @@ async function copyMessage(): Promise<void> {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* C6：中断回合脚注「已中断」字样（fail 语义色 + 加粗，与 ToolCallBlock ✗ 已中断同族）。 */
+.bubble__meta-interrupted {
+  color: var(--color-fail-strong);
+  font-weight: 600;
+}
 
 .bubble__meta-clock {
   width: 0.75rem;
