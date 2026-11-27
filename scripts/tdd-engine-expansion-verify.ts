@@ -35,8 +35,8 @@
 //             （csrf 响应解析纯函数面；W2a 点新增）
 //   EX-P2A-2b csrf 响应失败形态 → null：非 JSON / headerName 缺失 / token 缺失或非字符串
 //             （不静默空值——调用方按引擎失败降级，不发畸形请求）
-//   EX-P2A-2c alibabaTranslateFields csrf 请求装配固定向量：query/srcLang=en/tgtLang=zh/
-//             _csrf=<token>/domain=general 五字段固定序
+//   EX-P2A-2c alibabaTranslateFields csrf 请求装配固定向量：query/srcLang=按段落类型/tgtLang=zh/
+//             _csrf=<token>/domain=general 五字段固定序（源语言期望按 translationSourceHint 取，C2）
 //   EX-P2A-2d buildMultipartBody 组装固定输入 → body 含五字段且无占位残留；boundary 隔离
 //             可测（参数注入固定 boundary → 精确帧结构：每字段一个 part + 终止符）
 //   EX-P2A-2e extractAlibabaTranslateText 固定向量：{success:true,data:{translateText}} → 译文
@@ -51,7 +51,7 @@
 //             组合装配 qqAutoTranslationPayload(parse ?? [整段]) → text_list=['', 整段, '']
 //             （整段单句兜底契约钉的纯函数面）
 //   EX-P2B-2d qqAutoTranslationPayload 装配固定向量：text_list=['']+分句+[''] 首尾空串、
-//             source.lang=en、target.lang=zh（lang 字面钉，RB-MT-T11 qq 面）
+//             source.lang=按段落类型、target.lang=zh（lang 字面钉，RB-MT-T11 qq 面；C2 查表取期望）
 //   EX-P2B-3  extractQqTranslation 去首尾空串拼接固定向量：['','句1','句2',''] → '句1句2'
 //             （首尾空串去除、正文逐字保全；评审 P2-6）
 //   EX-P2B-5  extractQqTranslation 全空串拼接 → null（空译文 ≠ 成功态，纯函数面）
@@ -61,8 +61,9 @@
 //             12544646d89537920c4c69ced977b2d7（出卷独立计算留痕，不触网可复算）+
 //             from+to 拼接序敏感面 + secretCode 参数敏感面 + secretCode「109984457」常量
 //             内建结构面（W2c 点新增）
-//   EX-P2C-3  sogouTranslateForm form 装配固定向量：8 字段固定序（from=en/to=zh-CHS/text/
-//             uuid/s/client=pc/fr=browser_pc/needQc=1）+ to=zh-CHS 字面钉（RB-MT-T11 sogou 面）
+//   EX-P2C-3  sogouTranslateForm form 装配固定向量：8 字段固定序（from=按段落类型/to=zh-CHS/text/
+//             uuid/s/client=pc/fr=browser_pc/needQc=1）+ to=zh-CHS 字面钉（RB-MT-T11 sogou 面；
+//             源语言期望按 translationSourceHint 取，C2）
 //   EX-P2C-4  extractSogouTranslation status≠0 → null（纯函数面；含 r2-F 收紧形态：
 //             status:''/null 一律判失败——Number('')/Number(null) 归一 0 缝隙封堵，与 junk
 //             非数字串同向；status:0 仍正常解析）
@@ -78,9 +79,9 @@
 //   EX-P2D-2b youdaoKeyQuery key 接口查询装配固定向量：15 字段固定序（keyid/mysticTime/sign/client/
 //             product/appVersion/vendor/keyfrom/pointParam/yduuid/mid/screen/model/network/abtest；
 //             sign 字段即 EX-P2D-2① 固定向量）
-//   EX-P2D-2c youdaoTranslateForm 翻译 POST form 装配固定向量：20 字段固定序（i/from=en/to=zh-CHS/
-//             dictResult=true/useTerm=false + keyid=webfanyi 载荷 15 字段；sign 字段即 EX-P2D-2②；
-//             to=zh-CHS 字面钉 = RB-MT-T11 youdao 面）
+//   EX-P2D-2c youdaoTranslateForm 翻译 POST form 装配固定向量：20 字段固定序（i/from=按段落类型/
+//             to=zh-CHS/dictResult=true/useTerm=false + keyid=webfanyi 载荷 15 字段；sign 字段即
+//             EX-P2D-2②；to=zh-CHS 字面钉 = RB-MT-T11 youdao 面；源语言期望按 translationSourceHint 取，C2）
 //   EX-P2D-2d 内建常量结构面：keyid 'webfanyi-key-getter-2025' / default key 实值 'yU5nT5dK3eZ1pI4j' /
 //             decodeKey/decodeIv 'ydsecret://…' 兜底常量字面在 engines 源码（P2-3 常量内建；实值
 //             = 2026-11-22 真网实测，申报见 W2d 申报段）
@@ -415,7 +416,7 @@ interface AlibabaCsrfLike {
   token: string;
 }
 type ParseAlibabaCsrfResponse = (body: string) => AlibabaCsrfLike | null;
-/** csrf 请求装配：五字段固定序（query/srcLang=en/tgtLang=zh/_csrf/domain=general）。 */
+/** csrf 请求装配：五字段固定序（query/srcLang=按段落类型/tgtLang=zh/_csrf/domain=general）。 */
 type AlibabaTranslateFields = (segment: string, csrfToken: string) => Array<[string, string]>;
 /** multipart body 组装：boundary 参数注入（隔离可测）；帧结构 = 每字段一个 part + 终止符。 */
 type BuildMultipartBody = (fields: Array<[string, string]>, boundary: string) => string;
@@ -437,7 +438,7 @@ interface QqSplitPayloadLike {
 type QqSplitPayloadFn = (segment: string, clientKey: string) => QqSplitPayloadLike;
 /** 分句解析：sentence_list start/len 切原 text → 分句数组；缺失/空/要素残缺 → null（调用方整段单句兜底）。 */
 type ParseQqSentenceList = (parsed: unknown) => string[] | null;
-/** auto_translation 请求装配：text_list=['']+分句+[''] 首尾空串、source.lang=en、target.lang=zh。 */
+/** auto_translation 请求装配：text_list=['']+分句+[''] 首尾空串、source.lang=按段落类型、target.lang=zh。 */
 interface QqAutoTranslationPayloadLike {
   header: { fn: string; client_key: string };
   type: string;
@@ -1318,6 +1319,9 @@ async function main(): Promise<void> {
   console.log('=== E1 · bing 会话解析纯函数组（W1 点创建） ===');
   const mod = loadEngines();
   const parse = mod.parseBingSessionHtml as ParseBingSessionHtml | undefined;
+  // C2（2026-11-23 批次 p3）：固定向量的源语言期望改按 translationSourceHint(kind, 向量文本) 取——
+  // 向量文本不含汉字 → 表定值（N1 真网复测，C2-PIN 另钉）；含汉字 → 'en'（与改前一致）。
+  const hint = mod.translationSourceHint as ((kind: string, text: string) => string) | undefined;
 
   await runCheck('EX-P1-12 parseBingSessionHtml 导出且可独立调用（提纯契约本体；未导出 = 红）', () => {
     assert.equal(typeof parse, 'function', 'parseBingSessionHtml 未导出（页面→会话三件套未提为可测纯函数）');
@@ -1420,15 +1424,17 @@ async function main(): Promise<void> {
     assert.equal(parseAlibabaCsrf!('{"headerName":"","token":"t"}'), null, 'headerName 空串应返回 null');
   });
 
-  await runCheck('EX-P2A-2c alibabaTranslateFields csrf 请求装配固定向量：五字段固定序（query/srcLang=en/tgtLang=zh/_csrf/domain=general）', () => {
+  await runCheck('EX-P2A-2c alibabaTranslateFields csrf 请求装配固定向量：五字段固定序（query/srcLang=按段落类型/tgtLang=zh/_csrf/domain=general）', () => {
     assert.equal(typeof alibabaFields, 'function', 'alibabaTranslateFields 未导出（csrf 请求装配未提为可测纯函数）');
+    assert.equal(typeof hint, 'function', 'translationSourceHint 未导出（C2 查表函数缺失）');
     const fields = alibabaFields!('hello world', 'tok-e1-alibaba');
     // vm 侧产物跨 realm 原型 ≠ 宿主（tdd-message-translate 卷头注陷阱先例）——JSON.stringify 字面比对。
+    // srcLang 期望按 translationSourceHint('alibaba-web', 向量文本) 取（C2：不含汉字 → 表定值）。
     assert.equal(
       JSON.stringify(fields),
       JSON.stringify([
         ['query', 'hello world'],
-        ['srcLang', 'en'],
+        ['srcLang', hint!('alibaba-web', 'hello world')],
         ['tgtLang', 'zh'],
         ['_csrf', 'tok-e1-alibaba'],
         ['domain', 'general'],
@@ -1451,9 +1457,10 @@ async function main(): Promise<void> {
         + '--e1fixedboundary--\r\n',
       'multipart 帧结构固定向量不符（boundary 帧面漂移）',
     );
-    // 全五字段装配面：body 含 query=<文本>/srcLang=en/tgtLang=zh/_csrf=<token>/domain=general
+    // 全五字段装配面：body 含 query=<文本>/srcLang=按段落类型/tgtLang=zh/_csrf=<token>/domain=general
+    // （srcLang 期望按 translationSourceHint 取：向量文本含汉字 → 'en'，C2）
     const full = buildMultipart!(alibabaFields!('你好原文', 'tok-e1-alibaba'), 'e1fullboundary');
-    for (const [k, v] of [['query', '你好原文'], ['srcLang', 'en'], ['tgtLang', 'zh'], ['_csrf', 'tok-e1-alibaba'], ['domain', 'general']] as Array<[string, string]>) {
+    for (const [k, v] of [['query', '你好原文'], ['srcLang', hint!('alibaba-web', '你好原文')], ['tgtLang', 'zh'], ['_csrf', 'tok-e1-alibaba'], ['domain', 'general']] as Array<[string, string]>) {
       assert.ok(full.includes(`name="${k}"`), `multipart body 缺字段 ${k}`);
       assert.ok(full.includes(`\r\n\r\n${v}\r\n`), `multipart body 字段 ${k} 值不在位：${v}`);
     }
@@ -1566,22 +1573,25 @@ async function main(): Promise<void> {
     );
   });
 
-  await runCheck('EX-P2B-2d qqAutoTranslationPayload 装配固定向量：text_list=[\u0027\u0027]+分句+[\u0027\u0027] 首尾空串、source.lang=en、target.lang=zh', () => {
+  await runCheck('EX-P2B-2d qqAutoTranslationPayload 装配固定向量：text_list=[\u0027\u0027]+分句+[\u0027\u0027] 首尾空串、source.lang=按段落类型、target.lang=zh', () => {
     assert.equal(typeof qqAutoPayload, 'function', 'qqAutoTranslationPayload 未导出（text_list 装配未提为可测纯函数）');
+    assert.equal(typeof hint, 'function', 'translationSourceHint 未导出（C2 查表函数缺失）');
     const payload = qqAutoPayload!(['句1', '句2'], 'ck-e1-qq');
+    // source.lang 期望按 translationSourceHint('qq-transmart', 句列拼接文本) 取（C2：含汉字 → en）
+    const qqHint = hint!('qq-transmart', '句1句2');
     assert.equal(
       JSON.stringify(payload),
       JSON.stringify({
         header: { fn: 'auto_translation', client_key: 'ck-e1-qq' },
         type: 'plain',
         model_category: 'normal',
-        source: { lang: 'en', text_list: ['', '句1', '句2', ''] },
+        source: { lang: qqHint, text_list: ['', '句1', '句2', ''] },
         target: { lang: 'zh' },
       }),
       `auto_translation 装配固定向量不符：${JSON.stringify(payload)}`,
     );
-    // lang 字面钉（RB-MT-T11 qq 面）：source.lang=en、target.lang=zh（非 zh-CN/zh-Hans 漂移）
-    assert.equal(payload.source.lang, 'en', 'source.lang 字面漂移（契约 = en）');
+    // lang 字面钉（RB-MT-T11 qq 面）：source.lang=按段落类型取值、target.lang=zh（非 zh-CN/zh-Hans 漂移）
+    assert.equal(payload.source.lang, qqHint, 'source.lang 字面漂移（契约 = 按段落类型查表值）');
     assert.equal(payload.target.lang, 'zh', 'target.lang 字面漂移（契约 = zh）');
     assert.equal(payload.header.fn, 'auto_translation', 'header.fn 字面漂移（契约 = auto_translation）');
     assert.equal(
@@ -1642,14 +1652,16 @@ async function main(): Promise<void> {
     assert.ok(enginesSrc.includes("'109984457'"), 'secretCode 109984457 字面不在 engines 源码（常量未内建）');
   });
 
-  await runCheck('EX-P2C-3 sogouTranslateForm form 装配固定向量：8 字段固定序（from=en/to=zh-CHS/text/uuid/s/client=pc/fr=browser_pc/needQc=1）+ to=zh-CHS 字面钉', () => {
+  await runCheck('EX-P2C-3 sogouTranslateForm form 装配固定向量：8 字段固定序（from=按段落类型/to=zh-CHS/text/uuid/s/client=pc/fr=browser_pc/needQc=1）+ to=zh-CHS 字面钉', () => {
     assert.equal(typeof sogouForm, 'function', 'sogouTranslateForm 未导出（form 装配未提为可测纯函数）');
+    assert.equal(typeof hint, 'function', 'translationSourceHint 未导出（C2 查表函数缺失）');
     const form = sogouForm!('hello world', 'e1-sign', 'e1-uuid');
     // vm 侧产物跨 realm 原型 ≠ 宿主（qq 组 2c 先例）——JSON.stringify 字面比对。
+    // from 期望按 translationSourceHint('sogou-web', 向量文本) 取（C2：不含汉字 → 表定值）。
     assert.equal(
       JSON.stringify(form),
       JSON.stringify([
-        ['from', 'en'],
+        ['from', hint!('sogou-web', 'hello world')],
         ['to', 'zh-CHS'],
         ['text', 'hello world'],
         ['uuid', 'e1-uuid'],
@@ -1662,7 +1674,7 @@ async function main(): Promise<void> {
     );
     // 目标语言字面钉（RB-MT-T11 sogou 面）：to 恰为 'zh-CHS'（非 zh/zh-CN/zh-Hans 漂移）
     assert.equal(form[1]?.[1], 'zh-CHS', 'to 字面漂移（契约 = zh-CHS）');
-    assert.equal(form[0]?.[1], 'en', 'from 字面漂移（契约 = en）');
+    assert.equal(form[0]?.[1], hint!('sogou-web', 'hello world'), 'from 字面漂移（契约 = 按段落类型查表值）');
     // uuid/sign 注入透传面：调用方注入什么就装什么（会话级 uuid 与 sign 由会话侧装配）
     assert.equal(form[3]?.[1], 'e1-uuid', 'uuid 未透传进 form');
     assert.equal(form[4]?.[1], 'e1-sign', 'sign 未透传进 form（s 字段）');
@@ -1778,12 +1790,14 @@ async function main(): Promise<void> {
 
   await runCheck('EX-P2D-2c youdaoTranslateForm 翻译 POST form 装配固定向量：20 字段固定序 + sign 字段即 EX-P2D-2② + to=zh-CHS 字面钉（RB-MT-T11 youdao 面）', () => {
     assert.equal(typeof youdaoTranslateFormFn, 'function', 'youdaoTranslateForm 未导出（翻译 form 装配未提为可测纯函数）');
+    assert.equal(typeof hint, 'function', 'translationSourceHint 未导出（C2 查表函数缺失）');
     const form = youdaoTranslateFormFn!('hello world', '1700000000001', '0123456789abcdef');
+    // from 期望按 translationSourceHint('youdao-web', 向量文本) 取（C2：不含汉字 → 表定值）。
     assert.equal(
       JSON.stringify(form),
       JSON.stringify([
         ['i', 'hello world'],
-        ['from', 'en'],
+        ['from', hint!('youdao-web', 'hello world')],
         ['to', 'zh-CHS'],
         ['dictResult', 'true'],
         ['useTerm', 'false'],
@@ -1807,7 +1821,7 @@ async function main(): Promise<void> {
     );
     // 目标语言字面钉（RB-MT-T11 youdao 面）：to 恰为 'zh-CHS'（非 zh/zh-CN/zh-Hans 漂移）
     assert.equal(form[2]?.[1], 'zh-CHS', 'to 字面漂移（契约 = zh-CHS）');
-    assert.equal(form[1]?.[1], 'en', 'from 字面漂移（契约 = en）');
+    assert.equal(form[1]?.[1], hint!('youdao-web', 'hello world'), 'from 字面漂移（契约 = 按段落类型查表值）');
     // 载荷面：keyid=webfanyi（≠ key 接口的 webfanyi-key-getter-2025——第二步换 keyid 面）
     assert.equal(form[5]?.[1], 'webfanyi', 'translate 载荷 keyid 字面漂移（契约 = webfanyi）');
     assert.equal(form[0]?.[1], 'hello world', '段文本未透传进 i 字段');
@@ -2182,7 +2196,7 @@ async function main(): Promise<void> {
           };
         }
       ).createWebMtEngineGroup(config, {});
-      const r = await group.translateSegment('甲'.repeat(80), new AbortController().signal);
+      const r = await group.translateSegment('a'.repeat(80), new AbortController().signal);
       assert.ok(r.ok, `存量 proxyUrl 在场时直连翻译应成功：${r.error}`);
       assert.equal(r.text, 'p8 直连译文', `译文不符：${r.text}`);
       assert.equal(sentinel.connects.length, 0, `哨兵捕获 CONNECT（buildEngine 仍消费存量 proxyUrl = 回归）：${sentinel.connects.join(',')}`);
@@ -2218,7 +2232,7 @@ async function main(): Promise<void> {
         },
         {},
       );
-      const r = await group.translateSegment('甲'.repeat(80), new AbortController().signal);
+      const r = await group.translateSegment('a'.repeat(80), new AbortController().signal);
       assert.ok(r.ok, `env 代理隧道翻译未成功：${r.error}`);
       assert.equal(r.text, 'p8 隧道译文', `译文不符：${r.text}`);
       // keepAlive 隧道：页面 GET 与 ttranslatev3 POST 复用同一条 env 代理隧道 socket（1 次 CONNECT）
@@ -2914,9 +2928,9 @@ async function main(): Promise<void> {
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'sogou-web', kind: 'sogou-web', enabled: true, order: 0 }]);
-      const r = await group.translateSegment('sogou 两步链'.repeat(6), new AbortController().signal);
+      const r = await group.translateSegment('sogou-stp'.repeat(6), new AbortController().signal);
       assert.ok(r.ok, `两步链应出译文：${r.error}`);
-      assert.equal(r.text, 'sogou 两步链'.repeat(6), '译文应为 data.translate.dit 回显');
+      assert.equal(r.text, 'sogou-stp'.repeat(6), '译文应为 data.translate.dit 回显');
       assert.equal(countCaptured(tlsFix.captured, '/api/transpc/text/result'), 1, `result POST 应恰 1 次，实得 ${countCaptured(tlsFix.captured, '/api/transpc/text/result')}`);
     } finally {
       e1SetLoopbackRedirect({});
@@ -2930,8 +2944,8 @@ async function main(): Promise<void> {
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'sogou-web', kind: 'sogou-web', enabled: true, order: 0 }]);
-      const r1 = await group.translateSegment('预热复用甲'.repeat(6), new AbortController().signal);
-      const r2 = await group.translateSegment('预热复用乙'.repeat(6), new AbortController().signal);
+      const r1 = await group.translateSegment('warmA'.repeat(6), new AbortController().signal);
+      const r2 = await group.translateSegment('warmB'.repeat(6), new AbortController().signal);
       assert.ok(r1.ok && r2.ok, `两段应成功：${r1.error ?? ''}/${r2.error ?? ''}`);
       assert.equal(countCaptured(tlsFix.captured, '/text'), 1, `/text GET 应恰 1 次，实得 ${countCaptured(tlsFix.captured, '/text')}`);
       assert.ok(countCaptured(tlsFix.captured, '/api/transpc/text/result') >= 2, 'result POST 应 ≥2 次');
@@ -2950,8 +2964,8 @@ async function main(): Promise<void> {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'sogou-web', kind: 'sogou-web', enabled: true, order: 0 }]);
       const [ra, rb] = await Promise.all([
-        group.translateSegment('并发甲'.repeat(6), new AbortController().signal),
-        group.translateSegment('并发乙'.repeat(6), new AbortController().signal),
+        group.translateSegment('cgA'.repeat(6), new AbortController().signal),
+        group.translateSegment('cgB'.repeat(6), new AbortController().signal),
       ]);
       assert.ok(ra.ok, `并发段甲应成功：${ra.error}`);
       assert.ok(rb.ok, `并发段乙应成功：${rb.error}`);
@@ -2974,7 +2988,7 @@ async function main(): Promise<void> {
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'sogou-web', kind: 'sogou-web', enabled: true, order: 0, endpoint: 'dirty-e1.invalid' }]);
-      const r = await group.translateSegment('脏值不消费'.repeat(6), new AbortController().signal);
+      const r = await group.translateSegment('dirty'.repeat(6), new AbortController().signal);
       assert.ok(r.ok, `endpoint 脏值不应影响出站：${r.error}`);
       assert.ok((e1LoopbackRedirectState.hits.get('fanyi.sogou.com') ?? 0) >= 1, '出站未命中出厂域 fanyi.sogou.com');
       assert.ok(!e1LoopbackRedirectState.seen.has('dirty-e1.invalid'), '出站请求打到 endpoint 脏值主机（P1-5 违约行为证据）');
@@ -2996,9 +3010,9 @@ async function main(): Promise<void> {
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'youdao-web', kind: 'youdao-web', enabled: true, order: 0 }]);
-      const r = await group.translateSegment('五步链甲'.repeat(6), new AbortController().signal);
+      const r = await group.translateSegment('five'.repeat(6), new AbortController().signal);
       assert.ok(r.ok, `五步链应出译文：${r.error}`);
-      assert.equal(r.text, '五步链甲'.repeat(6), '译文应为解密后 tgt 拼接回显');
+      assert.equal(r.text, 'five'.repeat(6), '译文应为解密后 tgt 拼接回显');
       assert.equal(countCapturedExact(tlsFix.captured, '/webtranslate'), 2, `webtranslate POST 应恰 2（失效 1 + 重试 1），实得 ${countCapturedExact(tlsFix.captured, '/webtranslate')}`);
       assert.ok(countCaptured(tlsFix.captured, '/dict/translation-website/') >= 1, 'js 步骤未发生（五步链 js 步缺失）');
       assert.equal(countCaptured(tlsFix.captured, '/webtranslate/key'), 2, `key 步骤应恰 2（冷启 1 + 重取 1），实得 ${countCaptured(tlsFix.captured, '/webtranslate/key')}`);
@@ -3014,8 +3028,8 @@ async function main(): Promise<void> {
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'youdao-web', kind: 'youdao-web', enabled: true, order: 0 }]);
-      const r1 = await group.translateSegment('密钥复用甲'.repeat(6), new AbortController().signal);
-      const r2 = await group.translateSegment('密钥复用乙'.repeat(6), new AbortController().signal);
+      const r1 = await group.translateSegment('keysA'.repeat(6), new AbortController().signal);
+      const r2 = await group.translateSegment('keysB'.repeat(6), new AbortController().signal);
       assert.ok(r1.ok && r2.ok, `两段应成功：${r1.error ?? ''}/${r2.error ?? ''}`);
       assert.equal(countCapturedExact(tlsFix.captured, '/'), 1, `页面 GET 应恰 1 次，实得 ${countCapturedExact(tlsFix.captured, '/')}`);
       assert.equal(countCaptured(tlsFix.captured, '/webtranslate/key'), 1, `key GET 应恰 1 次（密钥会话缓存），实得 ${countCaptured(tlsFix.captured, '/webtranslate/key')}`);
@@ -3038,11 +3052,11 @@ async function main(): Promise<void> {
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'youdao-web', kind: 'youdao-web', enabled: true, order: 0 }]);
-      const r1 = await group.translateSegment('整链重取甲'.repeat(6), new AbortController().signal);
-      const r2 = await group.translateSegment('整链重取乙'.repeat(6), new AbortController().signal);
+      const r1 = await group.translateSegment('rfshA'.repeat(6), new AbortController().signal);
+      const r2 = await group.translateSegment('rfshB'.repeat(6), new AbortController().signal);
       assert.ok(r1.ok, `首段应成功：${r1.error}`);
       assert.ok(r2.ok, `整链重取后重试应成功：${r2.error}`);
-      assert.equal(r2.text, '整链重取乙'.repeat(6), '重试译文不符');
+      assert.equal(r2.text, 'rfshB'.repeat(6), '重试译文不符');
       assert.equal(countCaptured(fixA.captured, '/webtranslate/key'), 2, `key GET 总数应恰 2（整链重取恰一次），实得 ${countCaptured(fixA.captured, '/webtranslate/key')}`);
       assert.equal(countCapturedExact(fixA.captured, '/'), 2, `页面 GET 总数应恰 2，实得 ${countCapturedExact(fixA.captured, '/')}`);
       assert.equal(countCaptured(fixA.captured, '/dict/translation-website/'), 1, `js GET 应恰 1（仅重取链路），实得 ${countCaptured(fixA.captured, '/dict/translation-website/')}`);
@@ -3059,7 +3073,7 @@ async function main(): Promise<void> {
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'youdao-web', kind: 'youdao-web', enabled: true, order: 0 }]);
-      const r = await group.translateSegment('仍失败丙'.repeat(6), new AbortController().signal);
+      const r = await group.translateSegment('fail'.repeat(6), new AbortController().signal);
       assert.equal(r.ok, false, '重试仍失败应以失败形态终结');
       assert.equal(countCaptured(fixB.captured, '/webtranslate/key'), 2, `失败形态 key GET 应恰 2（不放大），实得 ${countCaptured(fixB.captured, '/webtranslate/key')}`);
       assert.equal(countCapturedExact(fixB.captured, '/webtranslate'), 2, `失败形态 POST 应恰 2，实得 ${countCapturedExact(fixB.captured, '/webtranslate')}`);
@@ -3080,7 +3094,7 @@ async function main(): Promise<void> {
     let gated = false;
     setTimeout(() => { if (!gated) { gated = true; openGate(); } }, 2000).unref();
     st.webResponder = async (_n, form) => {
-      const marker = typeof form.i === 'string' && form.i.includes('并发甲') ? '甲' : typeof form.i === 'string' && form.i.includes('并发乙') ? '乙' : '';
+      const marker = typeof form.i === 'string' && form.i.includes('cgA') ? 'A' : typeof form.i === 'string' && form.i.includes('cgB') ? 'B' : '';
       if (marker && !segSeen.has(marker)) {
         segSeen.add(marker);
         if (segSeen.size >= 2 && !gated) { gated = true; openGate(); }
@@ -3094,11 +3108,11 @@ async function main(): Promise<void> {
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'youdao-web', kind: 'youdao-web', enabled: true, order: 0 }]);
-      const warm = await group.translateSegment('单飞预热'.repeat(6), new AbortController().signal);
+      const warm = await group.translateSegment('warm'.repeat(6), new AbortController().signal);
       assert.ok(warm.ok, `预热段应成功：${warm.error}`);
       const [ra, rb] = await Promise.all([
-        group.translateSegment('并发甲'.repeat(6), new AbortController().signal),
-        group.translateSegment('并发乙'.repeat(6), new AbortController().signal),
+        group.translateSegment('cgA'.repeat(6), new AbortController().signal),
+        group.translateSegment('cgB'.repeat(6), new AbortController().signal),
       ]);
       assert.ok(ra.ok, `并发段甲应继续：${ra.error}`);
       assert.ok(rb.ok, `并发段乙应继续：${rb.error}`);
@@ -3125,10 +3139,10 @@ async function main(): Promise<void> {
         { id: 'bing-web', kind: 'bing-web', enabled: true, order: 1, endpoint: `127.0.0.1:${bingFix.port}` },
       ]);
       const started = Date.now();
-      const r = await group.translateSegment('冷链降级'.repeat(6), new AbortController().signal);
+      const r = await group.translateSegment('cool'.repeat(6), new AbortController().signal);
       const elapsed = Date.now() - started;
       assert.ok(r.ok, `冷链挂起后组应降级 bing 出译文：${r.error}`);
-      assert.equal(r.text, '冷链降级'.repeat(6), '接管译文应为 bing 回显');
+      assert.equal(r.text, 'cool'.repeat(6), '接管译文应为 bing 回显');
       assert.equal([...r.tried].join(','), 'youdao-web,bing-web', `尝试序不符（跨 realm 原型陷阱——join 字面比对）：${r.tried.join(',')}`);
       assert.ok(elapsed < 9000, `应在尝试超时内终结（实耗 ${elapsed}ms）`);
       assert.equal(countCapturedExact(hangFix.captured, '/'), 1, `冷链页面尝试应恰 1 次（超时即失败降级，不放大），实得 ${countCapturedExact(hangFix.captured, '/')}`);

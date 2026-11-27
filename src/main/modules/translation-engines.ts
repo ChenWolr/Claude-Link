@@ -40,6 +40,7 @@ import {
   TRANSLATION_ENGINE_429_COOLDOWN_MS,
   TRANSLATION_RESPONSE_MAX_BYTES,
   DEFAULT_BING_WEB_DOMAIN,
+  hasHanChars,
 } from '../../shared/translation-core';
 import type { TranslationConfig, TranslationEngineConfig } from '../../shared/types/config';
 
@@ -387,14 +388,48 @@ function md5Hex(input: string): string {
 // ── bing-web（cn.bing.com 抓 IG+data-iid+params_AbusePrevention 三件套（parseBingSessionHtml
 //  提纯）→ ttranslatev3；key=数组[0]/token=数组[1] 语义（09 §2 差异1，2026-11-22 复活根因）；
 //  会话模块级缓存 + 失效重抓一次 + 重抓并发单飞（EX-P1-10，round-002 C-1 补钉——与 qq/sogou/
-//  youdao 会话单飞同形态）；>1000 字符句末子切拼接；translations[0].text；简中字面
-//  to=zh-Hans） ──
+//  youdao 会话单飞同形态）；>1000 字符句末子切拼接；translations[0].text；源语言 fromLang 按
+//  段落类型取提示（C2 查表）；简中字面 to=zh-Hans） ──
 
 /** 统一浏览器 UA（全部引擎 HTTP 默认头——node http 默认无 UA 会被反爬 302/风控；bing 的
  *  fetchBingToken 与 ttranslatev3 两请求上下文一致防滥用漂移。Chrome 桌面形态字面，
  *  P1-C 起由 bing 专用常量更名扩面为全局默认；2026-11-22 随 bing 复活配方升 Chrome/141
  *  （09 §2 差异4：UA 版本段过旧属真网风控形态，整配方口径一致）。 */
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
+
+// ── C2 源语言提示（2026-11-23 批次；契约 00 §C2-1/C2-7）──
+// 段内不含汉字（纯外语）→ 引擎自动识别源语言；段内含汉字（中英混排）→ 沿用「按英语处理」
+// 的提示（引擎保留中文、把英文译成中文）。noHan 值为真网探测定值（探测表见实施报告，
+// 以重测为准）；目标语言字面一律不经此表（to/tgtLang/target.lang 保持既有契约钉）。
+
+/** 各引擎的源语言提示，按段落类型分两类（2026-11-23 批次 C2）：
+ *  noHan = 段内不含汉字（纯外语）→ 引擎自动识别；
+ *  hasHan = 段内含汉字（中英混排）→ 按英语处理：引擎保留中文、把英文译成中文。
+ *  noHan 值为 2026-11-24 真网探测定值（探测表见实施报告，以重测为准）；适配器在调用时查表。
+ *  qq-transmart 为候选耗尽回落：auto 写法对俄文确定性 ret_code≠succ、en 写法对纯假名日文
+ *  原样返回（两者各 8/9），按 N1 复测规则回落现状 en——该引擎的日/俄语种仍译不出，组内降级接管。 */
+export const TRANSLATION_SOURCE_HINT: Record<TranslationEngineConfig['kind'], { noHan: string; hasHan: string }> = {
+  'bing-web': { noHan: 'auto-detect', hasHan: 'en' },
+  'alibaba-web': { noHan: 'auto', hasHan: 'en' },
+  'qq-transmart': { noHan: 'en', hasHan: 'en' },
+  'sogou-web': { noHan: 'auto', hasHan: 'en' },
+  'youdao-web': { noHan: 'AUTO', hasHan: 'en' },
+};
+
+/** 不能处理含汉字段的引擎（2026-11-23 真网实测：搜狗把含中文的段落译成英文，有道丢内容）。
+ *  含汉字段不送给它们，也不计入尝试数与冷却（契约 C2-2）。 */
+export const TRANSLATION_HAS_HAN_UNSUPPORTED: ReadonlySet<TranslationEngineConfig['kind']> =
+  new Set<TranslationEngineConfig['kind']>(['sogou-web', 'youdao-web']);
+
+/** 取某引擎处理某段文本时应使用的源语言提示。 */
+export function translationSourceHint(kind: TranslationEngineConfig['kind'], text: string): string {
+  return hasHanChars(text) ? TRANSLATION_SOURCE_HINT[kind].hasHan : TRANSLATION_SOURCE_HINT[kind].noHan;
+}
+
+/** 引擎能否处理该段：含汉字段不送 TRANSLATION_HAS_HAN_UNSUPPORTED 里的引擎。 */
+export function engineSupportsSegment(kind: TranslationEngineConfig['kind'], text: string): boolean {
+  return !(TRANSLATION_HAS_HAN_UNSUPPORTED.has(kind) && hasHanChars(text));
+}
 
 interface BingTokenCache {
   host: string;
@@ -522,7 +557,7 @@ async function bingOneChunk(
   // 09 §2 差异2——旧 5023 硬编码 + 自增删除）。
   const url = `https://${host}/ttranslatev3?isVertical=1&IG=${encodeURIComponent(cache.ig)}&IID=translator.${cache.iid}`;
   const form = new URLSearchParams({
-    fromLang: 'en',
+    fromLang: translationSourceHint('bing-web', chunk),
     to: 'zh-Hans',
     text: chunk,
     // 09 §2 差异3：现行 payload 字段（缺省 = 真网形态异常面）。
@@ -585,7 +620,7 @@ function makeBingWeb(ctx: AdapterCtx): RealAdapter {
 // ── alibaba-web（translate.alibaba.com 三步：①页面预热取会话 cookie → ②GET
 //  /api/translate/csrftoken 得顶层 {headerName,token}（解析实际响应形态，翻译请求以响应给的
 //  headerName 携带 token——不硬编码头名）→ ③multipart POST /api/translate/text，表单字段
-//  query/srcLang=en/tgtLang=zh/_csrf=<token>/domain=general；仓库 HTTP 助手只有 urlencoded
+//  query/srcLang=按段落类型/tgtLang=zh/_csrf=<token>/domain=general；仓库 HTTP 助手只有 urlencoded
 //  形态，multipart body 零依赖手搓 boundary（buildMultipartBody 纯函数）；响应取
 //  data.translateText）。csrf 会话级缓存（模块级变量，与 bing token 缓存同形态；TTL 30 分钟级）
 //  + 翻译失败重取一次（30 分钟边界竞态以「失败一次即重取」兜底，对齐 bing token 重抓先例）
@@ -632,7 +667,7 @@ export function parseAlibabaCsrfResponse(body: string): AlibabaCsrfParts | null 
 export function alibabaTranslateFields(segment: string, csrfToken: string): Array<[string, string]> {
   return [
     ['query', segment],
-    ['srcLang', 'en'],
+    ['srcLang', translationSourceHint('alibaba-web', segment)],
     ['tgtLang', 'zh'],
     ['_csrf', csrfToken],
     ['domain', 'general'],
@@ -791,7 +826,7 @@ function makeAlibabaWeb(ctx: AdapterCtx): RealAdapter {
 //  Cookie: client_key=…（值 encodeURIComponent——client_key 含空格）携带、预热 cookie 同头随行
 //  → ③POST /api/imt body fn=text_analysis 分句（响应 sentence_list 的 start/len 切原 text 得
 //  分句；sentence_list 缺失/空时整段作单句兜底——契约钉）→ ④POST /api/imt body fn=auto_translation
-//  （source.text_list=['']+分句+[''] 首尾空串、source.lang=en、target.lang=zh）→ ⑤响应
+//  （source.text_list=['']+分句+[''] 首尾空串、source.lang=按段落类型、target.lang=zh）→ ⑤响应
 //  auto_translation 数组去首尾空串后拼接为译文。失败形态：ret_code≠succ / auto_translation
 //  缺失/空 → 引擎失败降级。固定多主机协议不消费 entry.endpoint（评审 P1-5，sanitize 剥离在后点
 //  统一做）；>5000 字符防御性子切（评审 P3-2：正常路径不可达——上游切段硬顶 1200）。会话缓存
@@ -858,7 +893,8 @@ export function parseQqSentenceList(parsed: unknown): string[] | null {
 
 /**
  * auto_translation 请求装配（可测纯函数）：source.text_list=['']+分句+['']（首尾各一个空串
- * ——实测配方契约钉）、source.lang=en、target.lang=zh（目标语言字面钉）、model_category=normal。
+ * ——实测配方契约钉）、source.lang=按段落类型（整段一次判定，C2）、target.lang=zh（目标语言
+ * 字面钉）、model_category=normal。
  */
 export interface QqAutoTranslationPayload {
   header: { fn: string; client_key: string };
@@ -873,7 +909,7 @@ export function qqAutoTranslationPayload(sentences: string[], clientKey: string)
     header: { fn: 'auto_translation', client_key: clientKey },
     type: 'plain',
     model_category: 'normal',
-    source: { lang: 'en', text_list: ['', ...sentences, ''] },
+    source: { lang: translationSourceHint('qq-transmart', sentences.join('')), text_list: ['', ...sentences, ''] },
     target: { lang: 'zh' },
   };
 }
@@ -986,7 +1022,7 @@ async function qqOnce(
       return parseFailure('腾讯交互翻译', '分句响应非 JSON');
     }
     const sentences = parseQqSentenceList(splitParsed) ?? [chunk];
-    // ④ auto_translation（text_list=['']+分句+[''] 首尾空串、source.lang=en、target.lang=zh）。
+    // ④ auto_translation（text_list=['']+分句+[''] 首尾空串、source.lang=按段落类型、target.lang=zh）。
     const res = await httpRequest(url, {
       method: 'POST',
       headers: qqApiHeaders(session),
@@ -1043,7 +1079,7 @@ function makeQqTransmart(ctx: AdapterCtx): RealAdapter {
 
 // ── sogou-web（fanyi.sogou.com 两步：①GET /text 预热取会话 cookie；②sign=md5(from+to+text+
 //  secretCode)（页面 CONFIG.secretCode 常量内建——同 translators 硬编码先例，改版失效即确定性
-//  降级）→ POST /api/transpc/text/result（form 8 字段：from=en/to=zh-CHS/text/uuid/s/client=pc/
+//  降级）→ POST /api/transpc/text/result（form 8 字段：from=按段落类型/to=zh-CHS/text/uuid/s/client=pc/
 //  fr=browser_pc/needQc=1）→ data.translate.dit；status/errorCode≠0 或 dit 缺失 → 失败降级；
 //  uuid 会话级随机一次生成终局复用；2026-11-22 扩容批次 W2c 移植，协议事实 = mt-probe
 //  sogou-youdao-iciba-test.ts 实测 + translators-server.py Sogou 节只读采纳，TS 独立实现） ──
@@ -1065,13 +1101,13 @@ export function sogouSign(from: string, to: string, text: string, secretCode: st
 }
 
 /**
- * result POST form 装配（可测纯函数）：8 字段固定序（from=en/to=zh-CHS/text/uuid/s/client=pc/
- * fr=browser_pc/needQc=1——实测配方字面钉，漂移即风控/参数异常面）；uuid/sign 由调用方注入
- * （uuid 会话级、sign 逐段装配——E1 卷 EX-P2C-3）。
+ * result POST form 装配（可测纯函数）：8 字段固定序（from=按段落类型/to=zh-CHS/text/uuid/s/
+ * client=pc/fr=browser_pc/needQc=1——实测配方字面钉，漂移即风控/参数异常面）；uuid/sign 由
+ * 调用方注入（uuid 会话级、sign 逐段装配——E1 卷 EX-P2C-3）。
  */
 export function sogouTranslateForm(text: string, sign: string, uuid: string): Array<[string, string]> {
   return [
-    ['from', 'en'],
+    ['from', translationSourceHint('sogou-web', text)],
     ['to', 'zh-CHS'],
     ['text', text],
     ['uuid', uuid],
@@ -1158,7 +1194,7 @@ async function sogouOnce(
   }
   try {
     // ② sign=md5(from+to+text+secretCode) → form POST /api/transpc/text/result。
-    const sign = sogouSign('en', 'zh-CHS', chunk, SOGOU_SECRET_CODE);
+    const sign = sogouSign(translationSourceHint('sogou-web', chunk), 'zh-CHS', chunk, SOGOU_SECRET_CODE);
     const res = await httpRequest(`${SOGOU_WEB_HOST}/api/transpc/text/result`, {
       method: 'POST',
       headers: {
@@ -1291,14 +1327,14 @@ export function youdaoKeyQuery(mysticTime: string, key: string): Array<[string, 
 }
 
 /**
- * 翻译 POST form 装配（可测纯函数）：20 字段固定序——i/from=en/to=zh-CHS/dictResult=true/
- * useTerm=false 五翻译字段 + keyid=webfanyi 载荷 15 字段（载荷 keyid ≠ key 接口 keyid——
- * 第二步换 keyid 面；to=zh-CHS 字面钉 = RB-MT-T11 youdao 面）。
+ * 翻译 POST form 装配（可测纯函数）：20 字段固定序——i/from=按段落类型/to=zh-CHS/
+ * dictResult=true/useTerm=false 五翻译字段 + keyid=webfanyi 载荷 15 字段（载荷 keyid ≠ key
+ * 接口 keyid——第二步换 keyid 面；to=zh-CHS 字面钉 = RB-MT-T11 youdao 面）。
  */
 export function youdaoTranslateForm(segment: string, mysticTime: string, secretKey: string): Array<[string, string]> {
   return [
     ['i', segment],
-    ['from', 'en'],
+    ['from', translationSourceHint('youdao-web', segment)],
     ['to', 'zh-CHS'],
     ['dictResult', 'true'],
     ['useTerm', 'false'],
@@ -1679,6 +1715,8 @@ export interface WebMtEngineGroupAttempt {
   tried: string[];
   /** 粘性引擎因 429 冷却被跳过（service 侧立即换粘引擎的依据）。 */
   stickySkipped: boolean;
+  /** C3：本次尝试过的引擎全部因中文保全校验被弃用（无硬失败）。true 时调用方落「译文=原文」，不进失败态。 */
+  chineseLostAll?: boolean;
 }
 
 export interface WebMtEngineGroup {
@@ -1748,9 +1786,11 @@ export function createWebMtEngineGroup(
       const stickyIdx = startEngineId ? engines.findIndex((e) => e.id === startEngineId) : -1;
       if (stickyIdx > 0) list = [...engines.slice(stickyIdx), ...engines.slice(0, stickyIdx)];
       const tried: string[] = [];
+      const discarded: string[] = [];
       let stickySkipped = false;
       let firstError = '';
       for (const engine of list) {
+        if (!engineSupportsSegment(engine.kind, segment)) continue; // 含汉字段不送搜狗 / 有道（契约 C2-2）：被跳过的引擎不进 tried、不触发冷却、不影响粘性判定
         if (isCoolingDown(engine.kind)) {
           if (engine.id === startEngineId) stickySkipped = true;
           continue;
@@ -1758,6 +1798,12 @@ export function createWebMtEngineGroup(
         tried.push(engine.id);
         const attempt = await tryEngine(engine, segment, signal);
         if (attempt.ok) {
+          // C3 中文保全（2026-11-23）：原文含足量汉字而译文汉字骤减 = 把中文翻走了 → 弃用本次结果，
+          // 按该引擎本次失败处理（继续降级）。不计入 429 冷却（cooldown 只在下方 rate-limit 分支写）。
+          if (losesHanCharacters(segment, attempt.text)) {
+            discarded.push(`${engine.kind}(${engine.id})`);
+            continue;
+          }
           return { ok: true, text: attempt.text, engineId: engine.id, tried, stickySkipped };
         }
         if (attempt.kind === 'rate-limit') {
@@ -1769,11 +1815,18 @@ export function createWebMtEngineGroup(
           return { ok: false, error: `已中止（${firstError}）`, tried, stickySkipped };
         }
       }
+      // C3-3：本次实际尝试过的引擎全部因中文保全校验被弃用（无任何硬失败）→ 带标记返回，
+      // 由 service 落「译文=原文」。存在硬失败的混合形态不走此支，落下方全组耗尽失败路径（契约 C3-5）。
+      if (tried.length > 0 && discarded.length === tried.length) {
+        logger.warn(`translation chinese-preservation fallback: all ${tried.length} attempted engine(s) discarded [${discarded.join(', ')}]`);
+        return { ok: false, error: '中文保全校验：全部引擎译文均丢失原文汉字', tried, stickySkipped, chineseLostAll: true };
+      }
       // 全组耗尽终态（P2-1 计数式文案，2026-11-22 扩容批次 p8 并入）：N/M = 实际尝试数/组内引擎数，
-      // firstError = 首个失败摘要（保留既有收集语义；零尝试形态如实报「无可尝试引擎」）。
+      // firstError = 首个失败摘要（保留既有收集语义；零尝试形态按段类型细化兜底语——含汉字段
+      // 零尝试 = 支持混排的引擎均在冷却或未启用，2026-11-23 批次 C2）。
       return {
         ok: false,
-        error: `全部引擎不可用（${tried.length}/${list.length} 引擎失败，首错：${firstError || '无可尝试引擎'}）`,
+        error: `全部引擎不可用（${tried.length}/${list.length} 引擎失败，首错：${firstError || (hasHanChars(segment) ? '支持中英混排的引擎均在冷却或不可用' : '无可尝试引擎')}）`,
         tried,
         stickySkipped,
       };

@@ -305,3 +305,4 @@ scripts/tdd-duration-source-flip-verify.ts
 scripts/tdd-engine-expansion-verify.ts
 scripts/tdd-regression-chain-sync-verify.ts
 scripts/tdd-translate-zh-skip-verify.ts
+scripts/tdd-translate-source-hint-verify.ts

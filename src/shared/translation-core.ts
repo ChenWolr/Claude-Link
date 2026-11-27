@@ -286,6 +286,22 @@ export function isNoTranslateSegment(text: string): boolean {
   return true;
 }
 
+/** 汉字计数（\p{Script=Han} 码点数；for…of 按码点迭代，扩展区汉字算 1 个）。
+ *  C2 源语言提示分类与 C3 中文保全校验共用。 */
+export function countHanChars(text: string): number {
+  let n = 0;
+  for (const ch of text) {
+    if (HAN_CHAR_RE.test(ch)) n += 1;
+  }
+  return n;
+}
+
+/** 段内是否含汉字。C2：有汉字 → 沿用「按英语处理」的提示；无汉字 → 引擎自动识别。
+ *  按字面判定（段内出现汉字即算），不做 C1 那套剔除（契约 C2-1）。 */
+export function hasHanChars(text: string): boolean {
+  return countHanChars(text) > 0;
+}
+
 // ── 纯函数：端点模板占位渲染（{text}/{source}/{target} 三占位） ──
 // 2026-11-22 扩容批次 p7/W4 后零消费面（唯一消费者 google-gtx 适配器已整链剔除）：机械保留
 // 休眠——与 P1-B「代理传输机械保留」同口径（先剔除语义下将来引擎加回即恢复消费；通用纯
