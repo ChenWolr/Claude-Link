@@ -28,6 +28,7 @@
     "evidence:pack": "node scripts/evidence-pack.mjs",
     "test:cdp:readonly-e2e": "node scripts/readonly-account-e2e.mjs",
     "test:cdp:layout": "node scripts/cdp-layout-e2e.mjs",
+    "test:cdp:chat-parity": "node scripts/cdp-chat-parity-e2e.mjs",
     "test:cdp:web-access": "node scripts/cdp-web-access-e2e.mjs"
   },
   "dependencies": {
