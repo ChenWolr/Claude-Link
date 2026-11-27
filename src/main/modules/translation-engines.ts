@@ -41,6 +41,7 @@ import {
   TRANSLATION_RESPONSE_MAX_BYTES,
   DEFAULT_BING_WEB_DOMAIN,
   hasHanChars,
+  losesHanCharacters,
 } from '../../shared/translation-core';
 import type { TranslationConfig, TranslationEngineConfig } from '../../shared/types/config';
 

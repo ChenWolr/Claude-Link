@@ -302,6 +302,21 @@ export function hasHanChars(text: string): boolean {
   return countHanChars(text) > 0;
 }
 
+// ── 纯函数：中文保全校验（2026-11-23 批次 C3；主进程引擎组降级循环消费，契约卷直跑单测）──
+
+/** C3 中文保全校验阈值：原文汉字数达到该值才校验（不足 3 的短混排段不校验——契约 C3-4）。 */
+export const TRANSLATION_HAN_GUARD_MIN_SOURCE_HAN = 3;
+
+// countHanChars 由 C2 引入，此处直接复用，不重复定义。
+
+/** 引擎译文是否「把中文翻走了」（契约 C3-1 / C3-4）：原文汉字数 ≥ 3 且 译文汉字数 × 2 < 原文汉字数
+ *  （「不足一半」取严格小于：原文 3 字 → 译文 ≤ 1 字判弃用、2 字保留；原文 5 字 → 2 弃用、3 保留）。 */
+export function losesHanCharacters(source: string, translated: string): boolean {
+  const srcHan = countHanChars(source);
+  if (srcHan < TRANSLATION_HAN_GUARD_MIN_SOURCE_HAN) return false;
+  return countHanChars(translated) * 2 < srcHan;
+}
+
 // ── 纯函数：端点模板占位渲染（{text}/{source}/{target} 三占位） ──
 // 2026-11-22 扩容批次 p7/W4 后零消费面（唯一消费者 google-gtx 适配器已整链剔除）：机械保留
 // 休眠——与 P1-B「代理传输机械保留」同口径（先剔除语义下将来引擎加回即恢复消费；通用纯

@@ -354,6 +354,16 @@ async function translateSegmentWithGroup(entry: TranslationEntry, seg: Segment):
       seg.translated = null;
       return;
     }
+    if (!res.ok && res.chineseLostAll === true) {
+      // C3-3（契约 C3-5）：全部引擎译文均被中文保全校验弃用 → 该段译文=原文（不进失败态、不显示
+      // 错误条）。写段缓存：流式→落库迁移 START 时「段级缓存全命中零重译」不变量对其同样成立
+      // （否则迁移瞬间该段会先退回占位条再重新请求）。不做粘性记账（无成功引擎）。
+      putSegmentCache(entry.sessionId, hashSegment(seg.source), seg.source);
+      seg.translated = seg.source;
+      seg.status = 'done';
+      pushDelta(entry, seg, seg.source);
+      return;
+    }
     if (res.ok && res.text !== undefined && res.engineId !== undefined) {
       // 粘性引擎记账（01 §5.2.1）：首成功定粘；粘性失败降级接管 → 连败计数；
       // 连败 ≥2 或粘性被 429 冷却跳过 → 换成功引擎并回写。
