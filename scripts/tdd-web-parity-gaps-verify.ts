@@ -213,7 +213,7 @@ console.log('\n=== D3-5a) api.ts 头注释方法数 === 接口成员实数（防
 
 console.log('\n=== D3-5b) CLAUDE.md 推送路数行：共 X 路 === 列举数 === 17 ===');
 {
-  const line = claudeMd.split('\n').find((l) => l.includes('主→渲染推送共'));
+  const line = claudeMd.split('\n').find((l) => l.includes('主→渲染推送共') && l.includes('unsubscribe'));
   check('CLAUDE.md 含「主→渲染推送共」行', line !== undefined);
   if (line) {
     const xMatch = /主→渲染推送共 (\d+) 路/.exec(line);
