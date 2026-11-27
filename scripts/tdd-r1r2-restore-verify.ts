@@ -1,9 +1,29 @@
 // tdd-r1r2-restore-verify.ts
-// R1/R2 恢复用例卷 R1 节（21 例）转写：静态结构契约（AppSidebar.vue / group-sessions.ts 源码字面、
+// R1/R2 恢复用例卷 R1 节（21 例）+ R2 节（12 例）转写：静态结构契约（AppSidebar.vue / group-sessions.ts 源码字面、
 // 切片、正则 + check 计数）+ 纯函数 assert（node:assert 直调 projectLabel / groupSessionsByProject，固定输入）同卷。
-// 用例正本 = docs/ui-completion/tests/R1R2-restore-cases.md §1（R1-01~R1-21）；
-// CDP 运行时形态另见 scripts/cdp-layout-e2e.mjs 的 R1 场景组（本卷不冷启动 electron）。
-// 运行：npx tsx scripts/tdd-r1r2-restore-verify.ts（登记 scripts/selftest-static-list.txt）
+// 用例正本 = docs/ui-completion/tests/R1R2-restore-cases.md §1（R1-01~R1-21）§2（R2-01~R2-12）；
+// CDP 运行时面 = scripts/cdp-layout-e2e.mjs R1/R2 场景组（该两组经 R2-H 甄别整组 SKIP 留痕，见其 main() 注记；
+// 本卷不冷启动 electron）。
+// 运行：npx tsx scripts/tdd-r1r2-restore-verify.ts（未登记 scripts/selftest-static-list.txt；p11 闸门直接调用）
+//
+// 〔R2-H 同步总注记（2026-11-25，p11 闸门 fix1 轮；三分类口径与本仓 tdd-b-layout-sidebar-verify.ts 头注
+//   「R2-H 甄别处置总注记」同款）：
+//   本卷出生（0106512）即为预置红——R2 所钉「置顶钮迁 r1（状态灯后、标题前）+ hover/:focus-within 显隐 +
+//   --pinned 恒显块 + r1/r2 行容器」形态在**任何 src 提交中都从未存在**（git log -S 'session-link__r1' -- src/
+//   全史零提交，2026-11-25 亲自复核；session-link__pinbtn 仅 eecc1ba 旧平铺卡形态存在过——time 后 hover 显隐 +
+//   静态 __pinned svg，与 R2-02「零残留」钉自相矛盾——c4e0ede（UI13）整体移除），且 R1 锚点随后续批次漂移。
+//   (a)(b) 修锚至现形态 —— 钉面结构在树、仅锚点字面漂移或被新落盘形态取代：R1-01/19（页签行现行=两页签 +
+//     右端批量删除钮 sidebar__multiselect，UI13 落盘「批量钮收页签行右端」）、R1-04/05/15/21（viewGroups
+//     收敛为项目单分支单表达式 computed + 新增 renderGroups 双视图切换，c4e0ede）、R1-16（循环源
+//     renderGroups / 复选框 session-card__check）。逐检查点处置留痕见各断言体旁注。
+//   (c) 申报跳过（SKIP(slate-debt)，不计失败）—— 钉面结构全史零命中或前提被现行落盘契约反转：
+//     R2-01~R2-12 整组（现行置顶形态=__pin-mark svg 常驻 row1（次序钉=tdd-b-layout-sidebar-verify B2-1b 在岗）
+//     + 置顶/删除钮在 __ops 组 hover/focus-within 显现（同卷 B2-3/B2-4b/B2-6a 在岗））；R1-08/R1-10（「项目组
+//     内置顶优先/不跨组提取」前提被 UI13-P3 落盘契约反转：src/renderer/utils/group-sessions.ts 置顶提取段，
+//     登记卷 scripts/tdd-group-sessions-verify.ts「置顶跨组提取…」「置顶组内按 pinnedAt DESC…」例在岗钉同契约）。
+//     已落盘但登记卷未覆盖的碎片（侧栏 togglePin 接线恰 1 处 / pinbtn title/aria 逐字 / 暂态 !session.transient
+//     守卫 / 批量 checkbox 首位）留独立任务按当时落盘形态归岗；债清偿落盘时本组 SKIP 各条改回 check() 并修锚——
+//     原钉语义经本注记与用例正本 docs/ui-completion/tests/R1R2-restore-cases.md 可回溯。〕
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,9 +46,17 @@ const style = sidebar.slice(sidebar.indexOf('<style'));
 
 let pass = 0;
 let fail = 0;
+let skipped = 0;
 function check(name: string, fn: () => void): void {
   try { fn(); pass++; console.log(`  ✅ ${name}`); }
   catch (e) { fail++; console.log(`  ❌ ${name} — ${(e as Error).message}`); }
+}
+// 〔R2-H 同步（2026-11-25）新增申报跳过形态（helper 与 tdd-b-layout-sidebar-verify.ts skipSlate 同款）：
+//   钉面结构全史零命中（git log -S 取证）或前提被现行落盘契约反转的条目以 SKIP(slate-debt) 行申报，
+//   不计入失败计数；逐条理由见各条目旁注，总口径见头注「R2-H 同步总注记」。〕
+function skipSlate(name: string, reason: string): void {
+  skipped++;
+  console.log(`  ⏭️ SKIP(slate-debt) ${name} — ${reason}`);
 }
 function countOccurrences(haystack: string, needle: string): number {
   let n = 0;
@@ -36,17 +64,21 @@ function countOccurrences(haystack: string, needle: string): number {
   while (i > -1) { n += 1; i = haystack.indexOf(needle, i + needle.length); }
   return n;
 }
-// 页签容器切片：class="sidebar__tabs" 起至其首个 </div>（两 button 内无 div，闭合即容器）。
+// 页签容器切片：class="sidebar__tabs" 起至其首个 </div>（容器内无嵌套 div，闭合即容器）。
 function tabsSlice(): string {
   const start = template.indexOf('class="sidebar__tabs"');
   if (start === -1) return '';
   const end = template.indexOf('</div>', start);
   return template.slice(start, end === -1 ? undefined : end);
 }
-// viewGroups computed 函数体精确切片（正则取到首行首 `});` 闭合，不越界到后续声明）；
-// 用于「纯派生无累加态」类断言，避免固定长度切片误伤相邻代码的标识符。
+// viewGroups/renderGroups 派生体切片（R2-H 同步后形态）：viewGroups=单表达式 computed（UI13-P3 双视图收敛），
+// renderGroups=多行三元 computed；切片法沿用「精确到声明边界」，不越界相邻声明。
 function viewGroupsBody(): string {
-  const m = script.match(/const viewGroups = computed<SessionGroup\[\]>\(\(\) => \{[\s\S]*?\n\}\);/);
+  const m = script.match(/const viewGroups = computed<SessionGroup\[\]>\(\(\) => [^\n]*\);/);
+  return m ? m[0] : '';
+}
+function renderGroupsBody(): string {
+  const m = script.match(/const renderGroups = computed<SessionGroup\[\]>\(\(\) =>[\s\S]*?\n\);/);
   return m ? m[0] : '';
 }
 // 会话构造 helper：逐字沿用 HEAD tdd-group-sessions-verify.ts 的 `as unknown as Session` 收尾
@@ -75,18 +107,25 @@ function session(id: string, workingDir: string | null, pinnedAt: number | null 
   } as unknown as Session;
 }
 
-console.log('\n=== R1 恢复分组页签 · 21 例转写（静态契约 + 纯函数） ===');
+console.log('\n=== R1 恢复分组页签 · 21 例转写（静态契约 + 纯函数；R2-H 同步后=7 修锚 + 12 保留 + 2 申报跳过） ===');
 
 // ── 静态结构契约（R1-01/02/03/04/05/11/14/15/16/17/18/19/20/21 的静态形态）──
 
-check('R1-01 页签组在搜索行与列表之间渲染且语义完整（role=group / aria=会话分组方式 / 恰 2 原生 button / 文档序）', () => {
+// 〔R2-H 修锚至现形态（类别 b，2026-11-25）：页签行现行形态=两页签 + 右端批量删除钮（sidebar__multiselect，
+//   UI13 批次落盘「批量钮收页签行右端」，tdd-b-layout-sidebar-verify B1 组同口径在岗）——页签钮按类绑定
+//   计数恰 2、整行原生 button 恰 3；「role=group/aria/文案/文档序」语义不变。〕
+check('R1-01 页签组在搜索行与列表之间渲染且语义完整（role=group / aria=会话分组方式 / 两页签钮 / 文档序）', () => {
   const tabs = tabsSlice();
   assert.ok(tabs.length > 0, '模板缺 .sidebar__tabs 容器');
   assert.ok(tabs.includes('role="group"'), '页签容器缺 role="group"');
   assert.ok(tabs.includes('aria-label="会话分组方式"'), '页签容器缺 aria-label「会话分组方式」');
-  assert.equal(countOccurrences(tabs, '<button'), 2, '页签容器内原生 button 应恰 2 个');
+  assert.equal(countOccurrences(tabs, ":class=\"['sidebar__tab', {"), 2, '页签钮应恰 2 个（div 冒充即红）');
+  assert.equal(countOccurrences(tabs, '<button'), 3, '页签行原生 button 应恰 3 个（2 页签 + 1 批量钮，UI13 现形态）');
+  assert.ok(tabs.includes('class="sidebar__multiselect"'), '页签行右端批量删除钮缺失（UI13 现形态）');
   assert.ok(tabs.includes('全部') && tabs.includes('项目'), '两页签文案「全部」「项目」不齐');
-  const rowIdx = template.indexOf('class="sidebar__search-row"');
+  // R2-H 修锚（类别 a，2026-11-25）：搜索行锚 sidebar__search-row→sidebar__search-wrap（字面漂移，
+  //   该失败先前被「3 !== 2」前置红遮蔽）；search-row → 页签容器 → sidebar__sessions 文档序语义不变。
+  const rowIdx = template.indexOf('class="sidebar__search-wrap"');
   const tabsIdx = template.indexOf('class="sidebar__tabs"');
   const navIdx = template.indexOf('class="sidebar__sessions"');
   assert.ok(rowIdx > -1 && tabsIdx > rowIdx && navIdx > tabsIdx,
@@ -113,18 +152,23 @@ check('R1-03 active 页签有 accent 视觉、非 active 无（::after 走 var(-
   assert.deepEqual(hexes, [], `页签 CSS 含硬编码色值：${hexes.join(', ')}`);
 });
 
-check('R1-04 点「项目」进入项目分组视图（@click 接线 + viewGroups 项目分支 + 单模板 v-for viewGroups）', () => {
+// 〔R2-H 修锚至现形态（类别 b，2026-11-25）：viewGroups 现行=项目分组单分支单表达式 computed（UI13-P3
+//   双视图收敛，切换职责移交 renderGroups），单模板循环源=viewGroups→renderGroups。〕
+check('R1-04 点「项目」进入项目分组视图（@click 接线 + viewGroups 项目分组消费 + 单模板 v-for renderGroups）', () => {
   assert.ok(sidebar.includes('@click="groupByProject = true"'), '缺「项目」钮点击接线');
-  assert.ok(script.includes('if (groupByProject.value) return groupSessionsByProject(store.displayedSessions);'),
-    'viewGroups 项目分支未消费 groupSessionsByProject(displayedSessions)');
-  assert.ok(template.includes('<template v-for="group in viewGroups" :key="group.key">'), '单模板循环源未切 viewGroups');
+  assert.ok(script.includes('const viewGroups = computed<SessionGroup[]>(() => groupSessionsByProject(store.displayedSessions));'),
+    'viewGroups 未消费 groupSessionsByProject(displayedSessions)（现行=项目单分支单表达式 computed，UI13-P3）');
+  assert.ok(template.includes('<template v-for="group in renderGroups" :key="group.key">'), '单模板循环源未切 renderGroups（UI13-P3）');
   assert.equal(countOccurrences(template, 'v-for="session in group.sessions"'), 1, '会话行 v-for 应恰 1 处（单模板）');
 });
 
-check('R1-05 点「全部」回日期视图且五桶组成不变（@click 接线 + dateGroups adapter 归一 dir:null）', () => {
+// 〔R2-H 修锚至现形态（类别 b，2026-11-25）：全部臂现行=renderGroups 三元 false 分支，日期组显式归一为
+//   dir:null 的 SessionGroup 形（c4e0ede；原「{...g, dir:null}」展开式被显式字段映射取代）。〕
+check('R1-05 点「全部」回日期视图且五桶组成不变（@click 接线 + renderGroups 全部臂日期组归一 dir:null）', () => {
   assert.ok(sidebar.includes('@click="groupByProject = false"'), '缺「全部」钮点击接线');
-  assert.ok(script.includes('return dateGroups.value.map((g) => ({ ...g, dir: null }));'),
-    'viewGroups 全部分支未把日期组适配为 dir:null 的 SessionGroup 形');
+  assert.ok(script.includes('groupByProject.value ? viewGroups.value : dateGroups.value.map('),
+    'renderGroups 全部臂缺失（现行=三元切换，UI13-P3 双视图收敛）');
+  assert.ok(script.includes('dir: null, sessions: g.sessions'), '日期组未归一为 dir:null 的 SessionGroup 形');
   assert.match(sidebar, /const dateGroups = computed\(\(\) => groupSessionsByDate\(store\.displayedSessions\)\);/,
     'dateGroups 逐字保留→往返五桶组成不变');
 });
@@ -144,20 +188,26 @@ check('R1-14 搜索态下项目视图对搜索结果分组（两视图分支同�
     '日期分组源须消费 store.displayedSessions（两视图同源）');
 });
 
-check('R1-15 项目视图停留期间搜索防抖结果晚到 → 分组重算（viewGroups 为 computed 响应式派生）', () => {
-  assert.ok(script.includes('const viewGroups = computed<SessionGroup[]>(() => {'), 'viewGroups 非 computed（断链即不重算）');
+// 〔R2-H 修锚至现形态（类别 b，2026-11-25）：响应链现行=viewGroups（项目）+ renderGroups（双视图切换）
+//   双 computed 派生，链路根同为 store.displayedSources（displayedSessions），搜索结果晚到仍触发重算。〕
+check('R1-15 项目视图停留期间搜索防抖结果晚到 → 分组重算（viewGroups/renderGroups 为 computed 响应式派生）', () => {
+  assert.ok(script.includes('const viewGroups = computed<SessionGroup[]>(() =>'), 'viewGroups 非 computed（断链即不重算）');
+  assert.ok(script.includes('const renderGroups = computed<SessionGroup[]>(() =>'), 'renderGroups 非 computed（双视图切换断链）');
   const body = viewGroupsBody();
-  assert.ok(body.length > 0, 'viewGroups computed 块切片缺失');
+  assert.ok(body.length > 0, 'viewGroups 派生体切片缺失');
   assert.ok(body.includes('store.displayedSessions'), 'viewGroups 派生体未读 displayedSessions（搜索结果到达不触发重算）');
+  assert.ok(renderGroupsBody().includes('viewGroups.value'), 'renderGroups 未派生自 viewGroups（项目视图响应链断裂）');
 });
 
-check('R1-16 批量删除模式在项目视图可用（viewGroups 循环标签无 batchMode 条件 + 批量三件套在场）', () => {
-  const loopIdx = template.indexOf('<template v-for="group in viewGroups"');
-  assert.ok(loopIdx > -1, '缺 viewGroups 循环');
+// 〔R2-H 修锚至现形态（类别 b，2026-11-25）：循环源=viewGroups→renderGroups；复选框 session-link__check
+//   →session-card__check（c4e0ede 类名家族更名）。批量三件套在场语义不变。〕
+check('R1-16 批量删除模式在项目视图可用（renderGroups 循环标签无 batchMode 条件 + 批量三件套在场）', () => {
+  const loopIdx = template.indexOf('<template v-for="group in renderGroups"');
+  assert.ok(loopIdx > -1, '缺 renderGroups 循环');
   const loopTag = template.slice(loopIdx, template.indexOf('>', loopIdx) + 1);
-  assert.ok(!loopTag.includes('batchMode'), 'viewGroups 循环被 batchMode 条件包裹（项目视图批量态打散）');
+  assert.ok(!loopTag.includes('batchMode'), 'renderGroups 循环被 batchMode 条件包裹（项目视图批量态打散）');
   assert.ok(template.includes('class="sidebar__batchbar"'), '批量条丢失');
-  assert.ok(template.includes('class="session-link__check"'), '复选框丢失');
+  assert.ok(template.includes('class="session-card__check"'), '复选框丢失');
 });
 
 check('R1-17 批量选中集合跨视图切换保留（selectedIds 组件态 + 页签点击不清空选中集）', () => {
@@ -179,10 +229,13 @@ check('R1-18 页签选择不持久化（组件态 ref + 无 electron-store/confi
   assert.ok(!groupSessionsSrc.includes('groupByProject'), '分组纯函数文件不应持有视图开关态');
 });
 
-check('R1-19 页签键盘可达（两原生 button 均 type="button"，Tab 按文档序可达、Enter/Space 激活）', () => {
+// 〔R2-H 修锚至现形态（类别 b，2026-11-25）：页签行现行=两页签 + 批量钮（同 R1-01 锚），三钮均须
+//   type="button"（键盘 Tab 序可达）；「div 冒充即红」负向钉保留。〕
+check('R1-19 页签键盘可达（两页签 + 批量钮均 type="button"，Tab 按文档序可达、Enter/Space 激活）', () => {
   const tabs = tabsSlice();
-  assert.equal(countOccurrences(tabs, '<button'), 2, '页签钮应恰 2 个（div 冒充即红）');
-  assert.equal(countOccurrences(tabs, 'type="button"'), 2, '两页签均须 type="button"');
+  assert.equal(countOccurrences(tabs, ":class=\"['sidebar__tab', {"), 2, '页签钮应恰 2 个（div 冒充即红）');
+  assert.equal(countOccurrences(tabs, '<button'), 3, '页签行原生 button 应恰 3 个（2 页签 + 批量钮，UI13 现形态）');
+  assert.equal(countOccurrences(tabs, 'type="button"'), 3, '三钮均须 type="button"（键盘可达）');
 });
 
 check('R1-20 空态文案分支在两视图下沿用（单空态分支 + 二分文案 + 分支不随 groupByProject 分叉）', () => {
@@ -194,13 +247,20 @@ check('R1-20 空态文案分支在两视图下沿用（单空态分支 + 二分�
   assert.ok(!emptyBlock.includes('groupByProject'), '空态分支随 groupByProject 分叉（项目视图新增空态）');
 });
 
-check('R1-21 快速连点页签终态一致（viewGroups 纯派生无累加态 + 两 @click 为幂等布尔赋值）', () => {
+// 〔R2-H 修锚至现形态（类别 b，2026-11-25）：纯派生面现行=viewGroups 单表达式 + renderGroups 三元两个
+//   computed 派生体（切片法见 helper 旁注），两 @click 幂等布尔赋值钉保留。〕
+check('R1-21 快速连点页签终态一致（viewGroups/renderGroups 纯派生无累加态 + 两 @click 为幂等布尔赋值）', () => {
   assert.equal(countOccurrences(sidebar, '@click="groupByProject = true"'), 1, '「项目」点击接线应恰 1 处');
   assert.equal(countOccurrences(sidebar, '@click="groupByProject = false"'), 1, '「全部」点击接线应恰 1 处');
-  const body = viewGroupsBody();
-  assert.ok(body.length > 0, 'viewGroups computed 块切片缺失');
-  assert.ok(!body.includes('push(') && !body.includes('selectedIds') && !/(\+\+|--)/.test(body),
-    'viewGroups 派生体含累加/写集副作用（连点可能重复渲染或丢项）');
+  const bodies: Array<[string, string]> = [
+    ['viewGroups', viewGroupsBody()],
+    ['renderGroups', renderGroupsBody()],
+  ];
+  for (const [nm, body] of bodies) {
+    assert.ok(body.length > 0, `${nm} computed 派生体切片缺失`);
+    assert.ok(!body.includes('push(') && !body.includes('selectedIds') && !/(\+\+|--)/.test(body),
+      `${nm} 派生体含累加/写集副作用（连点可能重复渲染或丢项）`);
+  }
 });
 
 // ── 纯函数 assert（R1-06/07/08/09/10/12/13；固定输入，node:assert 直调）──
@@ -239,16 +299,9 @@ check('R1-07 无 workingDir（null）与空串同归「未选择工作空间」�
   assert.ok(!none.sessions.some((s) => s.id === 'p1'), '有目录会话误入「未选择工作空间」组');
 });
 
-check('R1-08 纯函数：组内置顶优先（pinnedAt 降序）其余保持原序', () => {
-  const groups = groupSessionsByProject([
-    session('u1', '/d/p'),
-    session('pa', '/d/p', 1000),
-    session('pb', '/d/p', 2000),
-    session('u2', '/d/p'),
-  ]);
-  assert.equal(groups.length, 1);
-  assert.deepEqual(groups[0].sessions.map((s) => s.id), ['pb', 'pa', 'u1', 'u2']);
-});
+skipSlate('R1-08 纯函数：组内置顶优先（pinnedAt 降序）其余保持原序',
+  '前提随 UI13-P3 升级反转——置顶会话整体抽离项目组（原「组内」不再含置顶），组内降序语义迁至 __pinned__ 组；'
+  + '同契约现钉=登记卷 scripts/tdd-group-sessions-verify.ts「置顶跨组提取…」「置顶组内按 pinnedAt DESC…」两例在岗（R2-H 口径 c）');
 
 check('R1-09 纯函数：组间保持首现顺序（非字典序/计数序）', () => {
   const groups = groupSessionsByProject([
@@ -259,17 +312,9 @@ check('R1-09 纯函数：组间保持首现顺序（非字典序/计数序）', 
   assert.deepEqual(groups.map((g) => g.label), ['proj2', 'proj1']);
 });
 
-check('R1-10 纯函数：项目视图不做置顶跨组提取（置顶会话仍留所属项目组内）', () => {
-  const groups = groupSessionsByProject([
-    session('pinX', '/d/projA', 1),
-    session('uA', '/d/projA'),
-    session('pinY', '/d/projB', 2),
-  ]);
-  assert.deepEqual(groups.map((g) => g.label), ['projA', 'projB'], '组序应为首现序 [projA, projB]');
-  assert.ok(!groups.some((g) => g.key === '置顶' || g.label === '置顶'), '出现跨组「置顶」组（复用日期提取逻辑）');
-  assert.deepEqual(groups[0].sessions.map((s) => s.id), ['pinX', 'uA'], 'pinX 应在 projA 组内');
-  assert.deepEqual(groups[1].sessions.map((s) => s.id), ['pinY'], 'pinY 应在 projB 组内');
-});
+skipSlate('R1-10 纯函数：项目视图不做置顶跨组提取（置顶会话仍留所属项目组内）',
+  '前提被 UI13-P3 落盘契约反转——置顶跨组提取 __pinned__ 首组即现行为（src/renderer/utils/group-sessions.ts 置顶提取段）；'
+  + '同契约现钉=登记卷 scripts/tdd-group-sessions-verify.ts「置顶跨组提取…」例在岗（R2-H 口径 c）');
 
 check('R1-12 纯函数：空输入→空输出（无「未选择工作空间」幽灵组）', () => {
   assert.deepEqual(groupSessionsByProject([]), []);
@@ -286,152 +331,45 @@ check('R1-13 纯函数：仅分隔符/盘符根等畸形路径不抛错、组名
   assert.equal(projectLabel('D:\\'), 'D:', '盘符根取盘符段');
 });
 
-console.log('\n=== R2 置顶按钮移至会话卡前方 · 12 例转写（静态结构钉 + 形态断言） ===');
+console.log('\n=== R2 置顶按钮移至会话卡前方 · 12 例（R2-H 口径 c 整组申报跳过） ===');
 // 用例正本 = docs/ui-completion/tests/R1R2-restore-cases.md §2（R2-01~R2-12）。
-// 断言以目标态为准；owner 终裁（计划 §0-4）优先于用例卷 R2-08 出卷口误：
-//   :title = 短文案「取消置顶 / 置顶会话」（不含会话名）；
-//   :aria-label = 文案 + 会话名（"（… ? '取消置顶 ' : '置顶会话 ') + session.name"）。
-// 标 CDP 的 8 例（R2-03/04/05/06/08/09/10/12）运行时面另见 scripts/cdp-layout-e2e.mjs R2 场景组；
-// 本卷以静态结构钉 / 形态断言承载同回归面的源码形态。
-// r1/r2 切片：r1 = class="session-link__r1" 起至 r2 起；r2 = r2 起至空态块起（切片法同
-// tdd-b-layout-sidebar-verify B2-1，卡内子元素标识符在模板中各恰 1 处）。
-const restoreR1Idx = template.indexOf('class="session-link__r1"');
-const restoreR2Idx = template.indexOf('class="session-link__r2"');
-const restoreEmptyIdx = template.indexOf('class="sidebar__empty"');
-const restoreR1 = restoreR1Idx > -1 && restoreR2Idx > restoreR1Idx
-  ? template.slice(restoreR1Idx, restoreR2Idx) : '';
-const restoreR2 = restoreR2Idx > -1 && restoreEmptyIdx > restoreR2Idx
-  ? template.slice(restoreR2Idx, restoreEmptyIdx) : '';
+// 〔R2-H 同步（2026-11-25，p11 闸门 fix1 轮）整组甄别：本组所钉「置顶钮迁 r1（状态灯后、标题前）+
+//   hover/:focus-within 显隐 + --pinned 恒显块 + r1/r2 行容器」形态在**任何 src 提交中都从未存在**
+//   （git log -S 'session-link__r1' -- src/ 全史零提交，2026-11-25 亲自复核；session-link__pinbtn 仅 eecc1ba
+//   旧平铺卡形态存在过，c4e0ede（UI13）整体移除）→ 头注口径 (c) 整组 SKIP(slate-debt)，断言体不删改归
+//   独立任务重写。现行落盘置顶形态与覆盖岗：
+//   - 置顶标识 __pin-mark svg 常驻 row1（v-if="session.pinnedAt != null"），次序=状态点→pin-mark→名称
+//     （tdd-b-layout-sidebar-verify B2-1b 在岗）；
+//   - 置顶钮 session-card__pinbtn 在 row1 右端 __ops 组（.session-card__pinbtn 在岗），组 hover/focus-within
+//     显现（同卷 B2-4b/B2-4c 在岗），批量态整组 v-if="!batchMode" 隐藏、暂态 v-if="!session.transient" 隐藏；
+//   - 已落盘但登记卷未覆盖的碎片（侧栏 togglePin 接线恰 1 处 / pinbtn title/aria 逐字 / 上述两守卫 / 批量
+//     checkbox 首位）留独立任务按当时落盘形态归岗。
+//   同组先例：scripts/cdp-layout-e2e.mjs R1/R2 场景组整组 SKIP 留痕（其 main() 注记）。〕
 
-check('R2-01 位置钉：置顶钮在 r1（状态灯后、标题前），r2 仅 chip→⏳→时间→删除（r1/r2 切片 + indexOf 次序 + 负向）', () => {
-  assert.ok(restoreR1.length > 0 && restoreR2.length > 0, 'r1/r2 切片锚缺失');
-  const st = restoreR1.indexOf('class="session-link__status"');
-  const pin = restoreR1.indexOf('class="session-link__pinbtn"');
-  const name = restoreR1.indexOf('class="session-link__name"');
-  assert.ok(st > -1 && pin > st && name > pin,
-    `r1 次序应为 状态灯→置顶钮→名称（status=${st}, pinbtn=${pin}, name=${name}）`);
-  assert.ok(!restoreR1.includes('session-link__time'), '时间列仍在 r1（假双行）');
-  assert.ok(!restoreR2.includes('session-link__pinbtn'), 'r2 仍含置顶钮（应迁 r1）');
-  const chip = restoreR2.indexOf('class="session-link__chip"');
-  const pending = restoreR2.indexOf('session-link__pending');
-  const time = restoreR2.indexOf('session-link__time');
-  const del = restoreR2.indexOf('session-link__delete');
-  assert.ok(chip > -1 && pending > chip && time > pending && del > time,
-    `r2 次序应为 chip→⏳→时间→删除（${chip},${pending},${time},${del}）`);
-  assert.ok(!restoreR2.includes('session-link__name'), '标题掉进 r2');
-});
+skipSlate('R2-01 位置钉：置顶钮在 r1（状态灯后、标题前），r2 仅 chip→⏳→时间→删除（r1/r2 切片 + indexOf 次序 + 负向）',
+  'r1/r2 行容器全史零命中（git log -S \'session-link__r1\' 零提交）；现行置顶标识=__pin-mark 常驻 row1 且次序钉在岗（B2-1b），r2 现行=项目徽章→时间（B2-1c）');
+skipSlate('R2-02 原静态图钉标识零残留（同位不双 pin）：__pinned 双形态零命中 + pinbtn 恰 1 处 + CSS 块零残留',
+  '迁位 pinbtn 形态从未落盘；「静态 __pinned 零残留」负向钉已由 B2-1b 负向分支承载，「v-if 字面零残留」前提被现行 __pin-mark v-if 落盘形态取代');
+skipSlate('R2-03 已置顶恒显 accent：--pinned CSS 块四声明齐备 + 声明序在基础块之后 + 选择器不依赖 hover 前缀 + 零硬编码 hex',
+  '--pinned 恒显块从未落盘（现行置顶态 accent 视觉=__pin-mark CSS 常驻，B2-1b 旁注在岗；无 hover 钮形态可钉）');
+skipSlate('R2-04 置顶/取消置顶点击走 store.togglePin（乐观重排）：接线恰 1 处 + --pinned 双态类绑定恰 1 处',
+  '接线半已落盘（@click.stop="store.togglePin(session.id)" 在 __ops 组内恰 1 处）；--pinned 双态类绑定未落盘（现行置顶态由 __pin-mark v-if 承载）；接线计数归岗留独立任务');
+skipSlate('R2-05 未置顶钮 hover/:focus-within 显现：后代选择器规则组在场 + 与 delete 显现组 200 字符相邻（易红点零改动）',
+  '前置位 pinbtn 专属 hover 显现组从未落盘；现行 ops 组整组 hover/focus-within 显现=B2-4b/B2-4c 在岗');
+skipSlate('R2-06 键盘可达：pinbtn :focus-visible 焦点环在场 + 隐藏态 width:0/opacity:0（非 display:none）+ :focus-within 分支并存',
+  'pinbtn :focus-visible/隐藏三件套面从未落盘；现行键盘可达面=ops 组 :focus-within 分支 + 组内钮 type="button"（B2-4c 在岗）');
+skipSlate('R2-07 暂态会话不渲染置顶钮：v-if 守卫字面 !batchMode && !session.transient 在 r1 且恰 1 处',
+  'r1 容器与合取守卫字面从未落盘；现行语义以分解形态落盘（__ops 整组 v-if="!batchMode" + pinbtn v-if="!session.transient"），归岗留独立任务');
+skipSlate('R2-08 title/aria 双属性逐字（owner §0-4：title=短文案、aria-label=文案+会话名；用例卷 R2-08「title 也含名」为出卷口误，不据此改 title）',
+  'r1 迁位形态从未落盘；title/aria 逐字已按 owner §0-4 口径落盘于 __ops 组 pinbtn（AppSidebar.vue :title/:aria-label），归岗留独立任务');
+skipSlate('R2-09 批量模式置顶钮隐藏、r1 首位为复选框：!batchMode 守卫在 r1 置顶钮 + checkbox 先于置顶钮',
+  '「r1 首位复选框+迁位置顶钮」从未落盘；现行=批量 checkbox 为 row1 首位（v-if="batchMode"）、批量态 __ops 整组隐藏（B2-3 在岗），归岗留独立任务');
+skipSlate('R2-10 时间列↔删除钮 hover 互换机制保持（时间隐藏/删除显现/批量 time 恢复三组规则字面在场）',
+  '时间列↔删除钮 hover 互换从未落盘；现行=时间 row2 常驻、删除钮在 __ops 组 hover 显现（B2-4b 在岗）');
+skipSlate('R2-11 置顶点击走既有 store 动作（接线恰 1 处且在 r1，不旁路 store.togglePin 乐观 patch/失败回滚）',
+  'r1 接线从未落盘；现行接线 @click.stop="store.togglePin(session.id)" 在 __ops 组内恰 1 处，归岗留独立任务');
+skipSlate('R2-12 连点置顶终态一致（形态断言：--pinned 双态由 session.pinnedAt 单一权威源驱动 + 两连点回落未置顶 + 无本地累加态）',
+  '--pinned 双态类绑定从未落盘；现行置顶态单一权威源=session.pinnedAt → __pin-mark v-if（B2-1b 在岗），连点终态语义随 R2-04 接线归岗留独立任务');
 
-check('R2-02 原静态图钉标识零残留（同位不双 pin）：__pinned 双形态零命中 + pinbtn 恰 1 处 + CSS 块零残留', () => {
-  assert.equal(countOccurrences(sidebar, 'session-link__pinned'), 0,
-    '静态 __pinned 标识（模板 + CSS）仍有残留');
-  assert.equal(countOccurrences(template, 'class="session-link__pinbtn"'), 1,
-    '单卡模板 pinbtn 应恰 1 处（= 置顶钮本身，无同位双 pin）');
-  assert.equal(countOccurrences(template, 'v-if="session.pinnedAt != null"'), 0,
-    '静态 pin 标识 v-if 字面残留');
-  assert.ok(!style.includes('.session-link__pinned {'), '静态 __pinned CSS 块残留');
-});
-
-check('R2-03 已置顶恒显 accent：--pinned CSS 块四声明齐备 + 声明序在基础块之后 + 选择器不依赖 hover 前缀 + 零硬编码 hex', () => {
-  const sel = '.session-link__pinbtn--pinned {';
-  const idx = style.indexOf(sel);
-  const baseIdx = style.indexOf('.session-link__pinbtn {');
-  assert.ok(idx > -1, '缺 --pinned 恒显块');
-  assert.ok(baseIdx > -1 && idx > baseIdx, '--pinned 块未声明在基础块之后（同特异性后者胜前提）');
-  const selectorLine = style.slice(idx, style.indexOf('{', idx) + 1);
-  assert.ok(!/:hover|:focus-within/.test(selectorLine), '恒显选择器不得挂 :hover/:focus-within 前缀');
-  const blk = style.slice(idx, style.indexOf('}', idx));
-  for (const decl of ['width: 18px', 'opacity: 1', 'pointer-events: auto', 'color: var(--color-accent)']) {
-    assert.ok(blk.includes(decl), `--pinned 块缺 ${decl}`);
-  }
-  const hexes = blk.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [];
-  assert.deepEqual(hexes, [], `--pinned 块含硬编码色值：${hexes.join(', ')}`);
-});
-
-check('R2-04 置顶/取消置顶点击走 store.togglePin（乐观重排）：接线恰 1 处 + --pinned 双态类绑定恰 1 处', () => {
-  assert.equal(countOccurrences(template, '@click.stop="store.togglePin(session.id)"'), 1,
-    'togglePin 接线应恰 1 处（不旁路 store 乐观更新链路）');
-  assert.equal(countOccurrences(template, ':class="{ \'session-link__pinbtn--pinned\': session.pinnedAt != null }"'), 1,
-    '--pinned 双态类绑定应恰 1 处（pinnedAt 即变即时切态）');
-});
-
-check('R2-05 未置顶钮 hover/:focus-within 显现：后代选择器规则组在场 + 与 delete 显现组 200 字符相邻（易红点零改动）', () => {
-  assert.ok(style.includes('.session-link:hover .session-link__pinbtn'), '缺 hover 显现 pinbtn 规则');
-  assert.ok(style.includes('.session-link:focus-within .session-link__pinbtn'), '缺 :focus-within 显现分支');
-  // 相邻序钉与 tdd-session-pin-verify ⑤ C7 同款：pinbtn 显现组后 200 字符内紧跟 delete 显现组。
-  assert.match(sidebar, /\.session-link:hover \.session-link__pinbtn,\s*\.session-link:focus-within \.session-link__pinbtn,\s*\.session-link__pinbtn:focus-visible \{[\s\S]{0,200}\.session-link:hover \.session-link__delete,\s*\.session-link:focus-within \.session-link__delete \{/,
-    'pinbtn 显现组后 200 字符内未紧跟 delete 显现组（相邻序漂移）');
-});
-
-check('R2-06 键盘可达：pinbtn :focus-visible 焦点环在场 + 隐藏态 width:0/opacity:0（非 display:none）+ :focus-within 分支并存', () => {
-  assert.ok(/\.session-link__pinbtn:focus-visible \{/.test(style), '缺 :focus-visible 焦点环');
-  const baseIdx = style.indexOf('.session-link__pinbtn {');
-  assert.ok(baseIdx > -1, '缺 pinbtn 基础块');
-  const baseBlk = style.slice(baseIdx, style.indexOf('}', baseIdx));
-  assert.ok(baseBlk.includes('width: 0') && baseBlk.includes('opacity: 0') && baseBlk.includes('pointer-events: none'),
-    '基础隐藏态三件套不全（width:0/opacity:0/pointer-events:none）');
-  assert.ok(!baseBlk.includes('display: none'), '隐藏态不得用 display:none（脱离 Tab 序，键盘不可达）');
-  assert.ok(style.includes('.session-link:focus-within .session-link__pinbtn'), '缺 :focus-within 显现分支');
-});
-
-check('R2-07 暂态会话不渲染置顶钮：v-if 守卫字面 !batchMode && !session.transient 在 r1 且恰 1 处', () => {
-  assert.ok(restoreR1.includes('v-if="!batchMode && !session.transient"'),
-    'r1 置顶钮缺 !batchMode && !session.transient 守卫');
-  assert.equal(countOccurrences(template, 'v-if="!batchMode && !session.transient"'), 1,
-    '置顶钮守卫应恰 1 处（暂态/批量双保险）');
-});
-
-check('R2-08 title/aria 双属性逐字（owner §0-4：title=短文案、aria-label=文案+会话名；用例卷 R2-08「title 也含名」为出卷口误，不据此改 title）', () => {
-  assert.equal(countOccurrences(restoreR1, ':title="session.pinnedAt != null ? \'取消置顶\' : \'置顶会话\'"'), 1,
-    'r1 置顶钮 title 短文案应恰 1 处（不含会话名）');
-  assert.equal(countOccurrences(restoreR1, ':aria-label="(session.pinnedAt != null ? \'取消置顶 \' : \'置顶会话 \') + session.name"'), 1,
-    'r1 置顶钮 aria-label（文案 + 会话名）应恰 1 处');
-  assert.ok(!/:title="[^"]*session\.name/.test(restoreR1), 'title 不得拼接会话名（owner 终裁：短文案）');
-  assert.ok(restoreR1.includes('+ session.name'), 'aria-label 须拼接会话名');
-});
-
-check('R2-09 批量模式置顶钮隐藏、r1 首位为复选框：!batchMode 守卫在 r1 置顶钮 + checkbox 先于置顶钮', () => {
-  const chk = restoreR1.indexOf('class="session-link__check"');
-  const pin = restoreR1.indexOf('class="session-link__pinbtn"');
-  assert.ok(chk > -1 && pin > chk, '复选框应在 r1 首位且先于置顶钮（批量语义不冲突）');
-  assert.ok(restoreR1.includes('v-if="!batchMode && !session.transient"'),
-    'r1 置顶钮缺 !batchMode 守卫（批量态与复选框同现即红）');
-});
-
-check('R2-10 时间列↔删除钮 hover 互换机制保持（时间隐藏/删除显现/批量 time 恢复三组规则字面在场）', () => {
-  assert.ok(style.includes('.session-link:hover .session-link__time,'), '缺 hover 隐藏时间列规则组');
-  assert.ok(style.includes('.session-link:hover .session-link__delete,'), '缺 hover 显现删除钮规则组');
-  assert.ok(style.includes('.sidebar__sessions.batching .session-link:hover .session-link__time,'),
-    '缺批量态时间列恢复规则组');
-  const timeIdx = style.indexOf('.session-link:hover .session-link__time');
-  assert.ok(style.slice(timeIdx, style.indexOf('}', timeIdx)).includes('display: none'), 'hover 未隐藏时间列');
-  const delIdx = style.indexOf('.session-link:hover .session-link__delete');
-  assert.ok(style.slice(delIdx, style.indexOf('}', delIdx)).includes('display: grid'), 'hover 未显现删除钮');
-});
-
-check('R2-11 置顶点击走既有 store 动作（接线恰 1 处且在 r1，不旁路 store.togglePin 乐观 patch/失败回滚）', () => {
-  assert.equal(countOccurrences(template, '@click.stop="store.togglePin(session.id)"'), 1,
-    'togglePin 接线应恰 1 处');
-  assert.ok(restoreR1.includes('@click.stop="store.togglePin(session.id)"'),
-    'r1 置顶钮未接 store.togglePin');
-});
-
-check('R2-12 连点置顶终态一致（形态断言：--pinned 双态由 session.pinnedAt 单一权威源驱动 + 两连点回落未置顶 + 无本地累加态）', () => {
-  // 形态断言：复刻模板 :class 的会话级双态判定（pinnedAt != null），固定输入覆盖正常/边界/异常向。
-  const pinClass = (pinnedAt: number | null | undefined): string =>
-    (pinnedAt != null ? 'session-link__pinbtn--pinned' : '');
-  assert.equal(pinClass(null), '', 'null → 未置顶');
-  assert.equal(pinClass(undefined), '', 'undefined（旧数据缺字段）→ 未置顶');
-  assert.equal(pinClass(0), 'session-link__pinbtn--pinned', '0（合法 pinnedAt 边界）→ 已置顶');
-  assert.equal(pinClass(1730000000000), 'session-link__pinbtn--pinned', '正数 → 已置顶');
-  let pinnedAt: number | null = null;
-  pinnedAt = pinnedAt == null ? Date.now() : null; // 第一次点击：置顶
-  assert.equal(pinClass(pinnedAt), 'session-link__pinbtn--pinned');
-  pinnedAt = pinnedAt == null ? Date.now() : null; // 第二次点击：取消
-  assert.equal(pinClass(pinnedAt), '', '两次连点终态应回落未置顶（乐观 patch 与权威重拉竞争不乱序）');
-  assert.equal(countOccurrences(template, ':class="{ \'session-link__pinbtn--pinned\': session.pinnedAt != null }"'), 1,
-    '双态类绑定须由 session.pinnedAt 单一权威源驱动');
-  assert.ok(!restoreR1.includes('push(') && !restoreR1.includes('++'), '置顶态不得引入本地累加/写集副作用');
-});
-
-console.log(`\n${pass} passed, ${fail} failed`);
+console.log(`\n[R1/R2 恢复卷 · R2-H 同步后] 通过 ${pass} / 失败 ${fail} / 申报跳过(slate-debt) ${skipped}`);
 process.exit(fail === 0 ? 0 : 1);

@@ -767,7 +767,10 @@ async function confirmDelete(session: { id: string; name: string }) {
   flex: 1;
   flex-direction: column;
   margin-top: 8px;
-  padding: 0 2px 8px;
+  /* B2（2026-11-23）：列表盒向右延伸 5px（吃掉侧栏右内边距 12px 的一半），滚动条槽两侧各留 7px——
+     槽左缘距卡片右缘 7px（padding-right），槽右缘距侧栏右边框线 7px（12 − 5）。卡片位置与宽度不变。 */
+  margin-right: -5px;
+  padding: 0 7px 8px 2px;
   overflow-y: auto;
 }
 
@@ -879,10 +882,10 @@ async function confirmDelete(session: { id: string; name: string }) {
    规则则继承基础呼吸动画 + box-shadow fallback（--color-warn）呈永久黄光环——运行态样式泄漏
    到静态态。background: transparent 是「不显示」的落点，7px 槽位保留、名称左缘各卡对齐。 */
 .session-card__status--idle {
+  background: transparent;
   box-shadow: none;
   animation: none;
 }
-  background: transparent;
 
 @keyframes session-status-pulse {
   0%,
