@@ -20,6 +20,7 @@
 //
 // 目标语言固定简体中文（03-实施计划.md 假设标注 #1：不引设置项，最小影响面；各内置引擎
 // 适配器各自映射本引擎的简中字面）。
+// 2026-11-23 批次 C1：isNoTranslateSegment——已是中文的段零送翻（译文=原文），见函数注释。
 // 翻译对象 target 四元判别联合（kind 唯一判别——不用「同 kind 可选 messageId」形态，
 // 可选字段的判别不唯一，幂等索引键会歧义，01 §5.1 修订说明）。
 
@@ -243,6 +244,46 @@ export function hashSegment(source: string): string {
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+// ── 纯函数：无需翻译段判定（2026-11-23 批次 C1；主进程 fillSegments 消费，契约卷直跑单测）──
+// 规则：去掉行内代码、链接地址/网址/邮箱、HTML 标签与实体后，剩余文本不含任何「非汉字的
+// 字母或文字」（\p{L} 字母 + \p{M} 组合标记；拉丁/假名/谚文/西里尔/阿拉伯/天城体…均算）→ 无需
+// 翻译。汉字 = \p{Script=Han}。Markdown 标记符号（* _ # > | - 等）全是标点/符号类，不在
+// \p{L}\p{M} 内，对判定无影响，故不单独剥除。正则均为模块级常量，只配合 String.replace 使用
+// （replace 对 g 正则自动复位 lastIndex，无共享状态风险）。
+// 实施期补丁（C1-B12）：emoji 变体选择符 U+FE00–U+FE0F 属 \p{Mn}，01 计划代码形态的
+// [\p{L}\p{M}] 会把它当「文字」误触发送翻（计划离线核对的盲区）——它是指示字形的格式记号、
+// 不是字母或文字（契约 C1-2 口径），单独跳过；零宽连接符/零宽空格属 \p{Cf} 本就不命中。
+const NO_TRANSLATE_INLINE_CODE_RE = /(`+)[\s\S]*?\1/g;          // 行内代码 `…` / ``…``
+const NO_TRANSLATE_LINK_RE = /!?\[([^\]]*)\]\([^)]*\)/g;         // [text](url) / ![alt](url)：去 url 留可显示文本
+const NO_TRANSLATE_LINK_DEF_RE = /^ {0,3}\[[^\]]+\]:.*$/gm;      // 引用式链接定义行 [id]: url
+const NO_TRANSLATE_URL_RE = /https?:\/\/[^\s<>()\[\]"']+/gi;
+const NO_TRANSLATE_WWW_RE = /www\.[^\s<>()\[\]"']+/gi;
+const NO_TRANSLATE_EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
+const NO_TRANSLATE_HTML_TAG_RE = /<[^<>\n]+>/g;                  // HTML 标签 / Markdown 自动链接 <…>（不跨行）
+const NO_TRANSLATE_ENTITY_RE = /&(?:#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]*);/g;
+const HAN_CHAR_RE = /\p{Script=Han}/u;
+const LETTER_OR_MARK_RE = /[\p{L}\p{M}]/u;
+const VARIATION_SELECTOR_RE = /[\uFE00-\uFE0F]/u;
+
+/** 段是否无需翻译（契约 C1-2）。入参 = 切段后的非代码块段原文；恒不抛错，空串返回 true。 */
+export function isNoTranslateSegment(text: string): boolean {
+  const rest = text
+    .replace(NO_TRANSLATE_INLINE_CODE_RE, ' ')
+    .replace(NO_TRANSLATE_LINK_RE, '$1')
+    .replace(NO_TRANSLATE_LINK_DEF_RE, ' ')
+    .replace(NO_TRANSLATE_URL_RE, ' ')
+    .replace(NO_TRANSLATE_WWW_RE, ' ')
+    .replace(NO_TRANSLATE_EMAIL_RE, ' ')
+    .replace(NO_TRANSLATE_HTML_TAG_RE, ' ')
+    .replace(NO_TRANSLATE_ENTITY_RE, ' ');
+  for (const ch of rest) {
+    if (HAN_CHAR_RE.test(ch)) continue;
+    if (VARIATION_SELECTOR_RE.test(ch)) continue;
+    if (LETTER_OR_MARK_RE.test(ch)) return false;
+  }
+  return true;
 }
 
 // ── 纯函数：端点模板占位渲染（{text}/{source}/{target} 三占位） ──

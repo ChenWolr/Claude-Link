@@ -14,6 +14,7 @@
 // 除末段全部视为定稿即译；末段仅迁移 START（target kind message/thinking，落库全文）或末段自身
 // 被 1200 硬切拆分（source.length ≥ 1200，回退增长由段缓存兜底零重复请求）时才译——每段恰好
 // 请求一次。代码块段（Segment.codeBlock）零送翻：译文=原文、照常入缓存与进度（01 §5.2 规则 5）。
+// 无需翻译段（isNoTranslateSegment，2026-11-23 C1）同走零送翻通路。
 //
 // 引擎粘性（01 §5.2.1）：entry.engineId 生命周期内固定首选引擎；粘性引擎连续失败 2 段或处于
 // 429 冷却 → 换组内下一可用引擎并回写；探测重排后的新 order 只影响下一批 START 的初始粘性
@@ -37,6 +38,7 @@ import { IPC_CHANNELS } from '../../shared/constants';
 import {
   segmentSourceText,
   hashSegment,
+  isNoTranslateSegment,
   isValidTranslationTarget,
   DEFAULT_TRANSLATION_ENGINES,
   TRANSLATION_PROBE_TEXT,
@@ -216,7 +218,7 @@ function findEntryByTarget(sessionId: string, key: string): TranslationEntry | u
 
 // ── 切段装载（身份保全合并：同 hash 段保留原对象——在飞请求闭包在重切后仍指回 live 段） ──
 
-/** 返回本次填充新近完成的代码块段（START 后 emitStarted 再补 delta 帧——started 先于 delta 到达）。 */
+/** 返回本次填充新近完成的零送翻段（代码块段 / 无需翻译段；START 后 emitStarted 再补 delta 帧——started 先于 delta 到达）。 */
 function fillSegments(entry: TranslationEntry, sources: Array<{ text: string; codeBlock: boolean }>): Segment[] {
   const oldByHash = new Map(entry.segments.map((s) => [hashSegment(s.source), s] as const));
   const newlyDone: Segment[] = [];
@@ -224,9 +226,10 @@ function fillSegments(entry: TranslationEntry, sources: Array<{ text: string; co
     const hash = hashSegment(src.text);
     const old = oldByHash.get(hash);
     if (old) return old;
-    if (src.codeBlock) {
-      // 规则 5：代码块段零送翻——译文=原文，照常入缓存（重开零请求同样成立）与进度。
-      const seg: Segment = { index: i, source: src.text, translated: src.text, status: 'done', codeBlock: true };
+    // 规则 5 + C1（2026-11-23）：代码块段 / 无需翻译段零送翻——译文=原文，照常入缓存（重开零请求
+    // 同样成立）与进度。codeBlock 字段如实保留（无需翻译段不是代码块）。
+    if (src.codeBlock || isNoTranslateSegment(src.text)) {
+      const seg: Segment = { index: i, source: src.text, translated: src.text, status: 'done', codeBlock: src.codeBlock };
       putSegmentCache(entry.sessionId, hash, src.text);
       newlyDone.push(seg);
       return seg;
