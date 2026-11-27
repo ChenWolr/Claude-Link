@@ -307,3 +307,4 @@ scripts/tdd-regression-chain-sync-verify.ts
 scripts/tdd-translate-zh-skip-verify.ts
 scripts/tdd-translate-source-hint-verify.ts
 scripts/tdd-translate-zh-guard-verify.ts
+scripts/tdd-chat-ui-parity-structure-verify.ts
