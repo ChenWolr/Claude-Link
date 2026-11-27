@@ -642,7 +642,7 @@ function makeBingHandler(text: string): (req: http.IncomingMessage, res: http.Se
   };
 }
 
-const SRC = '甲'.repeat(80);
+const SRC = 'a'.repeat(80);
 
 async function main(): Promise<void> {
   const SID = 'sess-p1fix';
@@ -845,8 +845,8 @@ async function main(): Promise<void> {
         stubTransport: false,
       });
       // 两次出站用不同源文本（同会话段缓存按 segHash 命中会让第二次零请求，差分失效）
-      const srcA = '甲'.repeat(80);
-      const srcB = '乙'.repeat(80);
+      const srcA = 'a'.repeat(80);
+      const srcB = 'b'.repeat(80);
       const r1 = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'p1a5a' }, srcA);
       assert.ok(r1.ok);
       await waitFor(() => firstStatus(loaded, SID) === 'done', 8000, 'A 代理出站未完成');

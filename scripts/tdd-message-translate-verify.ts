@@ -582,7 +582,7 @@ async function main(): Promise<void> {
       config: { translation: { engines: seedEngines() } },
       manual: makeAutoTransport((kind) => `译@${kind}`),
     });
-    const src = '甲'.repeat(100);
+    const src = 'a'.repeat(100);
     for (const [label, loaded] of [['rich', rich], ['bare', bare]] as const) {
       const r = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: `m3-${label}` }, src);
       assert.ok(r.ok, `${label} START 应成功：${r.ok ? '' : r.error}`);
@@ -610,7 +610,7 @@ async function main(): Promise<void> {
   await runCheck('T4-1 打开→完成→收起→再打开：第二次对同一输入零引擎请求（重复请求次数 = 1）', async () => {
     const ctl = makeAutoTransport();
     const loaded = loadService({ manual: ctl });
-    const src = '甲'.repeat(100);
+    const src = 'a'.repeat(100);
     const first = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm4' }, src);
     assert.ok(first.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, '首次翻译未完成');
@@ -631,8 +631,8 @@ async function main(): Promise<void> {
 
   await runCheck('T5-1 流式：末段不定稿不译 → 原文增长幂等 START 只译已定稿段 → 迁移 START 补齐至完整', async () => {
     const loaded = loadService();
-    const p1 = '甲'.repeat(100);
-    const p2 = '乙'.repeat(100);
+    const p1 = 'a'.repeat(100);
+    const p2 = 'b'.repeat(100);
     const streamStart = await loaded.mod.startTranslation(SID, { kind: 'stream' }, p1);
     assert.ok(streamStart.ok);
     await sleep(80);
@@ -687,7 +687,7 @@ async function main(): Promise<void> {
 
   await runCheck('T6-1 stub 挂起时 STOP：transport 观测 abort signal aborted，中止后无该请求重发', async () => {
     const loaded = loadService();
-    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm6' }, '甲'.repeat(100));
+    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm6' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => loaded.calls.length === 1, 4000, '请求未在飞');
     const call = loaded.calls[0];
@@ -715,7 +715,7 @@ async function main(): Promise<void> {
       return { ok: false, error: '引擎不可达' };
     });
     const loaded = loadService({ manual: ctl });
-    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm7' }, '甲'.repeat(100));
+    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm7' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'error', 6000, '全组耗尽后未进入 error 态');
     assert.deepEqual(kindsOf(loaded.calls), ['bing-web', 'alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web'], '尝试序未严格沿优先序');
@@ -744,7 +744,7 @@ async function main(): Promise<void> {
       .filter((e) => ['bing-web', 'alibaba-web', 'qq-transmart'].includes(e.kind))
       .map((e, i) => ({ ...e, order: i }));
     const loaded = loadService({ manual: ctl, config: { translation: { engines } } });
-    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm7b' }, '甲'.repeat(100));
+    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm7b' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'error', 6000, '3 引擎全败后未进入 error 态');
     assert.equal(loaded.calls.length, 3, `失败轮尝试数 ≠ 启用引擎数 3（实际 ${loaded.calls.length}）`);
@@ -819,8 +819,8 @@ async function main(): Promise<void> {
 
   await runCheck('T16 按需门：仅开启正文翻译——思考内容零请求，正文载荷不含思考文本', async () => {
     const loaded = loadService();
-    const msg = '甲'.repeat(100);
-    const think = '乙'.repeat(100);
+    const msg = 'a'.repeat(100);
+    const think = 'b'.repeat(100);
     const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm16' }, msg);
     assert.ok(s.ok);
     await waitFor(() => loaded.calls.length === 1, 4000, '正文翻译未发请求');
@@ -836,7 +836,7 @@ async function main(): Promise<void> {
 
   await runCheck('T19 思考缓存：同一思考文本两次查看零重复请求（与正文共用会话级段缓存）', async () => {
     const loaded = loadService();
-    const think = '乙'.repeat(100);
+    const think = 'b'.repeat(100);
     const first = await loaded.mod.startTranslation(SID, { kind: 'thinking', messageId: 't19' }, think);
     assert.ok(first.ok);
     await waitFor(() => loaded.calls.length === 1, 4000, '思考首次翻译未发请求');
@@ -852,7 +852,7 @@ async function main(): Promise<void> {
 
   await runCheck('T20 显示切换 ≠ 中止：无 STOP invoke 时在飞请求不被 abort、entry 不进 stopped、响应照常消费至 done', async () => {
     const loaded = loadService();
-    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm20' }, '甲'.repeat(100));
+    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm20' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => loaded.calls.length === 1, 4000, '请求未在飞');
     // 渲染层 toggleShowing = 纯视图操作（无 invoke）——主进程侧等价观测：什么都不发生。
@@ -875,7 +875,7 @@ async function main(): Promise<void> {
     assert.ok(!rThink.ok && rThink.error === '消息过长，暂不支持翻译（上限 10 万字符）');
     assert.ok(!rThink.ok && !rMsg.ok && rThink.error === rMsg.error, '两 target 拒绝形态不一致（思考另设上限）');
     assert.equal(loaded.calls.length, 0, '超长拒绝仍发起了引擎请求');
-    const normal = await loaded.mod.startTranslation(SID, { kind: 'thinking', messageId: 't23b' }, '乙'.repeat(100));
+    const normal = await loaded.mod.startTranslation(SID, { kind: 'thinking', messageId: 't23b' }, 'b'.repeat(100));
     assert.ok(normal.ok, '正常长度思考被误拒');
     // 精确等待 t23b entry（firstStatus[0] 是 error 态的 t23 entry——按 messageId 定位目标 entry）
     await waitFor(() => loaded.calls.length === 1, 4000, '正常思考翻译未发请求');
@@ -893,7 +893,7 @@ async function main(): Promise<void> {
 
   await runCheck('T24 零配置：出厂种子直接可译 + 尝试序首位 = bing-web + 种子进 defaults/sanitize（数据级；RB-MT-SEED p7/W4 re-base）', async () => {
     const loaded = loadService({ config: { apiKey: '', apiBaseUrl: '' }, manual: makeAutoTransport() }); // 无 translation 键 → 出厂种子
-    const src = '甲'.repeat(100);
+    const src = 'a'.repeat(100);
     const r = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm24' }, src);
     assert.ok(r.ok, `零配置 START 应成功：${r.ok ? '' : r.error}`);
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, '零配置翻译未完成');
@@ -915,7 +915,7 @@ async function main(): Promise<void> {
       kind === 'bing-web' ? { ok: false, error: 'HTTP 503: bing down' } : `译@${kind}`,
     );
     const loaded = loadService({ config: { translation: { engines: seedEngines() } }, manual: auto });
-    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm25a' }, '甲'.repeat(100));
+    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm25a' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, '降级后未到 done');
     assert.deepEqual(kindsOf(auto.calls), ['bing-web', 'alibaba-web'], `尝试序不符：${kindsOf(auto.calls).join(',')}`);
@@ -930,7 +930,7 @@ async function main(): Promise<void> {
       kind === 'youdao-web' ? '译@youdao' : { ok: false, error: '引擎失败' },
     );
     const loaded = loadService({ config: { translation: { engines: seedEngines() } }, manual: auto });
-    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm25b' }, '甲'.repeat(100));
+    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm25b' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, 'youdao 接管后未到 done');
     assert.deepEqual(kindsOf(auto.calls), ['bing-web', 'alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web'], `尝试序不符：${kindsOf(auto.calls).join(',')}`);
@@ -955,7 +955,7 @@ async function main(): Promise<void> {
     // 翻译：bing 应被冷却跳过（共享冷却表），首位尝试 = alibaba
     const trAuto = makeAutoTransport();
     loaded.mod.__setTranslationTransportForTest(trAuto.transport);
-    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm25c' }, '甲'.repeat(100));
+    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm25c' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, '冷却期翻译未完成');
     assert.equal(trAuto.calls.filter((c) => c.engineKind === 'bing-web').length, 0, '冷却期内 bing 仍被尝试（冷却表未生效）');
@@ -970,7 +970,7 @@ async function main(): Promise<void> {
       kind === 'bing-web' ? { ok: false, error: 'getaddrinfo ENOTFOUND cn.bing.com' } : `译@${kind}`,
     );
     const loaded = loadService({ config: { translation: { engines: seedEngines() } }, manual: auto });
-    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm26' }, '甲'.repeat(100));
+    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm26' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, '无代理降级后未到 done');
     assert.ok(auto.calls.some((c) => c.engineKind === 'bing-web'), 'bing 尝试未发生（实现预判跳过 = 降级链失效）');
@@ -1007,7 +1007,7 @@ async function main(): Promise<void> {
       kind === 'bing-web' ? { ok: false, error: 'HTTP 503: bing down' } : `译@${kind}`,
     );
     const loaded = loadService({ config: { translation: { engines } }, manual: auto });
-    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'mw2a2' }, '甲'.repeat(100));
+    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'mw2a2' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, 'alibaba 接管后未到 done');
     assert.deepEqual(kindsOf(auto.calls), ['bing-web', 'alibaba-web'], `尝试序不符：${kindsOf(auto.calls).join(',')}`);
@@ -1043,7 +1043,7 @@ async function main(): Promise<void> {
       kind === 'alibaba-web' ? { ok: false, error: 'csrf HTTP 500' } : `译@${kind}`,
     );
     const loaded = loadService({ config: { translation: { engines } }, manual: auto });
-    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'mw2b2' }, '甲'.repeat(100));
+    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'mw2b2' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, 'qq-transmart 接管后未到 done');
     assert.deepEqual(kindsOf(auto.calls), ['alibaba-web', 'qq-transmart'], `尝试序不符：${kindsOf(auto.calls).join(',')}`);
@@ -1079,7 +1079,7 @@ async function main(): Promise<void> {
       kind === 'qq-transmart' ? { ok: false, error: 'ret_code≠succ：auto_translation 缺失' } : `译@${kind}`,
     );
     const loaded = loadService({ config: { translation: { engines } }, manual: auto });
-    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'mw2c2' }, '甲'.repeat(100));
+    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'mw2c2' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, 'sogou-web 接管后未到 done');
     assert.deepEqual(kindsOf(auto.calls), ['qq-transmart', 'sogou-web'], `尝试序不符：${kindsOf(auto.calls).join(',')}`);
@@ -1095,7 +1095,7 @@ async function main(): Promise<void> {
   await runCheck('T27 围栏段零请求 + 译文 = 原文 + 进度不悬挂（代码块段计入完成）', async () => {
     const auto = makeAutoTransport();
     const loaded = loadService({ manual: auto });
-    const text = '甲'.repeat(80);
+    const text = 'a'.repeat(80);
     const fence = ['```js', 'const a = 1; // keep', '```'].join('\n');
     const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm27' }, `${text}\n\n${fence}`);
     assert.ok(s.ok);
@@ -1188,7 +1188,7 @@ async function main(): Promise<void> {
     // 重载配置（stub 已合并）后新序保持：新 START 尝试序首位 = alibaba
     const trAuto = makeAutoTransport();
     loaded.mod.__setTranslationTransportForTest(trAuto.transport);
-    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm29' }, '甲'.repeat(100));
+    const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm29' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => trAuto.calls.length >= 1, 4000, '重排后翻译未发请求');
     assert.equal(kindsOf(trAuto.calls)[0], 'alibaba-web', '重排落盘后新 START 未按新序尝试');
@@ -1210,7 +1210,7 @@ async function main(): Promise<void> {
     assert.equal(loaded.mod.getTranslationStates(SID).length, 0, '探测产生了消息翻译态');
     assert.ok(!loaded.hooks.segmentCache?.get(SID) || loaded.hooks.segmentCache.get(SID)?.size === 0, '探测写入了段缓存');
     // 首次打开翻译：对同一输入的请求次数仍 = 1
-    const src = '甲'.repeat(100);
+    const src = 'a'.repeat(100);
     const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm30' }, src);
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, '探测后翻译未完成');
@@ -1299,11 +1299,11 @@ async function main(): Promise<void> {
   console.log('=== T35 多段并发降级竞态隔离 ===');
 
   await runCheck('T35 bing 对段1/3失败段2成功（RB-MT-SEED p7/W4 载体 re-base：G→B、B→A）：每段独立降级、段间零串扰、同段同引擎恰 1 次尝试', async () => {
-    const p1 = `段落1${'甲'.repeat(100)}`;
-    const p2 = `段落2${'乙'.repeat(100)}`;
-    const p3 = `段落3${'丙'.repeat(100)}`;
+    const p1 = `para1${'a'.repeat(100)}`;
+    const p2 = `para2${'b'.repeat(100)}`;
+    const p3 = `para3${'c'.repeat(100)}`;
     const auto = makeAutoTransport((kind, segment) => {
-      const n = segment.startsWith('段落1') ? 1 : segment.startsWith('段落2') ? 2 : 3;
+      const n = segment.startsWith('para1') ? 1 : segment.startsWith('para2') ? 2 : 3;
       if (kind === 'bing-web') return n === 2 ? `B译${n}` : { ok: false, error: `B down for seg${n}` };
       return `A译${n}`;
     });
@@ -1333,7 +1333,7 @@ async function main(): Promise<void> {
     const loaded = loadService({
       config: { translation: { engines: seedEngines().map((e) => ({ ...e, enabled: false })) } },
     });
-    const r = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm-i1' }, '甲'.repeat(100));
+    const r = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm-i1' }, 'a'.repeat(100));
     assert.ok(!r.ok && r.error === '未启用任何翻译引擎，请在设置中启用', `拒绝文案不符：${r.ok ? '' : r.error}`);
     await sleep(100);
     assert.equal(loaded.calls.length, 0, '全禁用仍发起了 HTTP');
@@ -1341,12 +1341,12 @@ async function main(): Promise<void> {
 
   await runCheck('INV-2 clearSessionTranslations：在飞 abort + 三表该会话键全清', async () => {
     const loaded = loadService();
-    const done1 = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm-i2' }, '甲'.repeat(100));
+    const done1 = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm-i2' }, 'a'.repeat(100));
     assert.ok(done1.ok);
     await waitFor(() => loaded.calls.length === 1, 4000, '请求未在飞');
     loaded.calls[0]?.respond('译甲');
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, '第一翻译未完成（缓存未落）');
-    const pending2 = await loaded.mod.startTranslation(SID, { kind: 'thinking', messageId: 't-i2' }, '乙'.repeat(100));
+    const pending2 = await loaded.mod.startTranslation(SID, { kind: 'thinking', messageId: 't-i2' }, 'b'.repeat(100));
     assert.ok(pending2.ok);
     await waitFor(() => loaded.calls.length === 2, 4000, '第二翻译未在飞');
     loaded.mod.clearSessionTranslations(SID);
@@ -1364,8 +1364,8 @@ async function main(): Promise<void> {
   await runCheck('INV-3 并发 START 幂等：同 target 双 START 复用同一 entry，请求不放大', async () => {
     const loaded = loadService();
     const [r1, r2] = await Promise.all([
-      loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm-i3' }, '甲'.repeat(100)),
-      loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm-i3' }, '甲'.repeat(100)),
+      loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm-i3' }, 'a'.repeat(100)),
+      loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm-i3' }, 'a'.repeat(100)),
     ]);
     assert.ok(r1.ok && r2.ok && r1.translationId === r2.translationId, '并发 START 产生两个 entry（幂等索引失效）');
     await waitFor(() => loaded.calls.length === 1, 4000, '请求未在飞');
