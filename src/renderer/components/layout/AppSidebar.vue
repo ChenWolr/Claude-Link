@@ -318,8 +318,8 @@ async function confirmDelete(session: { id: string; name: string }) {
               :checked="selectedIds.has(session.id)"
               @click.stop="toggleSelected(session.id)"
             />
-            <!-- 状态块（22px 圆角）：四态经 --session-status-color 变量着色（idle 灰块无动画，
-                 running/retrying 呼吸）；role="img" + aria/title 供辅助技术读取（不只依赖颜色）。 -->
+            <!-- 状态点（7px 圆点，变体 A）：四态经 --session-status-color 变量着色（idle 槽位保留
+                 不可见，running/retrying 呼吸）；role="img" + aria/title 供辅助技术读取（不只依赖颜色）。 -->
             <span
               class="session-card__status"
               :class="[`session-card__status--${displayStatus(session.id)}`]"
@@ -842,22 +842,23 @@ async function confirmDelete(session: { id: string; name: string }) {
 }
 
 .session-card__status {
-  /* 状态块：22px 圆角小方块（running/retrying 呼吸；completed/network_interrupted/idle 静态——基础声明 + 显式关停组）。 */
+  /* 状态点（2026-11-23 B1，变体 A）：7px 圆点，位置不变。running / retrying = 呼吸点 + 柔和光环；
+     completed / network_interrupted = 实心点；idle = 槽位保留但不可见（静态态经修饰类显式关停）。 */
   flex: none;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
   background: var(--session-status-color, var(--color-border));
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--session-status-color, var(--color-warn)) 55%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--session-status-color, var(--color-warn)) 18%, transparent);
   animation: session-status-pulse 1.2s ease-in-out infinite;
 }
 
-/* 状态四态着色（颜色经 --session-status-color 继承，块底/pulse 阴影共用变量）：
+/* 状态点四态着色（颜色经 --session-status-color 继承，圆点底/pulse 光环共用变量）：
    running = 黄呼吸；retrying = 红呼吸（同一条 pulse keyframes）；completed = 静态绿；
-   network_interrupted = 静态红；idle 无着色类 → 灰块（--color-border fallback）。
-   completed/network_interrupted/idle 三静态态均经状态块修饰类显式关停；--idle 由模板
+   network_interrupted = 静态红；idle 槽位保留不可见（--idle 显式关停）。
+   completed/network_interrupted/idle 三静态态均经状态点修饰类显式关停；--idle 由模板
    :class 动态修饰类恒生成（评审 P2-A：关停规则缺位即运行态样式泄漏到静态态）。
-   颜色不只依赖颜色本身——状态块带 role="img" + aria-label/title 供辅助技术读取
+   颜色不只依赖颜色本身——状态点带 role="img" + aria-label/title 供辅助技术读取
   （reduced-motion 下呼吸会停，文案不可省）。 */
 .session-card--running {
   --session-status-color: var(--color-warn);
@@ -874,26 +875,26 @@ async function confirmDelete(session: { id: string; name: string }) {
   box-shadow: none;
   animation: none;
 }
-/* idle 静态化（评审 P2-A）：模板动态修饰类对 idle 恒生成 --idle，缺关停规则则继承基础
-   呼吸动画 + box-shadow fallback（--color-warn）呈永久黄光环——运行态样式泄漏到静态态。 */
+/* idle 静态化（评审 P2-A；B1 起槽位保留不可见）：模板动态修饰类对 idle 恒生成 --idle，缺关停
+   规则则继承基础呼吸动画 + box-shadow fallback（--color-warn）呈永久黄光环——运行态样式泄漏
+   到静态态。background: transparent 是「不显示」的落点，7px 槽位保留、名称左缘各卡对齐。 */
 .session-card__status--idle {
   box-shadow: none;
   animation: none;
 }
+  background: transparent;
 
 @keyframes session-status-pulse {
   0%,
   100% {
     opacity: 1;
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--session-status-color, var(--color-warn)) 55%, transparent);
   }
   50% {
     opacity: 0.55;
-    box-shadow: 0 0 0 4px transparent;
   }
 }
 
-/* F4：reduced-motion 块必须位于状态块基础动画声明与 keyframes 之后——媒体查询与基础规则
+/* F4：reduced-motion 块必须位于状态点基础动画声明与 keyframes 之后——媒体查询与基础规则
    同特异性时后声明的规则胜出，放前面会让 pulse 动画覆盖 animation: none，降级失效。 */
 @media (prefers-reduced-motion: reduce) {
   .session-card {
