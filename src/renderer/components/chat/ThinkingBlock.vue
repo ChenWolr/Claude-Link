@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // ThinkingBlock —— openhanako 风格的轻量思考行。
 // 一行「💭 思考完成 / 思考中 ···」，点击展开看内容。流式时默认展开。
-// P5 挂载点 C（2026-11-19 UI 五点批次，变更二）：思考块按需翻译——展开态出现独立入口钮
-//（.think-row__headrow 操作组），body 原文/译文二选一（译文 = static profile 渲染 + 段级
-// fadeIn/shimmer，同款呈现语言）；译文视口沿用思考块自身滚动窗（clamp(180px,45vh,460px)
-// 内滚 + FollowController 贴底），240px 约束只适用于正文视口（A/B）。
-// 范围收窄（01 §5.4-C）：TaskQueuePanel 子 agent 思考快照（:732/:785）不接翻译——该文件零
-// 改动，由本组件按 DOM 祖先（.task-panel 子树）自别，整体禁用翻译入口与译文替换。
+// P5 挂载点 C（2026-11-19 UI 五点批次，变更二）：思考块按需翻译——标题行右端操作组挂翻译切换钮
+//（A5 2026-11-23 起为状态着色切换钮，出现条件 toggleVisible），body 原文/译文二选一（译文 = static
+// profile 渲染 + 段级 fadeIn/shimmer，同款呈现语言）；译文视口沿用思考块自身滚动窗
+//（clamp(180px,45vh,460px) 内滚 + FollowController 贴底），240px 约束只适用于正文视口（A/B）。
+// 范围收窄（01 §5.4-C）：TaskQueuePanel 子 agent 思考快照（:735/:788）——该文件零改动，由本
+// 组件按 DOM 祖先（.task-panel 子树）自别：右栏内实时思考（无 messageId）禁翻译入口与译文替换；
+// 落库思考照常（A7-1）。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { createFollowController, type FollowController } from '../../utils/follow-scroll';
 import { renderMarkdown } from '../../utils/markdown';
@@ -57,15 +58,19 @@ const inTaskPanel = ref(false);
 onMounted(() => {
   inTaskPanel.value = !!rootEl.value?.closest('.task-panel');
 });
+// A7-1（2026-11-23）：右栏（.task-panel 子树）内只禁「会话级单例目标」——实时思考走 {kind:'thinking-stream'}
+// （translationTarget 的无 messageId 分支），多个子 agent 不能共用；落库思考走 {kind:'thinking', messageId}
+// 按消息定位，照常可译、可原位替换。exportMode 另由各 computed 自带门控。
+const translationBlocked = computed(() => inTaskPanel.value && props.messageId === undefined);
 const translationTarget = computed<TranslationTarget>(() =>
   props.messageId !== undefined ? { kind: 'thinking', messageId: props.messageId } : { kind: 'thinking-stream' },
 );
 const translationEntry = computed(() => {
-  if (inTaskPanel.value || props.exportMode) return undefined;
+  if (translationBlocked.value || props.exportMode) return undefined;
   return translationStore.forTarget(sessionStore.activeSession?.id, translationTarget.value);
 });
 // body 二选一判定：showingTranslation（变体三视图态）且未中止。stopped=已中止回落原文；
-// error 态仍显示译文容器（已译段保留 + 横条重试，不整块消失）。
+// error 态仍显示译文容器（已译段保留 + 底部失败原因横条，不整块消失）。
 const showThinkingTranslation = computed(() => {
   const e = translationEntry.value;
   return !!e && e.showingTranslation && e.status !== 'stopped';
@@ -87,9 +92,9 @@ const translateState = computed<'idle' | 'translating' | 'done' | 'error'>(() =>
 // 入口钮可见性（单一表达式，01 §5.4-C）：①open=展开态才能点（折叠态不显示入口，默认折叠
 // 行为不变）；②messageId !== undefined=落库且非 redacted（redacted 内容是中文占位，翻译无意义）；
 // ③streaming=流式思考挂载（MessageList:423，无 messageId）。外加范围收窄守卫
-// !inTaskPanel（TaskQueuePanel 子 agent 快照整体禁翻译，01 §5.4-C 声明）。
+// !translationBlocked（右栏实时思考（无 messageId）禁入口与译文替换；落库思考照常，01 §5.4-C + A7-1）。
 const entryVisible = computed(() =>
-  !inTaskPanel.value && !props.exportMode && open.value && props.content.trim().length > 0
+  !translationBlocked.value && !props.exportMode && open.value && props.content.trim().length > 0
     && (props.messageId !== undefined || props.streaming === true),
 );
 
@@ -100,7 +105,6 @@ function onTranslationToggle(): void {
   const e = translationEntry.value;
   const sid = sessionStore.activeSession?.id;
   if (!sid) return;
-  const e = translationEntry.value;
   if (!e || e.status === 'stopped') {
     void translationStore.start(sid, translationTarget.value, props.content);
     return;

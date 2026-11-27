@@ -1836,6 +1836,54 @@ function handleDragReorder() {
   align-self: stretch;
 }
 
+/* A7-3（2026-11-23）：右栏可拖到 240px（AppLayout TASK_MIN），扣掉图标轨与各级内边距后气泡内容宽
+   只剩约 110px，小于「Claude + 切换钮」「时间行」的整行宽度。卡片是 overflow:hidden，不处理则
+   行尾按钮被裁。角色行 / 思考标题行在卡片内允许换行；思考标题的基础宽度给 140px，放不下时
+   操作组整体落到下一行并靠右。主会话不受影响（规则限定在 .subagent-group__body 内）。 */
+.subagent-group__body :deep(.bubble__role-row) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.subagent-group__body :deep(.think-row__headrow) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.subagent-group__body :deep(.think-row__head) {
+  flex: 1 1 140px;
+}
+
+.subagent-group__body :deep(.think-row__ops) {
+  margin-left: auto;
+}
+
+/* A7-3 实测补强（2026-11-25，见点报告申报）：上四条规则落地后 240px 档实测卡片仍横向溢出
+   159px——溢出源不在角色行/思考标题行，而是（1）过程折摘要胶囊 .process-fold__summary
+   （width: fit-content + 标题 nowrap → min-content ≈287px，主列宽下永不触发的收敛缺陷在窄卡
+   显形；max-width 钳制后 .process-fold__text 既有的 min-width:0 + ellipsis 链即接管收缩），
+   （2）思考标题行内容 min-content ≈152px > 档内可用 114px（图标/字数/箭头均 nowrap 不收缩，
+   内容量出按钮盒 38px）。两条均为右栏窄卡既有缺陷、主会话永不触发；本三条规则限定在
+   .subagent-group__body 内，主会话零变化。 */
+.subagent-group__body :deep(.process-fold__summary) {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.subagent-group__body :deep(.think-row__label) {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subagent-group__body :deep(.think-row__count) {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .subagent-running-dots span {
     animation: none;
