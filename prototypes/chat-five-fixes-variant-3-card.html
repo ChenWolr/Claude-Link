@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>变体三 · 1:1 还原稿 — 聊天页五问题修复效果图</title>
+<style>
+/* ═══ token 与 variables.css（warm-paper 默认板）逐字一致 ═══ */
+:root {
+  color-scheme: light;
+  --color-bg: #F8F4ED;
+  --color-panel: #F4F0EA;
+  --color-panel-soft: #FCFAF5;
+  --color-border: rgba(122, 96, 88, 0.18);
+  --color-border-strong: #D9D0C6;
+  --color-text: #3B3D3F;
+  --color-text-muted: #6A6C70;
+  --color-accent: #537D96;
+  --color-accent-strong: #456A80;
+  --color-on-accent: #FFFFFF;
+  --color-danger: #8B3A3A;
+  --color-warn: #C9A227;
+  --color-warn-strong: #8A6D2B;
+  --color-fail: #C05656;
+  --color-fail-strong: #8B3A3A;
+  --color-success: #4A9E5E;
+  --color-success-strong: #2E7D46;
+  --font-sans: Inter, "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", Consolas, monospace;
+  --radius-xs: 4px; --radius-sm: 8px; --radius-md: 12px; --radius-lg: 16px; --radius-pill: 999px;
+  --ring-light: inset 0 -1px 0 rgba(0,0,0,0.04);
+  --elevation-1: 0 1px 2px rgba(0,0,0,0.06);
+  --elevation-2: 0 4px 12px rgba(0,0,0,0.08);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 120ms;
+  --sidebar-width: 240px;
+  --chat-bottom-max-width: 800px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+/* 全局滚动条（main.css 一致）：8px，容器悬停才显形 */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+*:hover::-webkit-scrollbar-thumb { background: var(--color-border); background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--color-text-muted); background-clip: padding-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+body { font-family: var(--font-sans); background: var(--color-bg); color: var(--color-text); height: 100vh; display: flex; overflow: hidden; font-size: 16px; }
+
+/* ═══════════ 侧栏（AppSidebar.vue 1:1，含品牌行 CL 方标） ═══════════ */
+.sidebar { display: flex; flex-direction: column; width: var(--sidebar-width); min-width: var(--sidebar-width); border-right: 1px solid var(--color-border-strong); background: var(--color-panel); padding: 14px 12px 12px; }
+/* 拖拽手柄（AppLayout.vue .resize-handle 1:1）：侧栏右侧独立的 5px 条，默认透明，悬停/拖动变 accent */
+.resize-handle { flex-shrink: 0; width: 5px; cursor: col-resize; background: transparent; transition: background 0.12s; z-index: 20; }
+.resize-handle:hover, .resize-handle:active { background: var(--color-accent); }
+.sidebar__brand { display: flex; align-items: center; gap: 9px; padding: 2px 4px 0; margin-bottom: 14px; }
+.sidebar__brand h1 { margin: 0; font-size: 0.8125rem; font-weight: 650; letter-spacing: -0.01em; }
+.brand-mark { display: grid; width: 20px; height: 20px; flex: none; place-items: center; border-radius: 6px; background: var(--color-accent); color: var(--color-on-accent); font-size: 0.59375rem; font-weight: 800; letter-spacing: 0.02em; }
+/* 新会话按钮（真实结构：+ 图标 + 新会话 + Ctrl N kbd） */
+.sidebar__new-wrap { padding: 0; }
+.new-button { display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-panel); color: var(--color-text); font-size: 0.8125rem; font-weight: 600; cursor: pointer; transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out); }
+.new-button:hover { background: var(--color-panel-soft); }
+.new-button svg { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--color-text-muted); stroke-width: 2; stroke-linecap: round; }
+.new-button kbd { margin-left: auto; font-family: inherit; font-size: 0.65625rem; color: var(--color-text-muted); border: 1px solid var(--color-border); border-radius: 4px; padding: 1px 5px; background: var(--color-bg); }
+/* 搜索框（放大镜 + 输入 + 「/」角标） */
+.sidebar__search-wrap { position: relative; margin-top: 10px; }
+.sidebar__search-icon { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 13px; height: 13px; fill: none; stroke: var(--color-text-muted); stroke-width: 2; stroke-linecap: round; pointer-events: none; }
+.sidebar__search { width: 100%; height: 30px; border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--color-panel-soft); color: var(--color-text); padding: 0 30px 0 28px; font-size: 0.78125rem; outline: none; font-family: inherit; }
+.sidebar__search::placeholder { color: var(--color-text-muted); }
+.sidebar__search-slash { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-size: 0.65625rem; color: var(--color-text-muted); border: 1px solid var(--color-border); border-radius: 4px; padding: 0 5px; background: var(--color-panel); pointer-events: none; }
+/* 页签行 + 批量删除钮 */
+.sidebar__tabs { display: flex; align-items: center; gap: 2px; margin-top: 12px; padding: 0 4px; border-bottom: 1px solid var(--color-border); }
+.sidebar__tab { position: relative; border: 0; background: none; cursor: pointer; padding: 6px 8px 8px; font-size: 0.78125rem; font-weight: 600; color: var(--color-text-muted); font-family: inherit; }
+.sidebar__tab--active { color: var(--color-text); }
+.sidebar__tab--active::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--color-accent); }
+.sidebar__multiselect { margin-left: auto; margin-bottom: 3px; display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-muted); cursor: pointer; }
+.sidebar__multiselect:hover { background: var(--color-panel-soft); color: var(--color-danger); }
+.sidebar__multiselect svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* 【问题1 修复】滚动条居中于「卡片右缘 ↔ 拖动栏」之间：会话列表向右延伸 5px（margin-right 吃掉侧栏
+   右 padding 的一半），滚动条槽两侧各留 7px；卡片位置与宽度不变。滚动条外观走上方全局规则
+   （8px、悬停才显形）。 */
+.sidebar__sessions { display: flex; flex-direction: column; flex: 1; min-height: 0; margin-top: 8px; margin-right: -5px; padding: 0 7px 8px 2px; overflow-y: auto; }
+.sidebar__group { display: flex; align-items: baseline; gap: 6px; padding: 14px 6px 5px; }
+.sidebar__group:first-child { padding-top: 6px; }
+.sidebar__group__label { flex: 1; min-width: 0; font-size: 0.65625rem; font-weight: 650; letter-spacing: 0.07em; color: var(--color-text-muted); }
+.sidebar__group__count { flex: none; font-size: 0.65625rem; font-weight: 600; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+/* 会话卡（UI13-P3 变体 A：两行卡，panel-soft 底 + 描边） */
+.session-card { position: relative; display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: var(--radius-md); background: var(--color-panel-soft); box-shadow: var(--ring-light), var(--elevation-1); border: 1px solid var(--color-border); color: var(--color-text); cursor: pointer; font-size: 0.8125rem; transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out); }
+.session-card:hover { background: color-mix(in srgb, var(--color-text) 4%, var(--color-panel-soft)); }
+.session-card.active { background: color-mix(in srgb, var(--color-accent) 8%, var(--color-panel-soft)); border-color: color-mix(in srgb, var(--color-accent) 45%, transparent); }
+.session-card.active .session-card__name { font-weight: 600; }
+.session-card__row1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* ── 状态标识（变体 A·状态点，用户选定）：22px 状态方块 → 7px 圆点，位置与五态语义不变。
+   执行中=warn 呼吸点+光环；重试中=danger 呼吸点+光环；已中断=danger 实心点；已完成=success 实心点；
+   空闲=槽位保留但不可见（保证各卡名称左对齐）。role/aria/title 保留，不依赖颜色单一通道。 ── */
+.session-card[data-state="running"] { --session-status-color: var(--color-warn); }
+.session-card[data-state="retrying"], .session-card[data-state="network_interrupted"] { --session-status-color: var(--color-danger); }
+.session-card[data-state="completed"] { --session-status-color: var(--color-success); }
+.session-card__status { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--session-status-color, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--session-status-color) 18%, transparent); }
+.session-card[data-state="running"] .session-card__status, .session-card[data-state="retrying"] .session-card__status { animation: st-pulse 1.2s ease-in-out infinite; }
+.session-card[data-state="completed"] .session-card__status, .session-card[data-state="network_interrupted"] .session-card__status { box-shadow: none; }
+.session-card[data-state="idle"] .session-card__status { background: transparent; box-shadow: none; }
+@keyframes st-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.55; } }
+.session-card__interrupt { position: relative; overflow: hidden; }
+.session-card__interrupt svg { fill: currentColor; }
+@media (prefers-reduced-motion: reduce) { .session-card__status { animation: none; } }
+.session-card__name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.session-card__ops { display: flex; align-items: center; gap: 2px; flex: none; opacity: 0; transition: opacity var(--duration-fast) var(--ease-out); }
+.session-card:hover .session-card__ops, .session-card:focus-within .session-card__ops { opacity: 1; }
+.session-card__ops button { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-muted); cursor: pointer; }
+.session-card__ops button:hover { background: color-mix(in srgb, var(--color-text) 8%, var(--color-panel-soft)); color: var(--color-text); }
+.session-card__ops svg { width: 13px; height: 13px; fill: currentColor; }
+.session-card__row2 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.session-card__proj { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.6875rem; line-height: 1.6; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--color-panel-soft); border: 1px solid var(--color-border); color: var(--color-text-muted); }
+.session-card__time { margin-left: auto; flex: none; font-size: 0.6875rem; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+/* 底栏：配置入口 + 折叠触发器 */
+.sidebar__footer { display: flex; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--color-border); }
+.settings-link { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--color-text); font-size: 0.78125rem; text-decoration: none; }
+.settings-link:hover { background: var(--color-panel-soft); }
+.settings-link svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+.sidebar__collapse { display: grid; place-items: center; width: 26px; height: 26px; margin-left: auto; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-muted); cursor: pointer; }
+.sidebar__collapse:hover { background: var(--color-panel-soft); color: var(--color-text); }
+.sidebar__collapse svg { width: 14px; height: 14px; }
+
+/* ═══════════ 主区 ═══════════ */
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.chat-header { padding: 10px 24px; border-bottom: 1px solid var(--color-border); font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; }
+.chat-header span:last-child { font-weight: 400; color: var(--color-text-muted); font-size: 12px; }
+/* 【问题2 修复】横向滚动条的根因是 .bubble-wrap 按内容自适应却没有上限（见下方 .bubble-wrap）；
+   滚动容器本身不加 overflow-x:hidden（会掩盖将来的回归并裁掉内容） */
+.chat-scroll { flex: 1; overflow-y: auto; padding: 20px max(24px, calc((100% - var(--chat-bottom-max-width)) / 2)); }
+.chat-inner { max-width: 752px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+
+/* ═══════════ 气泡（MessageBubble.vue 1:1） ═══════════ */
+/* 【问题2 修复的落点】外层容器按内容自适应，此前没有上限——宽表格/长行代码/公式/图表把这里顶开，
+   它们自身的内部滚动就永远不触发，整页出横向滚动条。封顶后宽元素回到自身内部滚动 */
+.bubble-wrap { display: flex; flex-direction: column; max-width: 100%; }
+.bubble-wrap--user { align-self: flex-end; align-items: flex-end; }
+.bubble-wrap--assistant { align-self: flex-start; align-items: flex-start; }
+.bubble { max-width: 100%; padding: 12px 16px; border-radius: var(--radius-md); position: relative; word-break: break-word; }
+.bubble--user { background: color-mix(in srgb, var(--color-accent) 12%, var(--color-panel-soft)); color: var(--color-text); border: 1px solid color-mix(in srgb, var(--color-accent) 30%, transparent); border-right: 3px solid var(--color-accent); box-shadow: var(--ring-light), var(--elevation-1); }
+.bubble--assistant { background: var(--color-panel-soft); border: 1px solid var(--color-border); border-left: 3px solid var(--color-accent); border-radius: var(--radius-md); box-shadow: var(--ring-light), var(--elevation-1); line-height: 1.75; }
+.bubble--assistant p { margin: 0 0 0.25rem; }
+.bubble--assistant p:last-child { margin-bottom: 0; }
+.bubble__role-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; width: 100%; }
+.bubble__role { font-size: 0.6875rem; font-weight: 700; text-transform: uppercase; opacity: 0.7; color: var(--color-accent-strong); display: flex; align-items: center; gap: 6px; }
+.bubble__content :deep(code), .bubble__content code { font-family: var(--font-mono); font-size: 0.85em; background: color-mix(in srgb, var(--color-text) 6%, transparent); padding: 1px 4px; border-radius: 4px; }
+
+/* ═══【问题3】meta 行：1:1 对齐 .bubble__meta（浅线 + 时钟 + tabular-nums），
+      行宽撑满气泡（display:flex width:100%）——【问题4】spacer 把复制/翻译推到最右端 ═══ */
+.bubble-meta { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--color-border); display: flex; width: 100%; align-items: center; gap: 5px; font-size: 0.6875rem; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.bubble-meta .clock { width: 0.75rem; height: 0.75rem; fill: none; stroke: var(--color-accent-strong); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: 0.85; flex: none; }
+.bubble-meta .strong { color: var(--color-text); font-weight: 600; }
+.bubble-meta .end { opacity: 0.8; }
+.bubble-meta .spacer { flex: 1; }
+/* 用户气泡 meta 行：同款浅线 + 时钟；时间随气泡右对齐、复制钮贴最右 */
+.bubble-meta--user { justify-content: flex-end; }
+
+/* ═══【问题4】复制钮（.bubble__copy 真实视觉语言：13px 图标 + radius-sm + hover panel-soft 描边），
+      内联于 meta 行最右端 ═══ */
+.bubble-copy { display: inline-flex; align-items: center; justify-content: center; padding: 4px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-panel-soft); color: var(--color-text-muted); cursor: pointer; flex: none; transition: all var(--duration-fast) var(--ease-out); }
+.bubble-copy:hover { color: var(--color-accent-strong); background: color-mix(in srgb, var(--color-accent) 12%, var(--color-panel-soft)); border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-border)); }
+.bubble-copy svg { width: 13px; height: 13px; fill: currentColor; display: block; }
+.bubble-copy--done { color: var(--color-accent-strong); background: color-mix(in srgb, var(--color-accent) 18%, var(--color-panel-soft)); border-color: color-mix(in srgb, var(--color-accent) 50%, var(--color-border)); }
+
+/* ═══【问题4】翻译按钮（合并为一个，用户裁决）：只有「查看译文 / 查看原文」切换钮，失败态加「重新翻译」。
+      形态沿用 TranslationChrome.vue .swap-pill。颜色表达翻译状态：未翻译=默认灰；翻译中=蓝（accent）；
+      翻译完成=绿（success，译文已就绪）；失败=红（danger）。文案表达点击后的结果：
+      当前显示译文→「查看原文」；当前显示原文→「查看译文」（未翻译时点击即开始翻译）。 ═══ */
+.swap-pill { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 2px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-pill); background: transparent; color: var(--color-text-muted); font-size: 0.6875rem; font-weight: 600; font-family: inherit; cursor: pointer; white-space: nowrap; transition: color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out); }
+.swap-pill svg { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.swap-pill:hover { color: var(--color-accent-strong); border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-border)); background: color-mix(in srgb, var(--color-accent) 8%, transparent); }
+/* 翻译中：蓝；图标为旋转的刷新箭头 */
+.swap-pill--live { color: var(--color-accent-strong); border-color: color-mix(in srgb, var(--color-accent) 45%, transparent); background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel-soft)); }
+.swap-pill--live:hover { color: var(--color-accent-strong); border-color: color-mix(in srgb, var(--color-accent) 65%, transparent); background: color-mix(in srgb, var(--color-accent) 14%, var(--color-panel-soft)); }
+.swap-pill--live svg { animation: tr-spin 0.9s linear infinite; }
+@keyframes tr-spin { to { transform: rotate(360deg); } }
+/* 翻译完成：绿（无论当前显示译文还是原文） */
+.swap-pill--done { color: var(--color-success-strong); border-color: color-mix(in srgb, var(--color-success) 45%, transparent); background: color-mix(in srgb, var(--color-success) 12%, transparent); }
+.swap-pill--done:hover { color: var(--color-success-strong); border-color: color-mix(in srgb, var(--color-success) 70%, transparent); background: color-mix(in srgb, var(--color-success) 18%, transparent); }
+/* 失败：「重新翻译」红；其后的「查看原文」保持默认灰并紧跟（抵消 margin-left:auto） */
+.swap-pill--error { color: var(--color-danger); border-color: color-mix(in srgb, var(--color-danger) 45%, transparent); background: color-mix(in srgb, var(--color-danger) 8%, transparent); }
+.swap-pill--error:hover { color: var(--color-danger); border-color: color-mix(in srgb, var(--color-danger) 80%, transparent); background: color-mix(in srgb, var(--color-danger) 14%, transparent); }
+.swap-pill--adjacent { margin-left: 0; }
+
+/* ═══ TranslationViewport.vue 1:1：译文视口（顶部 2px 进度线 + 已译段渐显 + shimmer + 错误条） ═══ */
+.tr-viewport { min-height: 120px; display: flex; flex-direction: column; font-size: 0.875rem; line-height: 1.75; word-break: break-word; }
+.tr-viewport__progress-track { flex: none; height: 2px; margin-bottom: 6px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--color-accent) 12%, transparent); overflow: hidden; }
+.tr-viewport__progress { height: 100%; border-radius: var(--radius-pill); background: var(--color-accent); }
+.tr-viewport__scroll { flex: 1; min-height: 0; max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
+.tr-viewport__seg { min-width: 0; }
+.tr-viewport__seg p { margin: 0 0 0.25rem; }
+.tr-viewport__seg p:last-child { margin-bottom: 0; }
+.tr-viewport__seg.fade-seg { animation: tr-fade-in 260ms var(--ease-out) both; }
+@keyframes tr-fade-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+.tr-shimmer { flex: none; height: 0.875rem; margin: 0.5rem 0; border-radius: 4px; background: linear-gradient(90deg, color-mix(in srgb, var(--color-text) 8%, transparent) 25%, color-mix(in srgb, var(--color-text) 14%, transparent) 45%, color-mix(in srgb, var(--color-text) 8%, transparent) 65%); background-size: 240% 100%; animation: tr-shimmer-flow 1.3s linear infinite; }
+@keyframes tr-shimmer-flow { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+.tr-viewport__error { flex: none; margin-top: 8px; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--color-danger) 8%, transparent); }
+.tr-viewport__error-text { flex: 1; min-width: 0; font-size: 0.75rem; line-height: 1.4; color: var(--color-danger); word-break: break-word; }
+.bubble--assistant code { font-family: var(--font-mono); font-size: 0.85em; background: color-mix(in srgb, var(--color-text) 6%, transparent); padding: 1px 4px; border-radius: 4px; }
+
+/* ═══════════ ThinkingBlock.vue 1:1：think-row 结构 ═══════════ */
+.think-row { width: 100%; }
+.think-row__headrow { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.think-row__head { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 4px 8px; font-size: 0.8125rem; color: var(--color-text-muted); background: transparent; border: 0; cursor: pointer; text-align: left; font-family: inherit; border-radius: var(--radius-sm); transition: background 0.15s, color 0.15s; }
+.think-row__head:hover { color: var(--color-text); background: color-mix(in srgb, var(--color-text) 6%, transparent); }
+.think-row__icon { font-size: 0.875rem; flex-shrink: 0; }
+.think-row__label { font-weight: 500; white-space: nowrap; flex-shrink: 0; }
+.think-row__preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; opacity: 0.7; }
+.think-row__count { font-size: 0.75rem; color: var(--color-text-muted); font-family: var(--font-mono); white-space: nowrap; }
+.think-row__arrow { margin-left: auto; flex-shrink: 0; color: var(--color-text-muted); font-size: 0.75rem; transition: transform 0.15s; }
+.think-row__head--open .think-row__arrow { transform: rotate(90deg); }
+.think-row__ops { display: flex; align-items: center; gap: 8px; flex: none; }
+.think-row__win { position: relative; margin: 2px 0 2px 6px; border-left: 2px solid var(--color-border); background: var(--color-bg); }
+.think-row__body { max-height: clamp(180px, 45vh, 460px); overflow-y: auto; padding: 8px 10px 10px; font-size: 0.8125rem; color: var(--color-text); line-height: 1.5; word-break: break-word; }
+.think-row__body p { margin: 0 0 0.25rem; }
+.think-row__body p:last-child { margin-bottom: 0; }
+.think-row__win::before, .think-row__win::after { content: ''; position: absolute; left: 2px; right: 0; height: 28px; pointer-events: none; opacity: 0; transition: opacity 0.2s var(--ease-out); z-index: 2; }
+.think-row__win::before { top: 0; background: linear-gradient(var(--color-bg), transparent); }
+.think-row__win::after { bottom: 0; background: linear-gradient(transparent, var(--color-bg)); }
+.think-row__win[data-fade-top='on']::before { opacity: 1; }
+.think-row__win[data-fade-bottom='on']::after { opacity: 1; }
+.think-row__tr-seg { min-width: 0; }
+.think-row__tr-seg.fade-seg { animation: think-fade 260ms var(--ease-out) both; }
+@keyframes think-fade { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+.think-row__shimmer { height: 0.875rem; margin: 0.5rem 0; border-radius: 4px; background: linear-gradient(90deg, color-mix(in srgb, var(--color-text) 8%, transparent) 25%, color-mix(in srgb, var(--color-text) 14%, transparent) 45%, color-mix(in srgb, var(--color-text) 8%, transparent) 65%); background-size: 240% 100%; animation: shimmer-flow 1.3s linear infinite; }
+@keyframes shimmer-flow { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+.think-row__tr-error { margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--color-danger) 8%, transparent); }
+.think-row__tr-error-text { flex: 1; min-width: 0; font-size: 0.75rem; line-height: 1.4; color: var(--color-danger); word-break: break-word; }
+
+/* ═══════════ ProcessGroup 折叠摘要（1:1） ═══════════ */
+.process-fold__summary { width: fit-content; margin: 0 auto; display: flex; align-items: center; padding: 5px 14px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--color-text) 6%, var(--color-panel-soft)); color: var(--color-text-muted); font-size: 0.8125rem; cursor: pointer; border: 0; font-family: inherit; transition: background 0.15s, color 0.15s; }
+.process-fold__summary:hover { background: color-mix(in srgb, var(--color-text) 10%, var(--color-panel-soft)); color: var(--color-text); }
+.process-fold__arrow { margin-left: 6px; font-size: 0.75rem; }
+
+/* ═══════════ ToolCallBlock tool-row（1:1 结构） ═══════════ */
+.tool-row { position: relative; width: 100%; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-panel); box-shadow: var(--ring-light); }
+.tool-row__controls { display: flex; align-items: center; min-width: 0; gap: 8px; }
+.tool-row__head { display: flex; align-items: center; flex: 1; gap: 8px; min-width: 0; padding: 4px 8px; background: transparent; border: 0; cursor: pointer; font-family: inherit; font-size: 0.8125rem; color: var(--color-text); border-radius: var(--radius-sm); text-align: left; }
+.tool-row__head:hover { background: color-mix(in srgb, var(--color-text) 6%, transparent); }
+.tool-row__icon { font-size: 0.875rem; flex-shrink: 0; }
+.tool-row__desc { font-weight: 600; white-space: nowrap; }
+.tool-row__filewrap { display: inline-flex; align-items: center; min-width: 0; }
+.tool-row__file { font-family: var(--font-mono); font-size: 0.6875rem; border: 1px solid var(--color-border); border-radius: var(--radius-xs); background: var(--color-panel-soft); padding: 1px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tool-row__filemore { font-size: 0.625rem; color: var(--color-text-muted); padding: 0 2px; cursor: pointer; }
+.tool-row__diffcounts { display: inline-flex; gap: 4px; font-family: var(--font-mono); font-size: 0.6875rem; flex-shrink: 0; }
+.tool-row__diffcounts-add { color: var(--color-success-strong); }
+.tool-row__diffcounts-del { color: var(--color-fail-strong); }
+.tool-row__status { margin-left: auto; flex-shrink: 0; font-size: 0.75rem; }
+.tool-row__done { color: var(--color-success-strong); font-weight: 700; }
+
+/* ═══════════ 代码块（块内横滚，不撑破页面） ═══════════ */
+.code-card { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-panel); overflow: hidden; margin: 6px 0; }
+.code-card header { padding: 6px 12px; font-size: 11px; color: var(--color-text-muted); border-bottom: 1px solid var(--color-border); font-family: var(--font-mono); }
+.code-card pre { padding: 10px 12px; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; overflow-x: auto; }
+.code-card pre::-webkit-scrollbar { height: 8px; }
+.code-card pre::-webkit-scrollbar-thumb { background: rgba(122,96,88,0.25); border-radius: 4px; }
+
+.demo-note { margin: 18px 0 6px; font-size: 11px; color: var(--color-text-muted); border-top: 1px dashed var(--color-border); padding-top: 8px; line-height: 1.8; }
+
+/* ═══【问题1】细节放大（4 倍）：滚动条在「卡片右缘 ↔ 拖动栏」之间的三种位置 ═══ */
+.detail-strip { max-width: 752px; margin: 0 auto 24px; background: var(--color-panel); border: 1px dashed var(--color-border-strong); border-radius: var(--radius-md); padding: 12px 16px 14px; display: flex; flex-direction: column; gap: 10px; }
+.detail-strip__head { font-size: 11px; font-weight: 700; color: var(--color-text); }
+.detail-strip__head span { font-weight: 400; color: var(--color-text-muted); margin-left: 8px; }
+.detail-row { display: flex; gap: 28px; align-items: flex-start; }
+.detail-item { display: flex; flex-direction: column; gap: 6px; align-items: center; }
+.detail-item .label { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; font-weight: 700; color: var(--color-text); text-align: center; line-height: 1.4; }
+.detail-item .label b { font-size: 10px; font-weight: 400; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+/* 放大盒 168×92，比例 4×：左=卡片右缘（x=48），右=侧栏右边框线（x=136）+ 5px 拖动栏（x=140–160） */
+.zoom-box { position: relative; width: 168px; height: 92px; border-radius: var(--radius-sm); border: 1px solid var(--color-border); background: var(--color-panel); overflow: hidden; }
+.zoom-box--current { opacity: 0.78; }
+.zoom-box--chosen { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 55%, transparent); }
+.zoom-card { position: absolute; left: 8px; top: 26px; width: 40px; height: 44px; background: var(--color-panel-soft); border: 1px solid var(--color-border); border-left: 0; border-radius: 0 6px 6px 0; box-shadow: var(--ring-light); }
+.zoom-track { position: absolute; top: 20px; height: 56px; width: 32px; background: color-mix(in srgb, var(--color-text) 6%, transparent); border-radius: 6px; }
+.zoom-thumb { position: absolute; top: 26px; height: 44px; width: 16px; background: rgba(122, 96, 88, 0.4); border-radius: 6px; }
+/* 边框线实际 1px（此处画 2px 以可见）；拖动栏实际为透明条，用中线虚线示意 */
+.zoom-border { position: absolute; left: 136px; top: 0; bottom: 0; width: 2px; background: var(--color-border-strong); }
+.zoom-handle { position: absolute; left: 138px; top: 0; bottom: 0; width: 22px; background: var(--color-bg); }
+.zoom-handle::before { content: ''; position: absolute; left: 50%; top: 14px; bottom: 14px; border-left: 1px dashed color-mix(in srgb, var(--color-accent) 55%, transparent); }
+/* 三种位置：槽左缘距卡片右缘 2px / 7px / 14px（×4） */
+.zoom-box--current .zoom-track { left: 56px; }   .zoom-box--current .zoom-thumb { left: 64px; }
+.zoom-box--chosen  .zoom-track { left: 76px; }   .zoom-box--chosen  .zoom-thumb { left: 84px; }
+.zoom-box--alt     .zoom-track { left: 104px; }  .zoom-box--alt     .zoom-thumb { left: 112px; }
+/* 间距标注：上方括线 + 像素数 */
+.zoom-gap { position: absolute; top: 10px; height: 5px; border-left: 1px solid var(--color-text-muted); border-right: 1px solid var(--color-text-muted); }
+.zoom-gap::before { content: ''; position: absolute; left: 0; right: 0; top: 2px; border-top: 1px solid var(--color-text-muted); }
+.zoom-gap--l { left: 48px; width: 8px; }
+.zoom-gap--r { left: 88px; width: 48px; }
+.zoom-box--chosen .zoom-gap--l { width: 28px; }
+.zoom-box--chosen .zoom-gap--r { left: 108px; width: 28px; }
+.zoom-box--alt .zoom-gap--l { width: 56px; }
+.zoom-box--alt .zoom-gap--r { display: none; }
+.zoom-num { position: absolute; top: 0; font-size: 9px; line-height: 1; color: var(--color-text); font-variant-numeric: tabular-nums; transform: translateX(-50%); }
+.zoom-num--l { left: 52px; }
+.zoom-num--r { left: 112px; }
+.zoom-box--chosen .zoom-num--l { left: 62px; }
+.zoom-box--chosen .zoom-num--r { left: 122px; }
+.zoom-box--alt .zoom-num--l { left: 76px; }
+.zoom-box--alt .zoom-num--r { display: none; }
+.zoom-card-label { position: absolute; left: 6px; top: 75px; font-size: 9px; color: var(--color-text-muted); }
+.zoom-handle-label { position: absolute; right: 2px; top: 75px; font-size: 9px; color: var(--color-text-muted); }
+</style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="sidebar__brand">
+      <div class="brand-mark">CL</div>
+      <h1>Claude Link</h1>
+    </div>
+    <div class="sidebar__new-wrap">
+      <button class="new-button">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        <span>新会话</span>
+        <kbd>Ctrl N</kbd>
+      </button>
+    </div>
+    <div class="sidebar__search-wrap">
+      <svg class="sidebar__search-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input class="sidebar__search" type="search" placeholder="搜索会话标题">
+      <span class="sidebar__search-slash" aria-hidden="true">/</span>
+    </div>
+    <div class="sidebar__tabs">
+      <button class="sidebar__tab sidebar__tab--active">全部</button>
+      <button class="sidebar__tab">项目</button>
+      <button class="sidebar__multiselect" title="批量删除">
+        <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+      </button>
+    </div>
+    <nav class="sidebar__sessions">
+      <div class="sidebar__group"><span class="sidebar__group__label">今天</span><span class="sidebar__group__count">3</span></div>
+      <div class="session-card active" data-state="running">
+        <div class="session-card__row1">
+          <span class="session-card__status" role="img" aria-label="执行中" title="执行中"></span>
+          <span class="session-card__name">修复聊天页横向滚动条问题</span>
+          <div class="session-card__ops">
+            <button class="session-card__interrupt" title="长按 1 秒中断"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg></button>
+            <button class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+            <button class="session-card__delete" title="删除会话">×</button>
+          </div>
+        </div>
+        <div class="session-card__row2">
+          <span class="session-card__proj" title="claude-link">claude-link</span>
+          <span class="session-card__time">14:02</span>
+        </div>
+      </div>
+      <div class="session-card" data-state="completed">
+        <div class="session-card__row1">
+          <span class="session-card__status" role="img" aria-label="任务已完成" title="任务已完成"></span>
+          <span class="session-card__name">翻译设置 UI 三变体评审</span>
+          <div class="session-card__ops">
+            <button class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+            <button class="session-card__delete" title="删除会话">×</button>
+          </div>
+        </div>
+        <div class="session-card__row2">
+          <span class="session-card__proj" title="agent2api">agent2api</span>
+          <span class="session-card__time">11:37</span>
+        </div>
+      </div>
+      <div class="session-card" data-state="idle">
+        <div class="session-card__row1">
+          <span class="session-card__status" role="img" aria-label="空闲" title="空闲"></span>
+          <span class="session-card__name">agent2API 部署脚本排查</span>
+          <div class="session-card__ops">
+            <button class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+            <button class="session-card__delete" title="删除会话">×</button>
+          </div>
+        </div>
+        <div class="session-card__row2">
+          <span class="session-card__proj" title="claude-link">claude-link</span>
+          <span class="session-card__time">09:15</span>
+        </div>
+      </div>
+      <div class="sidebar__group"><span class="sidebar__group__label">昨天</span><span class="sidebar__group__count">3</span></div>
+      <div class="session-card" data-state="network_interrupted">
+        <div class="session-card__row1">
+          <span class="session-card__status" role="img" aria-label="网络异常，已中断" title="网络异常，已中断"></span>
+          <span class="session-card__name">问题对话框三变体效果图</span>
+          <div class="session-card__ops">
+            <button class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+            <button class="session-card__delete" title="删除会话">×</button>
+          </div>
+        </div>
+        <div class="session-card__row2"><span class="session-card__time">昨天 20:44</span></div>
+      </div>
+      <div class="session-card" data-state="completed">
+        <div class="session-card__row1">
+          <span class="session-card__status" role="img" aria-label="任务已完成" title="任务已完成"></span>
+          <span class="session-card__name">selftest 静态清单登记</span>
+          <div class="session-card__ops">
+            <button class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+            <button class="session-card__delete" title="删除会话">×</button>
+          </div>
+        </div>
+        <div class="session-card__row2"><span class="session-card__time">昨天 16:20</span></div>
+      </div>
+      <div class="session-card" data-state="retrying">
+        <div class="session-card__row1">
+          <span class="session-card__status" role="img" aria-label="网络异常，正在重试" title="网络异常，正在重试"></span>
+          <span class="session-card__name">sidecar 进程崩溃分析</span>
+          <div class="session-card__ops">
+            <button class="session-card__interrupt" title="长按 1 秒中断"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg></button>
+            <button class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+            <button class="session-card__delete" title="删除会话">×</button>
+          </div>
+        </div>
+        <div class="session-card__row2"><span class="session-card__time">昨天 10:03</span></div>
+      </div>
+      <div class="sidebar__group"><span class="sidebar__group__label">本周</span><span class="sidebar__group__count">3</span></div>
+      <div class="session-card" data-state="completed">
+        <div class="session-card__row1">
+          <span class="session-card__status" role="img" aria-label="任务已完成" title="任务已完成"></span>
+          <span class="session-card__name">v0.4.17 发布流程</span>
+          <div class="session-card__ops">
+            <button class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+            <button class="session-card__delete" title="删除会话">×</button>
+          </div>
+        </div>
+        <div class="session-card__row2"><span class="session-card__time">周一 18:30</span></div>
+      </div>
+      <div class="session-card" data-state="idle">
+        <div class="session-card__row1">
+          <span class="session-card__status" role="img" aria-label="空闲" title="空闲"></span>
+          <span class="session-card__name">MCP 冒烟隔离 profile</span>
+          <div class="session-card__ops">
+            <button class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+            <button class="session-card__delete" title="删除会话">×</button>
+          </div>
+        </div>
+        <div class="session-card__row2"><span class="session-card__time">周一 15:12</span></div>
+      </div>
+      <div class="session-card" data-state="completed">
+        <div class="session-card__row1">
+          <span class="session-card__status" role="img" aria-label="任务已完成" title="任务已完成"></span>
+          <span class="session-card__name">turn-diff checkpoint 对齐</span>
+          <div class="session-card__ops">
+            <button class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+            <button class="session-card__delete" title="删除会话">×</button>
+          </div>
+        </div>
+        <div class="session-card__row2"><span class="session-card__time">周一 09:40</span></div>
+      </div>
+    </nav>
+    <div class="sidebar__footer">
+      <a class="settings-link" href="#">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>配置</span>
+      </a>
+      <button class="sidebar__collapse" title="折叠侧栏" aria-label="折叠侧栏">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 4 7 8l3.5 4M6.5 4 3 8l3.5 4"/></svg>
+      </button>
+    </div>
+  </aside>
+
+  <!-- 拖拽手柄（AppLayout.vue .resize-handle 1:1）：侧栏与工作区之间独立的 5px 条 -->
+  <div class="resize-handle resize-handle--sidebar" title="拖动调整侧栏宽度"></div>
+
+  <main class="main">
+    <div class="chat-header"><span>修复聊天页横向滚动条问题</span><span>GLM-5.3 · 12 条消息</span></div>
+    <div class="chat-scroll">
+      <div class="chat-inner">
+
+        <!-- ── 用户消息：气泡内 meta 行（浅线 + 时钟 + 发送于），复制钮贴最右 ── -->
+        <div class="bubble-wrap bubble-wrap--user">
+          <div class="bubble bubble--user">
+            <div>主会话页面出现横向滚动条了，长 URL 直接把布局撑破：https://example.com/docs/very/long/path/that/never/ends?with=parameters&amp;and=more 这个必须自动换行处理掉。</div>
+            <div class="bubble-meta bubble-meta--user">
+              <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span class="strong">你 · 发送于</span> 14:02:11
+              <span class="spacer"></span>
+              <button class="bubble-copy" title="复制消息"><svg viewBox="0 0 24 24"><path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── assistant · 未翻译：role 行右端「查看译文」（默认灰），点击即开始翻译；meta 行仅复制钮 ── -->
+        <div class="bubble-wrap bubble-wrap--assistant">
+          <div class="bubble bubble--assistant">
+            <div class="bubble__role-row">
+              <span class="bubble__role">Claude</span>
+              <button class="swap-pill" title="翻译并查看译文"><svg viewBox="0 0 24 24"><path d="M4 5h7M7.5 3v2c0 4-2.5 7-5.5 8"/><path d="M6 10c1.5 2.5 3.5 4.5 6 5.5"/><path d="m12 21 4-9 4 9M13.5 17.5h5"/></svg><span>查看译文</span></button>
+            </div>
+            <p>Found it: the horizontal scrollbar comes from long <code>white-space: nowrap</code> lines and unconstrained <code>pre</code> blocks. Fix: wrap inside the column and scroll inside code blocks:</p>
+            <div class="code-card">
+              <header>ts</header>
+              <pre>.message-list__scroller {
+  overflow-y: auto;
+  overflow-x: hidden;   /* 页面级横向滚动禁止 */
+}
+pre { overflow-x: auto; } /* 代码块内部滚动 */</pre>
+            </div>
+            <p>Long links wrap at any character: <span style="color:var(--color-accent-strong)">https://example.com/docs/very/long/path/that/never/ends</span></p>
+            <div class="bubble-meta">
+              <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span class="strong">0:42</span><span class="end">· 结束于 14:02:53</span>
+              <span class="spacer"></span>
+              <button class="bubble-copy" title="复制消息"><svg viewBox="0 0 24 24"><path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── ProcessGroup 折叠摘要（1:1）── -->
+        <button class="process-fold__summary">✨ Claude 忙活了一阵子 · 2 个工具 · 1 次思考<span class="process-fold__arrow">›</span></button>
+
+        <!-- ── tool-row（ToolCallBlock 1:1 结构）── -->
+        <div class="tool-row">
+          <div class="tool-row__controls">
+            <button class="tool-row__head">
+              <span class="tool-row__icon">✏️</span>
+              <span class="tool-row__desc">Edit</span>
+              <span class="tool-row__filewrap"><span class="tool-row__file">MessageList.vue</span><span class="tool-row__filemore">▾</span></span>
+              <span class="tool-row__diffcounts"><span class="tool-row__diffcounts-add">+3</span><span class="tool-row__diffcounts-del">−1</span></span>
+              <span class="tool-row__status"><span class="tool-row__done">✓</span></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- ── think-row 折叠态：无 ops（入口钮仅展开态出现，1:1）── -->
+        <div class="think-row">
+          <div class="think-row__headrow">
+            <button class="think-row__head">
+              <span class="think-row__icon">💭</span>
+              <span class="think-row__label">思考完成</span>
+              <span class="think-row__preview">用户报告横向滚动条。排查顺序：scroller 的 overflow 设置 → 752px 列内未折行元素 → pre 默认 overflow…</span>
+              <span class="think-row__arrow">›</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- ── think-row 展开态 · 翻译进行中：ops = 蓝色「查看原文」（图标旋转）；body = 已译段（fade-seg）+ shimmer ── -->
+        <div class="think-row">
+          <div class="think-row__headrow">
+            <button class="think-row__head think-row__head--open">
+              <span class="think-row__icon">💭</span>
+              <span class="think-row__label">思考完成</span>
+              <span class="think-row__count">846 字</span>
+              <span class="think-row__arrow">›</span>
+            </button>
+            <div class="think-row__ops">
+              <button class="swap-pill swap-pill--live" title="翻译进行中；点击查看原文"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>查看原文</span></button>
+            </div>
+          </div>
+          <div class="think-row__win" data-fade-top="on" data-fade-bottom="on">
+            <div class="think-row__body">
+              <div class="think-row__tr-seg fade-seg"><p>用户报告横向滚动条。排查顺序：先看 scroller 的 overflow 设置，再查 752px 列内未折行的元素，最后确认 pre 的默认 overflow 行为。</p></div>
+              <div class="think-row__tr-seg fade-seg"><p>定位到两个来源：pre 块与超长 URL。分别用块内滚动与任意点折行处理，不动布局骨架。</p></div>
+              <div class="think-row__shimmer" style="width:86%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── think-row 展开态 · 翻译完成：绿色「查看原文」；body 全部为已译段 ── -->
+        <div class="think-row">
+          <div class="think-row__headrow">
+            <button class="think-row__head think-row__head--open">
+              <span class="think-row__icon">💭</span>
+              <span class="think-row__label">思考完成</span>
+              <span class="think-row__count">1,204 字</span>
+              <span class="think-row__arrow">›</span>
+            </button>
+            <div class="think-row__ops">
+              <button class="swap-pill swap-pill--done"><svg viewBox="0 0 24 24"><path d="M17 3h4v4M21 3l-7 7"/><path d="M7 21H3v-4M3 21l7-7"/></svg><span>查看原文</span></button>
+            </div>
+          </div>
+          <div class="think-row__win" data-fade-top="on" data-fade-bottom="on">
+            <div class="think-row__body">
+              <div class="think-row__tr-seg fade-seg"><p>三个修复点互不依赖：①滚动条贴边只需去右侧内边距；②横滚在 scroller 与 pre 两层各处理一次；③按钮收进 meta 行后可整体删除绝对定位与 hover 命中桥。</p></div>
+              <div class="think-row__tr-seg fade-seg"><p>风险面：meta 行从 inline-flex 改 flex 会影响旧有省略号行为，需回归时长脚注的换行表现。</p></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── think-row 展开态 · 翻译失败：ops = 红色「重新翻译」+ 灰色「查看原文」；body 内错误条只留原因 ── -->
+        <div class="think-row">
+          <div class="think-row__headrow">
+            <button class="think-row__head think-row__head--open">
+              <span class="think-row__icon">💭</span>
+              <span class="think-row__label">思考完成</span>
+              <span class="think-row__count">512 字</span>
+              <span class="think-row__arrow">›</span>
+            </button>
+            <div class="think-row__ops">
+              <button class="swap-pill swap-pill--error" title="仅重译失败段（已完成段不重复计费）"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>重新翻译</span></button>
+              <button class="swap-pill swap-pill--adjacent"><svg viewBox="0 0 24 24"><path d="M17 3h4v4M21 3l-7 7"/><path d="M7 21H3v-4M3 21l7-7"/></svg><span>查看原文</span></button>
+            </div>
+          </div>
+          <div class="think-row__win" data-fade-top="on" data-fade-bottom="on">
+            <div class="think-row__body">
+              <div class="think-row__tr-seg fade-seg"><p>已译出的段落保留显示，不整块消失。</p></div>
+              <div class="think-row__tr-error">
+                <span class="think-row__tr-error-text">上游 429：速率限制，稍后自动恢复</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── 用户消息 2 ── -->
+        <div class="bubble-wrap bubble-wrap--user">
+          <div class="bubble bubble--user">
+            <div>翻译按钮只剩一个了？把进行中、完成、切回原文、失败四种样子都画出来看看。</div>
+            <div class="bubble-meta bubble-meta--user">
+              <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span class="strong">你 · 发送于</span> 14:05:40
+              <span class="spacer"></span>
+              <button class="bubble-copy" title="复制消息"><svg viewBox="0 0 24 24"><path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── assistant · 翻译中：按钮变蓝、图标旋转；当前显示译文→文案「查看原文」（点击切回原文，翻译不中断）。
+             正文 = 译文视口：顶部 2px 进度线 + 已译段渐显 + 未译段 shimmer ── -->
+        <div class="bubble-wrap bubble-wrap--assistant">
+          <div class="bubble bubble--assistant">
+            <div class="bubble__role-row">
+              <span class="bubble__role">Claude</span>
+              <button class="swap-pill swap-pill--live" title="翻译进行中；点击查看原文"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>查看原文</span></button>
+            </div>
+            <div class="tr-viewport">
+              <div class="tr-viewport__progress-track" aria-hidden="true"><div class="tr-viewport__progress" style="width:45%"></div></div>
+              <div class="tr-viewport__scroll">
+                <div class="tr-viewport__seg fade-seg"><p>已定位：横向滚动条来自 <code>white-space: nowrap</code> 的长行和未约束的 <code>pre</code> 块。修法：在列内折行，并让代码块在内部滚动：</p></div>
+                <div class="tr-shimmer" style="width:86%" aria-hidden="true"></div>
+              </div>
+            </div>
+            <div class="bubble-meta">
+              <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span class="strong">0:18</span><span class="end">· 结束于 14:06:12</span>
+              <span class="spacer"></span>
+              <button class="bubble-copy" title="复制消息"><svg viewBox="0 0 24 24"><path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── assistant · 翻译完成，当前显示译文：按钮变绿「查看原文」；进度线走满 ── -->
+        <div class="bubble-wrap bubble-wrap--assistant">
+          <div class="bubble bubble--assistant">
+            <div class="bubble__role-row">
+              <span class="bubble__role">Claude</span>
+              <button class="swap-pill swap-pill--done" title="当前显示译文；点击查看原文"><svg viewBox="0 0 24 24"><path d="M17 3h4v4M21 3l-7 7"/><path d="M7 21H3v-4M3 21l7-7"/></svg><span>查看原文</span></button>
+            </div>
+            <div class="tr-viewport">
+              <div class="tr-viewport__progress-track" aria-hidden="true"><div class="tr-viewport__progress" style="width:100%"></div></div>
+              <div class="tr-viewport__scroll">
+                <div class="tr-viewport__seg"><p>已定位：横向滚动条来自 <code>white-space: nowrap</code> 的长行和未约束的 <code>pre</code> 块。修法：在列内折行，并让代码块在内部滚动。</p></div>
+                <div class="tr-viewport__seg"><p>长链接会在任意字符处折行。</p></div>
+              </div>
+            </div>
+            <div class="bubble-meta">
+              <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span class="strong">0:24</span><span class="end">· 结束于 14:07:03</span>
+              <span class="spacer"></span>
+              <button class="bubble-copy bubble-copy--done" title="已复制"><svg viewBox="0 0 24 24"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── assistant · 翻译完成，已切回原文：正文回到英文原文；按钮「查看译文」仍为绿（译文已就绪） ── -->
+        <div class="bubble-wrap bubble-wrap--assistant">
+          <div class="bubble bubble--assistant">
+            <div class="bubble__role-row">
+              <span class="bubble__role">Claude</span>
+              <button class="swap-pill swap-pill--done" title="当前显示原文；点击查看译文"><svg viewBox="0 0 24 24"><path d="M17 3h4v4M21 3l-7 7"/><path d="M7 21H3v-4M3 21l7-7"/></svg><span>查看译文</span></button>
+            </div>
+            <p>Found it: the horizontal scrollbar comes from long <code>white-space: nowrap</code> lines and unconstrained <code>pre</code> blocks.</p>
+            <p>Long links wrap at any character.</p>
+            <div class="bubble-meta">
+              <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span class="strong">0:11</span><span class="end">· 结束于 14:08:02</span>
+              <span class="spacer"></span>
+              <button class="bubble-copy" title="复制消息"><svg viewBox="0 0 24 24"><path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── assistant · 翻译失败：红色「重新翻译」+ 灰色「查看原文」；译文视口保留已译段 + 错误条（只留原因） ── -->
+        <div class="bubble-wrap bubble-wrap--assistant">
+          <div class="bubble bubble--assistant">
+            <div class="bubble__role-row">
+              <span class="bubble__role">Claude</span>
+              <button class="swap-pill swap-pill--error" title="仅重译失败段（已完成段不重复计费）"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>重新翻译</span></button>
+              <button class="swap-pill swap-pill--adjacent" title="当前显示部分译文；点击查看原文"><svg viewBox="0 0 24 24"><path d="M17 3h4v4M21 3l-7 7"/><path d="M7 21H3v-4M3 21l7-7"/></svg><span>查看原文</span></button>
+            </div>
+            <div class="tr-viewport">
+              <div class="tr-viewport__progress-track" aria-hidden="true"><div class="tr-viewport__progress" style="width:62%"></div></div>
+              <div class="tr-viewport__scroll">
+                <div class="tr-viewport__seg"><p>已定位：横向滚动条来自未约束的长行。</p></div>
+              </div>
+              <div class="tr-viewport__error"><span class="tr-viewport__error-text">上游 429：速率限制，稍后自动恢复</span></div>
+            </div>
+            <div class="bubble-meta">
+              <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span class="strong">0:09</span><span class="end">· 结束于 14:07:31</span>
+              <span class="spacer"></span>
+              <button class="bubble-copy" title="复制消息"><svg viewBox="0 0 24 24"><path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ──【问题1】细节放大（4 倍）：滚动条位置三选一对照 ── -->
+        <div class="detail-strip">
+          <div class="detail-strip__head">侧栏右缘 · 滚动条位置<span>4 倍放大；距离按滚动条槽边缘量，数字为实际像素</span></div>
+          <div class="detail-row">
+            <div class="detail-item">
+              <div class="zoom-box zoom-box--current">
+                <div class="zoom-gap zoom-gap--l"></div><div class="zoom-gap zoom-gap--r"></div>
+                <span class="zoom-num zoom-num--l">2</span><span class="zoom-num zoom-num--r">12</span>
+                <div class="zoom-track"></div><div class="zoom-thumb"></div>
+                <div class="zoom-card"></div>
+                <div class="zoom-border"></div><div class="zoom-handle"></div>
+                <span class="zoom-card-label">卡片右缘</span><span class="zoom-handle-label">拖动栏</span>
+              </div>
+              <span class="label">现状<b>距卡片 2px · 距边线 12px</b></span>
+            </div>
+            <div class="detail-item">
+              <div class="zoom-box zoom-box--chosen">
+                <div class="zoom-gap zoom-gap--l"></div><div class="zoom-gap zoom-gap--r"></div>
+                <span class="zoom-num zoom-num--l">7</span><span class="zoom-num zoom-num--r">7</span>
+                <div class="zoom-track"></div><div class="zoom-thumb"></div>
+                <div class="zoom-card"></div>
+                <div class="zoom-border"></div><div class="zoom-handle"></div>
+                <span class="zoom-card-label">卡片右缘</span><span class="zoom-handle-label">拖动栏</span>
+              </div>
+              <span class="label">居中（本稿）<b>两侧各 7px</b></span>
+            </div>
+            <div class="detail-item">
+              <div class="zoom-box zoom-box--alt">
+                <div class="zoom-gap zoom-gap--l"></div><div class="zoom-gap zoom-gap--r"></div>
+                <span class="zoom-num zoom-num--l">14</span><span class="zoom-num zoom-num--r">1</span>
+                <div class="zoom-track"></div><div class="zoom-thumb"></div>
+                <div class="zoom-card"></div>
+                <div class="zoom-border"></div><div class="zoom-handle"></div>
+                <span class="zoom-card-label">卡片右缘</span><span class="zoom-handle-label">拖动栏</span>
+              </div>
+              <span class="label">紧贴拖动栏（备选）<b>距卡片 14px · 距边线 1px</b></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="demo-note">变体三 · 1:1 还原稿 v8：组件样式逐字对齐实际实现。侧栏（AppSidebar.vue 1:1）：品牌行含「CL」方标、新会话按钮（+ 图标+新会话+Ctrl N）、搜索框（放大镜+输入+「/」角标）、全部/项目页签（下划线活动态）+批量删除钮、双行会话卡（紧贴堆叠；置顶/中断/删除 ops 悬停显隐；项目 pill+时间）、底栏配置入口+折叠触发器。<b>会话状态标识（变体 A·状态点，用户选定）</b>：22px 方块改为 7px 圆点，位置与五态语义不变——执行中/重试中为呼吸点带光环，已中断/已完成为实心点，空闲不可见。<b>滚动条位置</b>：居中于卡片右缘与拖动栏之间，两侧各 7px（滚动条悬停才显形，把鼠标移入会话列表可见；底部有 4 倍放大对照）。拖动栏按 AppLayout.vue 画为侧栏右侧独立的 5px 透明手柄，悬停变 accent。其余：气泡 max-width 100% 与工具行同宽（横向滚动条的根因是气泡外层容器没有最大宽度，被宽表格/长行代码/公式撑开；修复是给外层容器封顶，不加 overflow-x:hidden）；<b>翻译按钮合并为一个</b>（用户裁决）——只有「查看译文 / 查看原文」切换钮，固定在气泡右上角（思考块在标题行右端）：未翻译=灰色「查看译文」，点击即开始翻译；翻译中=蓝色、图标旋转；完成=绿色（切回原文后仍是绿色）；失败=红色「重新翻译」+ 灰色「查看原文」，正文错误条只留失败原因。文案表示点击后的结果，颜色表示翻译状态。复制钮单独留在 meta 行最右端；用户/AI 时间行同为气泡内 meta 行（浅线+时钟+tabular-nums）；页面禁横滚+代码块内滚；思考块与正文同栅格且翻译入口仅展开态出现。</div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

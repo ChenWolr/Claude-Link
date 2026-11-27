@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>变体二 · 悬浮工具条 — 聊天页五问题修复效果图</title>
+<style>
+:root {
+  --color-bg: #F8F4ED;
+  --color-panel: #F4F0EA;
+  --color-panel-soft: #FCFAF5;
+  --color-border: rgba(122, 96, 88, 0.18);
+  --color-border-strong: #D9D0C6;
+  --color-text: #3B3D3F;
+  --color-text-muted: #6A6C70;
+  --color-accent: #537D96;
+  --color-accent-strong: #456A80;
+  --color-fail: #C05656;
+  --color-success: #4A9E5E;
+  --radius-sm: 8px; --radius-md: 12px; --radius-lg: 16px; --radius-pill: 999px;
+  --elevation-2: 0 4px 12px rgba(0,0,0,0.08);
+  --ring-light: inset 0 -1px 0 rgba(0,0,0,0.04);
+  --font-sans: Inter, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", Consolas, monospace;
+  --sidebar-width: 240px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: var(--font-sans); background: var(--color-bg); color: var(--color-text); height: 100vh; display: flex; overflow: hidden; font-size: 14px; }
+
+/* 侧栏：与变体一同构（问题1 修复相同），卡片化会话条目 */
+.sidebar { width: var(--sidebar-width); min-width: var(--sidebar-width); background: var(--color-panel); border-right: 1px solid var(--color-border-strong); display: flex; flex-direction: column; }
+.sidebar__brand { display: flex; align-items: center; gap: 8px; padding: 14px 16px 8px; font-weight: 700; font-size: 13px; }
+.sidebar__brand-dot { width: 20px; height: 20px; border-radius: 6px; background: var(--color-accent); }
+.sidebar__new { margin: 6px 12px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--color-accent); color: #fff; font-weight: 600; text-align: center; font-size: 13px; }
+.sidebar__search { margin: 0 12px 8px; padding: 7px 10px; border-radius: var(--radius-sm); background: var(--color-panel-soft); border: 1px solid var(--color-border); color: var(--color-text-muted); font-size: 12px; display: flex; justify-content: space-between; }
+.sidebar__sessions { flex: 1; overflow-y: auto; padding: 4px 0 4px 8px; scrollbar-gutter: stable; }
+.sidebar__sessions::-webkit-scrollbar { width: 8px; }
+.sidebar__sessions::-webkit-scrollbar-thumb { background: rgba(122,96,88,0.25); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+.group-label { font-size: 10px; font-weight: 700; text-transform: uppercase; color: var(--color-text-muted); padding: 10px 8px 4px; letter-spacing: 0.5px; }
+.session-card { padding: 8px 10px; border-radius: var(--radius-sm); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0 4px 3px 0; cursor: pointer; background: var(--color-panel-soft); border: 1px solid transparent; }
+.session-card--active { border-color: color-mix(in srgb, var(--color-accent) 40%, transparent); font-weight: 600; }
+.session-card time { display: block; font-size: 10px; color: var(--color-text-muted); font-weight: 400; margin-top: 2px; }
+.sidebar__footer { padding: 8px 12px; border-top: 1px solid var(--color-border); display: flex; justify-content: space-between; font-size: 12px; color: var(--color-text-muted); }
+
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.chat-header { padding: 10px 24px; border-bottom: 1px solid var(--color-border); font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; }
+.chat-header span:last-child { font-weight: 400; color: var(--color-text-muted); font-size: 12px; }
+.chat-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 20px max(24px, calc((100% - 800px) / 2)); }
+.chat-inner { max-width: 752px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+
+/* ══ 变体二核心差异：信息密度更低、气泡更"纸面"、操作走悬浮工具条 ══ */
+.bubble-wrap { display: flex; flex-direction: column; position: relative; }
+.bubble-wrap--user { align-self: flex-end; align-items: flex-end; }
+.bubble-wrap--assistant { align-self: stretch; align-items: stretch; }
+
+.bubble { padding: 14px 18px; border-radius: var(--radius-lg); position: relative; }
+.bubble--user { max-width: 80%; background: color-mix(in srgb, var(--color-accent) 14%, var(--color-panel-soft)); border: 1px solid color-mix(in srgb, var(--color-accent) 30%, transparent); border-right: 3px solid var(--color-accent); box-shadow: var(--ring-light), var(--elevation-2); overflow-wrap: anywhere; word-break: break-word; }
+.bubble--assistant { max-width: 100%; background: var(--color-panel-soft); border: 1px solid var(--color-border); border-left: 3px solid var(--color-accent); box-shadow: var(--ring-light), var(--elevation-2); line-height: 1.75; overflow-wrap: anywhere; word-break: break-word; }
+.bubble--assistant p { margin: 0 0 0.4rem; }
+.bubble--assistant p:last-child { margin-bottom: 0; }
+
+/* 【问题4】悬浮工具条：hover 气泡时浮出于气泡右上角内侧，胶囊底 + 阴影，
+   纯图标 + tooltip，翻译态文字化 */
+.toolbar { position: absolute; top: -14px; right: 12px; display: flex; align-items: center; gap: 2px; padding: 3px 6px; background: var(--color-panel-soft); border: 1px solid var(--color-border); border-radius: var(--radius-pill); box-shadow: var(--elevation-2); opacity: 0; transform: translateY(4px); transition: opacity .15s, transform .15s; z-index: 2; }
+.bubble:hover .toolbar, .toolbar:focus-within { opacity: 1; transform: translateY(0); }
+.toolbar button { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border: none; background: transparent; border-radius: var(--radius-pill); color: var(--color-text-muted); font-size: 11px; cursor: pointer; }
+.toolbar button:hover { background: color-mix(in srgb, var(--color-accent) 12%, var(--color-panel-soft)); color: var(--color-accent-strong); }
+.toolbar button svg { width: 13px; height: 13px; fill: currentColor; }
+.toolbar .divider { width: 1px; height: 14px; background: var(--color-border); margin: 0 2px; }
+.toolbar .lang { font-weight: 700; font-size: 10px; letter-spacing: 0.5px; }
+/* 翻译进行中：工具条内 spinner + 常显 */
+.toolbar .spin { width: 11px; height: 11px; border: 2px solid color-mix(in srgb, var(--color-accent) 35%, transparent); border-top-color: var(--color-accent-strong); border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.toolbar--live { opacity: 1; transform: none; }
+/* 错误态 */
+.toolbar button.err { color: var(--color-fail); }
+
+/* 脚注行：只保留时间信息（操作全在工具条），更干净 */
+.bubble-meta { margin-top: 10px; padding-top: 7px; border-top: 1px solid var(--color-border); display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; align-self: flex-start; }
+.bubble-meta .clock { width: 12px; height: 12px; fill: none; stroke: var(--color-accent-strong); stroke-width: 1.8; stroke-linecap: round; opacity: 0.85; flex: none; }
+.bubble-meta .strong { color: var(--color-text); font-weight: 600; }
+/* 用户消息发送时间：同族样式（问题3） */
+.bubble-caption { margin-top: 5px; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+
+/* 折叠思考块（问题5）：细条形折叠 + 与正文同宽 */
+.thinking-strip { max-width: 100%; align-self: stretch; display: flex; align-items: center; gap: 8px; padding: 8px 14px; border: 1px dashed color-mix(in srgb, var(--color-accent) 40%, transparent); border-radius: var(--radius-md); background: color-mix(in srgb, var(--color-accent) 5%, transparent); font-size: 12px; color: var(--color-text-muted); cursor: pointer; }
+.thinking-strip .chev { font-size: 10px; }
+.thinking-strip .dur { margin-left: auto; font-size: 10px; opacity: 0.8; }
+
+.tool-row { max-width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 14px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-panel); font-size: 12px; color: var(--color-text-muted); box-shadow: var(--ring-light); }
+.tool-row .ok { color: var(--color-success); font-weight: 700; }
+.tool-row code { font-family: var(--font-mono); font-size: 11px; color: var(--color-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.code-card { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-panel); overflow: hidden; margin: 6px 0; }
+.code-card header { padding: 6px 12px; font-size: 11px; color: var(--color-text-muted); border-bottom: 1px solid var(--color-border); font-family: var(--font-mono); display: flex; justify-content: space-between; }
+.code-card pre { padding: 10px 12px; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; overflow-x: auto; max-height: 220px; }
+.code-card pre::-webkit-scrollbar { height: 8px; }
+.code-card pre::-webkit-scrollbar-thumb { background: rgba(122,96,88,0.25); border-radius: 4px; }
+
+.demo-note { margin: 18px 0 6px; font-size: 11px; color: var(--color-text-muted); border-top: 1px dashed var(--color-border); padding-top: 8px; line-height: 1.8; }
+</style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="sidebar__brand"><div class="sidebar__brand-dot"></div>Claude Link</div>
+    <div class="sidebar__new">+ 新建会话</div>
+    <div class="sidebar__search"><span>搜索会话…</span><kbd>/</kbd></div>
+    <nav class="sidebar__sessions">
+      <div class="group-label">今天</div>
+      <div class="session-card session-card--active">修复聊天页横向滚动条问题<time>14:02</time></div>
+      <div class="session-card">翻译设置 UI 三变体评审<time>11:37</time></div>
+      <div class="session-card">agent2API 部署脚本排查<time>09:15</time></div>
+      <div class="group-label">昨天</div>
+      <div class="session-card">问题对话框三变体效果图<time>昨天 20:44</time></div>
+      <div class="session-card">selftest 静态清单登记<time>昨天 16:20</time></div>
+      <div class="session-card">sidecar 进程崩溃分析<time>昨天 10:03</time></div>
+      <div class="group-label">本周</div>
+      <div class="session-card">v0.4.17 发布流程<time>周一 18:30</time></div>
+      <div class="session-card">MCP 冒烟隔离 profile<time>周一 15:12</time></div>
+      <div class="session-card">turn-diff checkpoint 对齐<time>周一 09:40</time></div>
+    </nav>
+    <div class="sidebar__footer"><span>⚙ 设置</span><span>「 折叠</span></div>
+  </aside>
+
+  <main class="main">
+    <div class="chat-header"><span>修复聊天页横向滚动条问题</span><span>GLM-5.3 · 12 条消息</span></div>
+    <div class="chat-scroll">
+      <div class="chat-inner">
+
+        <!-- 用户消息：发送时间同族脚注（问题3） -->
+        <div class="bubble-wrap bubble-wrap--user">
+          <div class="bubble bubble--user">折叠的思考内容那块显示区域比正文还宽，看着很乱，一起修了吧。还有滚动条离侧栏边缘太远了。</div>
+          <div class="bubble-caption">
+            <svg width="12" height="12" viewBox="0 0 24 24" style="fill:none;stroke:var(--color-accent-strong);stroke-width:1.8;stroke-linecap:round;opacity:.85"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+            <span style="color:var(--color-text);font-weight:600">发送于</span> 14:02:11
+          </div>
+        </div>
+
+        <!-- assistant：悬浮工具条演示（问题4）——hover 浮出右上角胶囊 -->
+        <div class="bubble-wrap bubble-wrap--assistant">
+          <div class="bubble bubble--assistant">
+            <!-- 悬浮工具条（演示 hover 可见态） -->
+            <div class="toolbar toolbar--live">
+              <button title="复制消息"><svg viewBox="0 0 24 24"><path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg></button>
+              <span class="divider"></span>
+              <button title="翻译为中文"><span class="lang">EN→中</span></button>
+            </div>
+            <p>确认两处都改：滚动条容器收窄贴边（thumb 距右缘 2px），折叠思考块宽度与正文列对齐、不再越界。修完后侧栏看起来是这样：</p>
+            <div class="code-card">
+              <header><span>css</span><span>MessageList.vue</span></header>
+              <pre>.sidebar__sessions {
+  padding-right: 0;        /* 去掉右侧大空隙 */
+  scrollbar-gutter: stable;
+}
+&::-webkit-scrollbar { width: 8px; } /* thumb 贴边 2px */</pre>
+            </div>
+            <p>思考块收窄后与工具行、代码卡同一栅格线，视觉重心回到正文。</p>
+            <div class="bubble-meta">
+              <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span class="strong">0:42</span><span>· 结束于 14:02:53</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 折叠思考块：细条形 + 同宽（问题5） -->
+        <div class="thinking-strip"><span class="chev">▶</span>已深度思考 · 点击展开推理过程<span class="dur">6s</span></div>
+
+        <div class="tool-row"><span class="ok">✓</span><span>Edit</span><code>src/renderer/components/layout/AppSidebar.vue</code><span>· +2 −2</span></div>
+
+        <!-- 用户消息 2 -->
+        <div class="bubble-wrap bubble-wrap--user">
+          <div class="bubble bubble--user">翻译进行中和失败的时候长什么样？工具条上怎么展示？</div>
+          <div class="bubble-caption">
+            <svg width="12" height="12" viewBox="0 0 24 24" style="fill:none;stroke:var(--color-accent-strong);stroke-width:1.8;stroke-linecap:round;opacity:.85"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+            <span style="color:var(--color-text);font-weight:600">发送于</span> 14:05:40
+          </div>
+        </div>
+
+        <!-- assistant：翻译进行中工具条常显态 -->
+        <div class="bubble-wrap bubble-wrap--assistant">
+          <div class="bubble bubble--assistant">
+            <div class="toolbar toolbar--live">
+              <button title="中止翻译"><span class="spin"></span><span>翻译中 · 点击中止</span></button>
+            </div>
+            <p>进行中时工具条常显并文字化（spinner + 「翻译中 · 点击中止」），不用猜图标含义；失败时变红显示「翻译失败 · 点击重试」。完成后恢复 EN→中 切换 pill，点一下在原文/译文间切换。</p>
+            <div class="bubble-meta">
+              <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span class="strong">0:18</span><span>· 结束于 14:06:12</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- assistant：翻译失败态 -->
+        <div class="bubble-wrap bubble-wrap--assistant">
+          <div class="bubble bubble--assistant">
+            <div class="toolbar toolbar--live">
+              <button class="err" title="重试翻译"><svg viewBox="0 0 24 24" style="fill:currentColor"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-8 8s3.57 8 8 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg><span>翻译失败 · 重试</span></button>
+            </div>
+            <p>这是失败态示例：工具条红色 + 重试图标，错误详情仍在译文视口内展示，不弹全局横幅。</p>
+            <div class="bubble-meta">
+              <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span class="strong">0:09</span><span>· 结束于 14:07:31</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="demo-note">变体二 · 悬浮工具条：①滚动条贴侧栏右缘 2px；②页面横向滚动禁止、代码块内部滚动；③发送时间与结束时间同族脚注（时钟 + tabular-nums）；④复制/翻译升级为气泡右上角悬浮胶囊工具条——纯图标 + tooltip、翻译态文字化（翻译中/失败常显），脚注行只留时间信息更干净；⑤思考块改为细条形折叠、与正文同栅格线对齐。</div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
