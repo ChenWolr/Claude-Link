@@ -188,6 +188,10 @@ const items = computed<GroupItem[]>(() => {
    （块级 flex + fit-content + margin:0 auto 居中）保居中，申报见点报告。 */
 .process-fold__summary {
   width: fit-content;
+  /* P3-3 防溢出（与 TaskQueuePanel.vue 同形规则对齐）：极窄时钳制胶囊不超过容器宽，
+     内层 .process-fold__text 的 min-width:0 + ellipsis 链接管收缩；常规宽度零视觉变化。 */
+  max-width: 100%;
+  min-width: 0;
   margin: 0 auto;
   display: flex;
   align-items: center;
