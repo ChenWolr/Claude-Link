@@ -3,7 +3,7 @@
 // 2026-10-30 增 W-mcp-settings：web 端设置 → MCP tab 渲染 + 协议级双探针，只读不写配置；
 // 2026-11-14 UI13-P12 增四个 W 用例：W-queue-panel（队列面板 + getQueueOverview 回包形状 + tasks_changed
 // 帧级证据含 T12-H 帧时序）/ W-sidebar-actions（卡片置顶→取消→删除收尾）/ W-sidebar-collapse（侧栏折叠展开
-// DOM 断言）/ W-user-timestamp（用户气泡「你 · 发送于」caption 两向断言）。
+// DOM 断言）/ W-user-timestamp（用户气泡内「你 · 发送于」时间行断言；A3 改钉 2026-11-23 p7 重落）。
 // 2026-11-16 八问题批次 T1B 增 13 个 W 场景（03b §1/§4/§7/§8/§11/§12/§13 + 03 §5 E2-06）：
 //   W-dev-stale-banner（D2-3 dev 横幅五步）/ W-mcp-scan（E1-5 扫描钮+零写入只读纪律）/
 //   W-skill-refresh-web（E5-2 全局刷新 busy→复位）/ W-mcp-external-change（E2-06 外部改 .mcp.json →
@@ -148,6 +148,21 @@ let currentCase = '(pre)';
 
 class PreconditionError extends Error {}
 function precondition(cond, msg) { if (!cond) throw new PreconditionError(msg); }
+
+// T0（2026-11-23 批次）：出厂引擎种子 kinds 序——运行时文本解析 src/shared/translation-core.ts 的
+// DEFAULT_TRANSLATION_ENGINES（不 import TS 模块：本链 node 直跑 .mjs）。截取该声明到其后第一个
+// `];` 之间的文本，按出现顺序抓取所有 `kind: '<值>'`；正则失配（空数组）按前置不满足申报，禁静默放行。
+function readFactoryEngineKinds() {
+  const repoRoot = path.resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+  const src = fs.readFileSync(path.join(repoRoot, 'src', 'shared', 'translation-core.ts'), 'utf8');
+  const declStart = src.indexOf('export const DEFAULT_TRANSLATION_ENGINES');
+  precondition(declStart >= 0, 'readFactoryEngineKinds：未找到 DEFAULT_TRANSLATION_ENGINES 声明');
+  const bodyStart = src.indexOf('[', declStart);
+  const bodyEnd = src.indexOf('];', bodyStart);
+  const kinds = [...src.slice(bodyStart, bodyEnd).matchAll(/kind:\s*'([^']+)'/g)].map((m) => m[1]);
+  precondition(kinds.length > 0, 'readFactoryEngineKinds：种子解析结果为空数组（源码形态漂移，禁静默放行）');
+  return kinds;
+}
 
 // V1：脚本级总超时兜底（对齐 scripts/web-access-e2e-probe.ts 的 TOTAL_TIMEOUT_MS 做法），
 // 超时打印已完成用例汇总后 exit 1，绝不无声挂死。
@@ -2038,10 +2053,11 @@ async function main() {
   } catch (e) { record('W-sidebar-collapse', 'FAIL', e.message); }
   await screenshot(ws, 'W-sidebar-collapse');
 
-  // ── W-user-timestamp：用户气泡「你 · 发送于」caption 两向断言（UI13-P12；T12-E）──
+  // ── W-user-timestamp：用户气泡内「你 · 发送于」时间行断言（UI13-P12；T12-E；A3 改钉 p7 重落）──
   // 物化路径：materializeSession 复用（新会话发 e2e-p5-timestamp 前缀消息——发送即渲染 user 气泡，
-  // helper 内已完成 assistant 终态等待）；断言最后一张 user wrap 的 caption 形态 + 气泡内无「发送于」
-  // 脚本（双向）；收尾删除自建物化会话。
+  // helper 内已完成 assistant 终态等待）；断言最后一张 user wrap 的气泡内 meta--sent 时间行形态
+  //（A3（2026-11-23 批次 p7 重落）：时间行自气泡外 caption 迁回气泡内底部，时钟 svg 与②耗时行
+  // 共类 bubble__meta-clock）；收尾删除自建物化会话。
   currentCase = 'W-user-timestamp';
   try {
     const exceptionsBeforeT = exceptions.length;
@@ -2053,7 +2069,7 @@ async function main() {
       const wraps = [...document.querySelectorAll('.bubble-wrap--user')];
       const last = wraps[wraps.length - 1];
       if (!last) return JSON.stringify({ hasWrap: false });
-      const cap = last.querySelector('.bubble-caption');
+      const cap = last.querySelector('.bubble--user .bubble__meta--sent');
       const bubble = last.querySelector('.bubble');
       const asstWraps = [...document.querySelectorAll('.bubble-wrap--assistant')];
       const lastAsst = asstWraps[asstWraps.length - 1] ?? null;
@@ -2061,24 +2077,24 @@ async function main() {
       return JSON.stringify({
         hasWrap: true,
         hasCaption: !!cap,
-        capText: cap ? (cap.textContent || '').trim() : '',
-        capHasClock: !!(cap && cap.querySelector('svg.bubble-caption-clock')),
-        bubbleHasFootnote: bubble ? (bubble.textContent || '').includes('发送于') : null,
+        capText: cap ? (cap.textContent || '').replace(/\\s+/g, ' ').trim() : '',
+        capHasClock: !!(cap && cap.querySelector('svg.bubble__meta-clock')),
+        bubbleHasSent: bubble ? (bubble.textContent || '').includes('发送于') : null,
         hasAsstDur: !!dur,
         asstDurText: dur ? ((dur.textContent || '').trim()) : '',
       });
     })()`);
     const capObj = JSON.parse(String(capState));
     if (capObj.hasWrap !== true) throw new Error('页面无 .bubble-wrap--user（物化消息未渲染 user 气泡）');
-    if (capObj.hasCaption !== true) throw new Error('user 气泡下方无 .bubble-caption（P5 caption 未渲染）');
-    // P3 升秒级：caption 文案「你 · 发送于 HH:mm:ss」（秒位段两位）。
+    if (capObj.hasCaption !== true) throw new Error('user 气泡内无 .bubble__meta--sent 时间行（A3 形态未落地：时间行应在气泡内底部）');
+    // P3 升秒级：时间行文案「你 · 发送于 HH:mm:ss」（秒位段两位）。
     if (!/你 · 发送于 \d{1,2}:\d{2}:\d{2}/.test(String(capObj.capText))) {
-      throw new Error(`caption 文本不符（期望「你 · 发送于 HH:mm:ss」（P3 秒级），实际「${String(capObj.capText).slice(0, 60)}」）`);
+      throw new Error(`时间行文本不符（期望「你 · 发送于 HH:mm:ss」（P3 秒级），实际「${String(capObj.capText).slice(0, 60)}」）`);
     }
-    // P3：caption 时钟 svg 在位（bubble-caption-clock，位于「你 · 发送于」之前——对齐②视觉语言）。
-    if (capObj.capHasClock !== true) throw new Error('caption 元素内缺 svg.bubble-caption-clock（P3 时钟图标未渲染）');
-    if (capObj.bubbleHasFootnote !== false) {
-      throw new Error(`气泡内仍含「发送于」脚注（双向断言负向失败，bubbleHasFootnote=${capObj.bubbleHasFootnote}）`);
+    // P3：时间行时钟 svg 在位（bubble__meta-clock，位于「你 · 发送于」之前——与②共类）。
+    if (capObj.capHasClock !== true) throw new Error('时间行内缺 svg.bubble__meta-clock（A3 后与②共类时钟未渲染）');
+    if (capObj.bubbleHasSent !== true) {
+      throw new Error(`气泡内缺「发送于」时间行（A3 后时间行应在气泡内，bubbleHasSent=${capObj.bubbleHasSent}）`);
     }
     // P4-T11：assistant ②气泡脚注耗时文本恒时钟格式（m:ss / H:MM:SS），不得小数秒形态。
     if (capObj.hasAsstDur !== true) throw new Error('assistant 气泡缺 .bubble__meta-duration（②脚注不在场，P4-T11 断言面缺失）');
@@ -2124,7 +2140,7 @@ async function main() {
       : 'F-r1-10 疑问-Q1 结案：终态后 +2s/+5s 两探针 ④ 均已收敛完成态——瞬时窗口，已自愈';
     log(`  ℹ ${q1Verdict}`);
     if (exceptions.length > exceptionsBeforeT) throw new Error('W-user-timestamp 用例期间出现 exceptionThrown');
-    record('W-user-timestamp', 'PASS', `caption 两向断言 OK（「${capObj.capText}」匹配 /你 · 发送于 \\d{1,2}:\\d{2}:\\d{2}/（P3 秒级）+ 时钟 svg 在位；气泡内无「发送于」）；②耗时 '${capObj.asstDurText}' 时钟格式（P4-T11）；会话=${mat.sessionName}；${q1Verdict}（探针@+2s=${probeJson1} @+5s=${probeJson2}）`);
+    record('W-user-timestamp', 'PASS', `气泡内时间行断言 OK（「${capObj.capText}」匹配 /你 · 发送于 \\d{1,2}:\\d{2}:\\d{2}/（P3 秒级）+ 时钟 svg 在位；气泡内时间行在位）；②耗时 '${capObj.asstDurText}' 时钟格式（P4-T11）；会话=${mat.sessionName}；${q1Verdict}（探针@+2s=${probeJson1} @+5s=${probeJson2}）`);
     await screenshot(ws, 'W-user-timestamp');
     // 善后：删除自建物化会话（不污染真实会话列表）。
     const cleaned = await deleteActiveSessionViaStore(ws);
@@ -3339,39 +3355,41 @@ async function main() {
         // DB 夹具即唯一事实源（B4/B5 已证 switchSession 正常加载 DB 消息；桌面 UI5P P5 同纪律），
         // 断言面零变化——修夹具非改用例。
 
-        // T10：入口可见 → 点击出进行态 → stub 译文呈现（请求从桌面主进程发出 = stub 日志在主进程侧落盘）。
+        // T10：切换钮可见 → 点击出进行态 → stub 译文呈现（请求从桌面主进程发出 = stub 日志在主进程侧落盘）。
+        // A5 同步（2026-11-23 批次）：切换钮 = 角色行 .swap-pill（常显）；进行态/完成态 = --live/--done 修饰类。
         const logBefore = stubLogCount();
-        const hasEntry = await evalOk(ws, `!!document.querySelector('.bubble--assistant .tr-entry')`);
-        if (!hasEntry) throw new Error('web 版助手消息无翻译入口（.tr-entry 缺失——通道漏接/secure API 踩坑嫌疑）');
-        await evalExpr(ws, `document.querySelector('.bubble--assistant .tr-entry').click(), true`);
+        const hasEntry = await evalOk(ws, `!!document.querySelector('.bubble--assistant .bubble__role-row .swap-pill')`);
+        if (!hasEntry) throw new Error('web 版助手消息无翻译切换钮（角色行 .swap-pill 缺失——通道漏接/secure API 踩坑嫌疑）');
+        await evalExpr(ws, `document.querySelector('.bubble--assistant .bubble__role-row .swap-pill').click(), true`);
         // live 窗口仅 ~150ms（stub 80ms 延迟 + 单段夹具 done 快速到达）——50ms 轮询保证采样命中
         //（200ms 默认轮询会整窗漏采，首跑实测超时假红）。
-        await waitFor('W-translate：进行态出现（.tr-tag--live）', () => evalOk(ws, `!!document.querySelector('.bubble--assistant .tr-tag--live')`), 10, 50);
+        await waitFor('W-translate：进行态出现（.swap-pill--live）', () => evalOk(ws, `!!document.querySelector('.bubble--assistant .swap-pill--live')`), 10, 50);
         await waitFor('W-translate：stub 译文呈现（【译】前缀）', () => evalOk(ws, `(() => {
           const v = document.querySelector('.bubble--assistant [data-testid="translation-viewport"]');
           return !!v && (v.textContent || '').includes('【译】');
         })()`), 12);
-        await waitFor('W-translate：完成徽标（已翻译）', () => evalOk(ws, `!!document.querySelector('.bubble--assistant .tr-tag--done')`), 10);
+        await waitFor('W-translate：完成态（.swap-pill--done）', () => evalOk(ws, `!!document.querySelector('.bubble--assistant .swap-pill--done')`), 10);
         const logAfterStart = stubLogCount();
         if (logAfterStart <= logBefore) throw new Error(`stub 日志计数未增长（${logBefore}→${logAfterStart}）——翻译请求未从主进程发出`);
         // T24 web 侧背书（02 清单 T24「零配置开箱」的 web 面）：ISO seed = 真实配置浅拷贝（无
         // translation 键）→ 出厂种子引擎组开箱即用；本场景即「不进配置页直接译出」的点击路径。
-        // stub 日志首行 engineKind = google-gtx = 出厂优先序首位（Google→Bing→有道→百度）的行为级观测。
+        // stub 日志首行 engineKind = 出厂种子首位（以源码种子为准——运行时解析 DEFAULT_TRANSLATION_ENGINES）。
+        const kinds = readFactoryEngineKinds();
         const firstLogLine = (() => {
           try { return fs.readFileSync(String(TRANSLATE_STUB_LOG), 'utf8').split('\n').find((l) => l.trim().length > 0) ?? ''; } catch { return ''; }
         })();
         let firstKind = '';
         try { firstKind = String(JSON.parse(firstLogLine).engineKind ?? ''); } catch { /* 空串走下方断言 */ }
-        if (firstKind !== 'google-gtx') throw new Error(`stub 日志首行 engineKind=${firstKind || '(空)'} ≠ google-gtx（出厂优先序首位漂移）`);
+        if (firstKind !== kinds[0]) throw new Error(`stub 日志首行 engineKind=${firstKind || '(空)'} ≠ 出厂种子首位 ${kinds[0]}（以源码种子为准；出厂优先序首位漂移）`);
         // 思考入口与正文入口双在场（增补组 B 链面）。
         await evalExpr(ws, `document.querySelector('.think-row__head')?.click(), true`);
         await waitFor('W-translate：思考块展开（headrow 在场）', () => evalOk(ws, `!!document.querySelector('.think-row__headrow')`), 8);
         const dual = await evalExpr(ws, `(() => ({
-          think: !!document.querySelector('.think-row__headrow .tr-entry'),
-          body: !!document.querySelector('.bubble--assistant .tr-entry'),
+          think: !!document.querySelector('.think-row__headrow .swap-pill'),
+          body: !!document.querySelector('.bubble--assistant .bubble__role-row .swap-pill'),
         }))()`);
-        if (!dual.think || !dual.body) throw new Error(`思考/正文翻译入口未双在场：think=${dual.think} body=${dual.body}`);
-        record('W-translate-start', 'PASS', `web 版入口可见 → 点击出进行态（.tr-tag--live）→ stub 译文呈现（【译】）→ 完成徽标 → 思考/正文入口双在场；stub 日志 ${logBefore}→${logAfterStart}（+${logAfterStart - logBefore}）= 请求从桌面主进程发出的结构性远控证明（日志=${path.basename(String(TRANSLATE_STUB_LOG))}）`);
+        if (!dual.think || !dual.body) throw new Error(`思考/正文翻译切换钮未双在场：think=${dual.think} body=${dual.body}`);
+        record('W-translate-start', 'PASS', `web 版切换钮可见 → 点击出进行态（.swap-pill--live）→ stub 译文呈现（【译】）→ 完成态 → 思考/正文切换钮双在场；stub 日志 ${logBefore}→${logAfterStart}（+${logAfterStart - logBefore}）= 请求从桌面主进程发出的结构性远控证明（日志=${path.basename(String(TRANSLATE_STUB_LOG))}）`);
         await screenshot(ws, 'W-translate-start');
 
         // T8：整页刷新 → 入口在/正文完好 → 再打开零重复请求（缓存命中，stub 日志计数不变）。
@@ -3388,19 +3406,19 @@ async function main() {
         await waitFor('W-translate：刷新后助手消息渲染', () => evalOk(ws, `!!document.querySelector('.bubble--assistant')`), 10);
         // 刷新后翻译入口在场 + restore 重建投影（done 态译文缺省显示）+ 不闪现错误。
         const afterReload = await evalExpr(ws, `(() => ({
-          entry: !!document.querySelector('.bubble--assistant .tr-entry'),
+          entry: !!document.querySelector('.bubble--assistant .bubble__role-row .swap-pill'),
           viewport: !!document.querySelector('.bubble--assistant [data-testid="translation-viewport"]'),
           bodyOk: (() => { const b = document.querySelector('.bubble--assistant'); return b && (b.textContent || '').includes(${JSON.stringify(wtAssistantBody.slice(0, 30))}); })(),
           errorShown: !!document.querySelector('.bubble--assistant [data-testid="translation-error"]'),
         }))()`);
-        if (!afterReload.entry) throw new Error('刷新后翻译入口消失（T8 主缺陷形态）');
+        if (!afterReload.entry) throw new Error('刷新后翻译切换钮消失（T8 主缺陷形态）');
         if (!afterReload.bodyOk) throw new Error('刷新后消息正文不完好');
         if (afterReload.errorShown) throw new Error('刷新后译文块呈错误态（异常）');
         // 再打开（toggle 往返）零重复请求：缓存命中路径 stub 日志计数不变。
-        await evalExpr(ws, `document.querySelector('.bubble--assistant .tr-entry').click(), true`);
+        await evalExpr(ws, `document.querySelector('.bubble--assistant .bubble__role-row .swap-pill').click(), true`);
         await sleep(600); // toggleShowing 纯视图切换 + Vue patch 窗口
         const toggledOnce = await evalOk(ws, `!document.querySelector('.bubble--assistant [data-testid="translation-viewport"]')`);
-        await evalExpr(ws, `document.querySelector('.bubble--assistant .tr-entry').click(), true`);
+        await evalExpr(ws, `document.querySelector('.bubble--assistant .bubble__role-row .swap-pill').click(), true`);
         await sleep(600);
         const toggledTwice = await evalOk(ws, `!!document.querySelector('.bubble--assistant [data-testid="translation-viewport"]')`);
         const logAfterReopen = stubLogCount();
@@ -3414,21 +3432,21 @@ async function main() {
         // 失败记本条 FAIL，不误标 W-translate-start）。
         try {
           const logBeforeCollapsed = stubLogCount();
-          await evalExpr(ws, `document.querySelector('.bubble--assistant .tr-entry').click(), true`);
+          await evalExpr(ws, `document.querySelector('.bubble--assistant .bubble__role-row .swap-pill').click(), true`);
           await sleep(600);
           const collapsed = await evalOk(ws, `!document.querySelector('.bubble--assistant [data-testid="translation-viewport"]')`);
           if (!collapsed) throw new Error('收起失败（译文视口仍在场）');
           await reloadAndReconnect(ws, 'W-translate-collapsed');
-          await waitFor('W-translate 收起态刷新：消息面就绪', () => evalOk(ws, `!!document.querySelector('.bubble--assistant .tr-entry')`), 15);
+          await waitFor('W-translate 收起态刷新：消息面就绪', () => evalOk(ws, `!!document.querySelector('.bubble--assistant .bubble__role-row .swap-pill')`), 15);
           const afterCollapsedReload = await evalExpr(ws, `(() => ({
-            entry: !!document.querySelector('.bubble--assistant .tr-entry'),
+            entry: !!document.querySelector('.bubble--assistant .bubble__role-row .swap-pill'),
             viewport: !!document.querySelector('.bubble--assistant [data-testid="translation-viewport"]'),
             errorShown: !!document.querySelector('.bubble--assistant [data-testid="translation-error"]'),
           }))()`);
-          if (!afterCollapsedReload.entry) throw new Error('收起态刷新后翻译入口消失');
+          if (!afterCollapsedReload.entry) throw new Error('收起态刷新后翻译切换钮消失');
           if (afterCollapsedReload.viewport) throw new Error('收起态刷新后译文闪现（showingTranslation 未持久化/restore 误置 showing）');
           if (afterCollapsedReload.errorShown) throw new Error('收起态刷新后呈错误态');
-          await evalExpr(ws, `document.querySelector('.bubble--assistant .tr-entry').click(), true`);
+          await evalExpr(ws, `document.querySelector('.bubble--assistant .bubble__role-row .swap-pill').click(), true`);
           await waitFor('收起态刷新后译文重现', () => evalOk(ws, `(() => {
             const v = document.querySelector('.bubble--assistant [data-testid="translation-viewport"]');
             return !!v && (v.textContent || '').includes('【译】');

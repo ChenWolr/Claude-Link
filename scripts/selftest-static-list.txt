@@ -303,3 +303,4 @@ scripts/tdd-file-link-context-menu-verify.ts
 scripts/tdd-bubble-meta-clock-format-verify.ts
 scripts/tdd-duration-source-flip-verify.ts
 scripts/tdd-engine-expansion-verify.ts
+scripts/tdd-regression-chain-sync-verify.ts

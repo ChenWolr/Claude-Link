@@ -3422,6 +3422,20 @@ function ui5pMsg(sessionId, id, role, content, opts = {}) {
   };
 }
 
+/** T0（2026-11-23 批次）：出厂引擎种子 kinds 序——运行时文本解析 src/shared/translation-core.ts 的
+ *  DEFAULT_TRANSLATION_ENGINES（不 import TS 模块：本链 node 直跑 .mjs）。截取该声明到其后第一个
+ *  `];` 之间的文本，按出现顺序抓取所有 `kind: '<值>'`；正则失配（空数组）抛错，不得静默放行。 */
+function readFactoryEngineKinds() {
+  const src = readFileSync(path.join(REPO_ROOT, 'src', 'shared', 'translation-core.ts'), 'utf8');
+  const declStart = src.indexOf('export const DEFAULT_TRANSLATION_ENGINES');
+  precondition(declStart >= 0, 'readFactoryEngineKinds：未找到 DEFAULT_TRANSLATION_ENGINES 声明');
+  const bodyStart = src.indexOf('[', declStart);
+  const bodyEnd = src.indexOf('];', bodyStart);
+  const kinds = [...src.slice(bodyStart, bodyEnd).matchAll(/kind:\s*'([^']+)'/g)].map((m) => m[1]);
+  precondition(kinds.length > 0, 'readFactoryEngineKinds：种子解析结果为空数组（源码形态漂移，禁静默放行）');
+  return kinds;
+}
+
 /** 注入/操作 pinia session store：消息夹具（MessageList 经 store.messages 响应式渲染）。 */
 async function ui5pInjectMessages(ws, messages) {
   const r = await evalExpr(ws, ui5pPiniaExpr('session', `
@@ -3809,18 +3823,21 @@ async function runUI5pP3Scenario() {
     await ui5pInjectMessages(ws, [
       ui5pMsg(sid, 'p3-u2', 'user', shortText, { createdAt: '2026-11-20T09:01:00.000Z' }),
     ]);
-    await check('UI5P P3-T3 短消息：user 气泡 width < max-width（收缩包裹）+ wrap--user flex-end 右对齐', async () => {
+    await check('UI5P P3-T3 短消息：user 气泡收缩包裹（宽 < 消息列宽）+ wrap--user flex-end 右对齐', async () => {
       const s = await evalExpr(ws, `(() => {
         const wraps = [...document.querySelectorAll('[data-testid="user-bubble-wrap"]')];
         const wrap = wraps[wraps.length - 1];
         const bubble = wrap ? wrap.querySelector('.bubble--user') : null;
         if (!wrap || !bubble) return null;
-        const cb = getComputedStyle(bubble); const cw = getComputedStyle(wrap);
-        return { w: bubble.getBoundingClientRect().width, mw: cb.maxWidth, alignSelf: cw.alignSelf };
+        const cw = getComputedStyle(wrap);
+        const inner = document.querySelector('.message-list__inner');
+        return { w: bubble.getBoundingClientRect().width, mw: getComputedStyle(bubble).maxWidth, colW: inner ? inner.getBoundingClientRect().width : null, alignSelf: cw.alignSelf };
       })()`);
       if (!s) throw new Error('短消息气泡缺失');
-      const mwPx = parseFloat(s.mw);
-      if (!(s.w < mwPx)) throw new Error(`短消息被撑满（width ${s.w} ≥ max-width ${mwPx}）`);
+      // A2（2026-11-23 批次）同步：.bubble--user max-width 75% → 100%（整列参照系）——computed
+      // maxWidth 成百分比字面（parseFloat('100%')=100），旧「width < parseFloat(maxWidth)」口径
+      // 在本链恒假红（p8 首跑实证）；收缩包裹改按「气泡宽 < 消息列内容宽」断言（parity 链 A2-N4 同口径）。
+      if (!(s.colW && s.w < s.colW - 1)) throw new Error(`短消息未收缩包裹（width ${s.w} ≥ 列宽 ${s.colW}）`);
       if (s.alignSelf !== 'flex-end') throw new Error(`.bubble-wrap--user 对齐漂移：align-self=${s.alignSelf}`);
     });
 
@@ -3840,8 +3857,8 @@ async function runUI5pP3Scenario() {
       })()`);
       if (!s) throw new Error('无空格串气泡缺失');
       if (s.sw > s.cw + 1) throw new Error(`横向溢出：scrollWidth ${s.sw} > clientWidth ${s.cw} + 1`);
-      // max-width: 85% 为百分比——px 约束对照 = 列容器（.message-list__inner）clientWidth × 0.85。
-      if (!(s.cw <= s.innerW * 0.85 + 1)) throw new Error(`气泡宽 ${s.cw} 超出列容器 85%（${s.innerW}×0.85）约束`);
+      // max-width: 100% 为百分比（2026-11-23 A2：85% → 100%）——px 约束对照 = 列容器（.message-list__inner）clientWidth × 1。
+      if (!(s.cw <= s.innerW * 1 + 1)) throw new Error(`气泡宽 ${s.cw} 超出列容器 100%（${s.innerW}×1）约束`);
     });
 
     // P3-T6：长短交替连发（混排渲染批次）口径不漂移。
@@ -4119,51 +4136,56 @@ async function runUI5pP5Scenario() {
     })()`);
     await waitFor('UI5P P5 落库消息渲染', () => evalOk(ws, `!!document.querySelector('.bubble--assistant')`), 10);
 
-    // P5-T1①：完成态助手消息翻译入口 + 点击出进行态 + stub 译文呈现。
-    await check('UI5P P5-T1① 完成态助手消息：翻译入口在场 → 点击出进行态 → stub 译文呈现（【译】前缀）', async () => {
-      const has = await evalOk(ws, `!!document.querySelector('.bubble--assistant .tr-entry')`);
-      if (!has) throw new Error('完成态助手消息无翻译入口（.tr-entry 缺失）');
-      await evalExpr(ws, `document.querySelector('.bubble--assistant .tr-entry').click(), true`);
-      await waitFor('翻译进行态出现（.tr-tag--live）', () => evalOk(ws, `!!document.querySelector('.bubble--assistant .tr-tag--live')`), 8);
+    // P5-T1①：完成态助手消息翻译切换钮 + 点击出进行态 + stub 译文呈现。
+    // A5 同步（2026-11-23 批次）：切换钮 = 角色行内 .swap-pill（常显，文本「查看译文/查看原文」）；
+    // 进行态/完成态由钮的状态修饰类表达（--live/--done），旧 .tr-entry/.tr-tag 徽标不再存在。
+    await check('UI5P P5-T1① 完成态助手消息：切换钮在场 → 点击出进行态 → stub 译文呈现（【译】前缀）', async () => {
+      const has = await evalOk(ws, `!!document.querySelector('.bubble--assistant .bubble__role-row .swap-pill')`);
+      if (!has) throw new Error('完成态助手消息无翻译切换钮（角色行 .swap-pill 缺失）');
+      await evalExpr(ws, `document.querySelector('.bubble--assistant .bubble__role-row .swap-pill').click(), true`);
+      await waitFor('翻译进行态出现（.swap-pill--live）', () => evalOk(ws, `!!document.querySelector('.bubble--assistant .swap-pill--live')`), 8);
       await waitFor('译文视口呈现 stub 译文', () => evalOk(ws, `(() => {
         const v = document.querySelector('.bubble--assistant [data-testid="translation-viewport"]');
         return !!v && (v.textContent || '').includes('【译】');
       })()`), 10);
-      await waitFor('翻译完成徽标（已翻译）', () => evalOk(ws, `!!document.querySelector('.bubble--assistant .tr-tag--done')`), 10);
+      await waitFor('翻译完成态（.swap-pill--done）', () => evalOk(ws, `!!document.querySelector('.bubble--assistant .swap-pill--done')`), 10);
     });
 
     // P5-T24：零配置开箱点击路径（CDP 面）。T1① 即开箱路径：profile seed 无 translation 键
-    // （默认引擎组 = 出厂种子），全程未进配置页直接译出。断言两层：数据级（出厂引擎组 4 条
-    // 在册且 google-gtx 优先序首位）+ 行为级（stub 日志首行 engineKind = google-gtx——组尝试序
-    // 从出厂首位起步的行为级观测，02 清单 T24「引擎尝试序首位 = Google」的 CDP 面）。
-    await check('UI5P P5-T24 零配置开箱点击路径：出厂引擎组在册且 google-gtx 优先序首位（stub 日志首行）+ 不进配置页直接译出（T1① 即开箱路径）', async () => {
+    // （默认引擎组 = 出厂种子），全程未进配置页直接译出。断言两层：数据级（出厂引擎组与源码种子
+    // 同序——条数与序别以运行时解析 DEFAULT_TRANSLATION_ENGINES 为准）+ 行为级（stub 日志首行
+    // engineKind = 种子首位——组尝试序从出厂首位起步的行为级观测，02 清单 T24「引擎尝试序
+    // 首位 = 出厂种子首位」的 CDP 面）。
+    await check('UI5P P5-T24 零配置开箱点击路径：出厂引擎组与源码种子同序且首位引擎先尝试（stub 日志首行）+ 不进配置页直接译出（T1① 即开箱路径）', async () => {
+      const kinds = readFactoryEngineKinds();
       const cfgRet = await evalExpr(ws, `window.claudeLink.getConfig().then((c) => JSON.stringify({
         engines: ((c || {}).translation || {}).engines || null,
       }))`);
       const engines = JSON.parse(String(cfgRet)).engines;
       if (!Array.isArray(engines)) throw new Error('getConfig().translation.engines 缺失（出厂种子未进读路径）');
-      if (engines.length !== 4) throw new Error(`出厂引擎组应 4 条（Google→Bing→有道→百度），实际 ${engines.length}`);
+      if (engines.length !== kinds.length) throw new Error(`出厂引擎组应 ${kinds.length} 条（种子=${kinds.join('→')}），实际 ${engines.length}`);
       const sorted = [...engines].sort((a, b) => a.order - b.order);
       if (sorted.some((e) => !e.enabled)) throw new Error(`出厂种子存在未启用引擎：${JSON.stringify(sorted)}`);
-      if (sorted[0].kind !== 'google-gtx') throw new Error(`出厂优先序首位 = ${sorted[0].kind} ≠ google-gtx（R6 出厂序漂移）`);
+      const mismatch = sorted.findIndex((e, i) => e.kind !== kinds[i]);
+      if (mismatch >= 0) throw new Error(`出厂序第 ${mismatch} 位漂移：实际=${sorted[mismatch].kind} ≠ 种子=${kinds[mismatch]}（整序=${sorted.map((e) => e.kind).join('→')}；种子=${kinds.join('→')}）`);
       const lines = readFileSync(stubLog, 'utf8').split('\n').filter((l) => l.trim());
       if (lines.length < 1) throw new Error('stub 日志为空（T1① 请求未落日志）');
       const firstLine = JSON.parse(lines[0]);
-      if (firstLine.engineKind !== 'google-gtx') throw new Error(`stub 日志首行 engineKind=${firstLine.engineKind} ≠ google-gtx（首位尝试未落出厂首位引擎）`);
+      if (firstLine.engineKind !== kinds[0]) throw new Error(`stub 日志首行 engineKind=${firstLine.engineKind} ≠ 种子首位 ${kinds[0]}（首位尝试未落出厂首位引擎）`);
       log(`     UI5P P5-T24 出厂组=${sorted.map((e) => e.kind).join('→')}；日志首行 engineKind=${firstLine.engineKind}`);
     });
 
-    // P5-T15：思考块独立入口 + 原位替换（沉浸替换式）。
-    await check('UI5P P5-T15 思考块：独立翻译入口 → 点击后思考文本原位替换为中文译文（无追加译文块）', async () => {
-      const thinkEntrySel = '.think-row__headrow .tr-entry';
+    // P5-T15：思考块独立切换钮 + 原位替换（沉浸替换式）。A5 同步：标题行切换钮 = .swap-pill。
+    await check('UI5P P5-T15 思考块：独立翻译切换钮 → 点击后思考文本原位替换为中文译文（无追加译文块）', async () => {
+      const thinkEntrySel = '.think-row__headrow .swap-pill';
       await evalExpr(ws, `document.querySelector('.think-row__head')?.click(), true`);
       await waitFor('思考块展开（headrow 操作组在场）', () => evalOk(ws, `!!document.querySelector('${thinkEntrySel}')`), 8);
       // 独立性：思考入口与正文入口是两个不同元素（互不替代）。
       const both = await evalExpr(ws, `(() => ({
         think: !!document.querySelector('${thinkEntrySel}'),
-        body: !!document.querySelector('.bubble--assistant .tr-entry'),
+        body: !!document.querySelector('.bubble--assistant .bubble__role-row .swap-pill'),
       }))()`);
-      if (!both.think || !both.body) throw new Error(`双入口缺一：think=${both.think} body=${both.body}`);
+      if (!both.think || !both.body) throw new Error(`双钮缺一：think=${both.think} body=${both.body}`);
       const originalThink = await evalExpr(ws, `(() => {
         const b = document.querySelector('.think-row__body');
         return b ? (b.textContent || '').slice(0, 80) : null;
@@ -4207,12 +4229,13 @@ async function runUI5pP5Scenario() {
       if (after !== thinkLogBase) throw new Error(`显示切换引发上游重请求：日志 ${thinkLogBase} → ${after}（切换即计费）`);
     });
 
-    // P5-T1② + T21 + T9：流式正文翻译（stream target）。
-    await check('UI5P P5-T1② 流式中正文：翻译入口在场 → 点击出进行态 → stub 译文呈现（stream target）', async () => {
+    // P5-T1② + T21 + T9：流式正文翻译（stream target）。A6 同步：入口行 .stream-tail 已移除，
+    // 切换钮 = 正文上方 chrome 行（.stream-group > .tr-chrome）内 .swap-pill（正文非空常显）。
+    await check('UI5P P5-T1② 流式中正文：切换钮在场 → 点击出进行态 → stub 译文呈现（stream target）', async () => {
       await ui5pSetStreaming(ws, { content: STREAM_SEG1 });
-      await waitFor('流式组渲染（.stream-tail 入口在场）', () => evalOk(ws, `!!document.querySelector('.stream-tail .tr-entry')`), 10);
-      await evalExpr(ws, `document.querySelector('.stream-tail .tr-entry').click(), true`);
-      await waitFor('流式翻译进行态（.tr-chrome 徽标）', () => evalOk(ws, `!!document.querySelector('.stream-group .tr-chrome .tr-tag--live')`), 8);
+      await waitFor('流式组渲染（.tr-chrome 切换钮在场）', () => evalOk(ws, `!!document.querySelector('.stream-group > .tr-chrome .swap-pill')`), 10);
+      await evalExpr(ws, `document.querySelector('.stream-group > .tr-chrome .swap-pill').click(), true`);
+      await waitFor('流式翻译进行态（.swap-pill--live）', () => evalOk(ws, `!!document.querySelector('.stream-group > .tr-chrome .swap-pill--live')`), 8);
       await waitFor('流式译文呈现（【译】前缀）', () => evalOk(ws, `(() => {
         const v = document.querySelector('.stream-group [data-testid="translation-viewport"]');
         return !!v && (v.textContent || '').includes('【译】');
@@ -4316,16 +4339,16 @@ async function runUI5pP5Scenario() {
       await waitFor('T27 消息气泡渲染', () => evalOk(ws, `document.querySelectorAll('.bubble--assistant').length >= 2`), 8);
       const clicked = await evalExpr(ws, `(() => {
         const bubbles = [...document.querySelectorAll('.bubble--assistant')];
-        const entry = bubbles[bubbles.length - 1]?.querySelector('.tr-entry');
+        const entry = bubbles[bubbles.length - 1]?.querySelector('.bubble__role-row .swap-pill');
         if (!entry) return false;
         entry.click();
         return true;
       })()`);
-      if (!clicked) throw new Error('T27 消息无翻译入口（.tr-entry 缺失）');
-      await waitFor('T27 完成徽标（已翻译）', () => evalOk(ws, `(() => {
+      if (!clicked) throw new Error('T27 消息无翻译切换钮（角色行 .swap-pill 缺失）');
+      await waitFor('T27 完成态（.swap-pill--done）', () => evalOk(ws, `(() => {
         const bubbles = [...document.querySelectorAll('.bubble--assistant')];
         const last = bubbles[bubbles.length - 1];
-        return !!last && !!last.querySelector('.tr-tag--done');
+        return !!last && !!last.querySelector('.swap-pill--done');
       })()`), 20);
       // 【p5c run1 假红申报，flaky→稳定断言分流】完成徽标由 entry.status 直渲，视口段块经
       // use-translation-display 50ms 独立节流快照（TranslationViewport.vue:33-36）——徽标可领先
@@ -4351,7 +4374,7 @@ async function runUI5pP5Scenario() {
           translated: (v.textContent || '').includes('【译】'),
           shimmer: !!v.querySelector('.tr-shimmer'),
           error: !!v.querySelector('[data-testid="translation-error"]'),
-          errorTag: !!v.closest('.bubble')?.querySelector('.tr-tag--error'),
+          errorTag: !!v.closest('.bubble')?.querySelector('.swap-pill--error'),
         };
       })()`);
       if (!probe) throw new Error('T27 译文视口缺失');
@@ -4367,15 +4390,16 @@ async function runUI5pP5Scenario() {
       log(`     UI5P P5-T27 视口 5 段（含 2 代码块逐字保留）；stub 日志 ${logBeforeT27} → ${after}（+3 恰为明文段数）`);
     });
 
-    // P5-T22：译文显示态 → 导出渲染零翻译痕迹（无译文/无入口/无徽标）+ 导出落盘收口。
+    // P5-T22：译文显示态 → 导出渲染零翻译痕迹（A5 同步探针：可见的切换钮/重译钮数为 0、
+    // 无译文视口、无『【译】』字面）+ 导出落盘收口。
     const baseTargets = await ui5pListPageTargets();
     const baseIds = new Set(baseTargets.map((t) => t.id));
-    await check('UI5P P5-T22 译文显示态发起导出：导出窗 DOM 零翻译痕迹（无译文/无入口/无徽标）+ 原文呈现 + 导出落盘', async () => {
-      // 前置自证：主窗当前确处译文显示态（done 徽标 + 视口在场）。
+    await check('UI5P P5-T22 译文显示态发起导出：导出窗 DOM 零翻译痕迹（可见切换钮/重译钮数 0、无译文视口、无【译】字面）+ 原文呈现 + 导出落盘', async () => {
+      // 前置自证：主窗当前确处译文显示态（done 态切换钮 + 视口在场）。
       const showing = await evalExpr(ws, `(() => ({
-        done: !!document.querySelector('.bubble--assistant .tr-tag--done'),
+        done: !!document.querySelector('.bubble--assistant .swap-pill--done'),
         viewport: !!document.querySelector('.bubble--assistant [data-testid="translation-viewport"]'),
-        entry: !!document.querySelector('.bubble--assistant .tr-entry'),
+        entry: !!document.querySelector('.bubble--assistant .bubble__role-row .swap-pill'),
       }))()`);
       if (!showing.done || !showing.viewport || !showing.entry) {
         throw new Error(`前置自证失败：译文显示态不成立（${JSON.stringify(showing)}）`);
@@ -4395,16 +4419,16 @@ async function runUI5pP5Scenario() {
       if (!exportWs) throw new Error('20s 内导出隐藏窗 CDP target 未出现');
       try {
         await waitFor('导出窗消息渲染', () => evalOk(exportWs, `!!document.querySelector('.bubble')`), 15);
+        // A5 同步（02 清单 P5-T22 口径）：探针 = 可见的 T/R 数（.swap-pill，含 --error 修饰）为 0、
+        // 无译文视口、无『【译】』字面（旧 .tr-entry/.tr-tag 两项已随控件退场删除）。
         const probe = await evalExpr(exportWs, `(() => ({
-          entry: document.querySelectorAll('.tr-entry').length,
-          tag: document.querySelectorAll('.tr-tag').length,
           pill: document.querySelectorAll('.swap-pill').length,
           viewport: document.querySelectorAll('[data-testid="translation-viewport"]').length,
           hasTranslatedMark: (document.body.textContent || '').includes('【译】'),
           hasOriginalBody: (document.body.textContent || '').includes(${JSON.stringify(ASSIST_BODY.slice(0, 40))}),
         }))()`);
-        if (probe.entry !== 0 || probe.tag !== 0 || probe.pill !== 0 || probe.viewport !== 0) {
-          throw new Error(`导出窗存在翻译痕迹：入口 ${probe.entry} 徽标 ${probe.tag} pill ${probe.pill} 视口 ${probe.viewport}`);
+        if (probe.pill !== 0 || probe.viewport !== 0) {
+          throw new Error(`导出窗存在翻译痕迹：切换钮/重译钮 ${probe.pill} 视口 ${probe.viewport}`);
         }
         if (probe.hasTranslatedMark) throw new Error('导出渲染含译文（【译】字面进导出产物）');
         if (!probe.hasOriginalBody) throw new Error('导出渲染未呈现原文正文');
@@ -4697,8 +4721,9 @@ async function runUI5pScenarios() {
   await runUI5pP3Scenario();
   await runUI5pP4Scenario();
   await runUI5pP5Scenario();
-  await runUI5pP26Scenario();
-  await runUI5pP2829Scenario();
+  // T0（2026-11-23 批次）：P5b/P5c 两场景显式跳过（夹具欠账如实暴露，不删场景代码——修复时改回 await 调用即可）。
+  skipCheck('UI5P P5b：T26 首引擎不可达无感降级（loopback 端点 stub，零错误弹面观测）', '夹具依赖已删除的引擎类型 google-gtx / custom-template（纯端点 HTTP、可指向 loopback）；现有五引擎未验证可指向 loopback（多数要先碰真实域名取令牌或凭证）；场景代码保留，重建另立任务');
+  skipCheck('UI5P P5c：T28/T29 配置页一键探测 + 按结果应用落盘（loopback 端点 stub）', '夹具依赖已删除的引擎类型 google-gtx / custom-template（纯端点 HTTP、可指向 loopback）；现有五引擎未验证可指向 loopback（多数要先碰真实域名取令牌或凭证）；场景代码保留，重建另立任务');
 }
 
 main().catch((e) => {

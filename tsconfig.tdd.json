@@ -41,6 +41,7 @@
     "scripts/tdd-mcp-manual-scan-verify.ts",
     "scripts/tdd-skill-three-level-verify.ts",
     "scripts/tdd-turn-final-footnote-verify.ts",
+    "scripts/tdd-regression-chain-sync-verify.ts",
     "src/renderer/env.d.ts"
   ]
 }
