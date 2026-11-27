@@ -604,17 +604,10 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: 752px;
-}
-
-/* P5 挂载点 B：.stream-tail 行（原型 :397-402）——流式翻译入口钮行。 */
-.stream-tail {
-  margin-top: 6px;
-  padding: 0 2px;
 }
 
 /* R3：轮末改动摘要加载失败轻提示——token 对齐 ChangesPanel .changes__error 横条
-   （--color-danger / --radius-sm / color-mix），宽度对齐轮末改动卡片（max-width: 752px），
+   （--color-danger / --radius-sm / color-mix），宽度随消息列拉伸（A2-5，与气泡右缘对齐），
    作为消息流内的行内轻提示（区别于面板顶部横条，不占面板布局）。 */
 .turn-diff-error {
   display: flex;
@@ -625,7 +618,6 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
   border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--color-danger) 8%, transparent);
-  max-width: 752px;
 }
 .turn-diff-error__text {
   flex: 1;
@@ -695,7 +687,6 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
   border-radius: var(--radius-md);
   background: var(--color-panel-soft);
   padding: 10px 14px;
-  max-width: 752px;
   box-shadow: inset 0 1px 2px rgba(0,0,0,0.08);
 }
 

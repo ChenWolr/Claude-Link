@@ -333,8 +333,8 @@ async function copyMessage(): Promise<void> {
    纯色块在暖纸/草香等柔和主题上突兀廉价。右色条镜像助手气泡左色条，共享卡片语言。 */
 .bubble--user {
   /* UI13-P5：align-self: flex-end 迁移至 .bubble-wrap--user（wrap 承接，气泡经 align-items 同侧） */
-  /* 行宽对齐（P3）：与 .bubble--assistant 同 85% 同参照系（.message-list__inner 800px 列），长消息折行点一致 */
-  max-width: 85%;
+  /* A2（2026-11-23）：上限放开到整列（与 .bubble--assistant 同值同参照系）；wrap 已由 A1 封顶 100%，两者一致 = 气泡最宽占满消息列、与工具行 / 思考块同宽。 */
+  max-width: 100%;
   background: color-mix(in srgb, var(--color-accent) 12%, var(--color-panel-soft));
   color: var(--color-text);
   border: 1px solid color-mix(in srgb, var(--color-accent) 30%, transparent);
@@ -347,7 +347,7 @@ async function copyMessage(): Promise<void> {
    无头像行，需靠色条+容器替代 openhanako 的头像锚点）。 */
 .bubble--assistant {
   /* UI13-P5：align-self: flex-start 迁移至 .bubble-wrap--assistant（wrap 承接，气泡经 align-items 同侧） */
-  max-width: 85%;
+  max-width: 100%;
   padding: 12px 16px;
   background: var(--color-panel-soft);
   border: 1px solid var(--color-border);

@@ -2,14 +2,15 @@
 // 2026-11-19 UI 五点批次 P3「用户消息行宽对齐 85%」源码契约脚本。
 // 对应 docs/plans/2026-11-19-ui-five-points-batch/02-测试用例清单.md P3 组（T1/T4 的 node 源级形态；
 //   T2/T3/T5/T6 的 CDP 形态归 test:cdp:layout 链后续收尾点，不在本脚本）：
-//   P3-T1 正常向：.bubble--user 与 .bubble--assistant 的 max-width 声明值字面一致（均 85%）；
+//   P3-T1 正常向：.bubble--user 与 .bubble--assistant 的 max-width 声明值字面一致（均 100%；
+//                2026-11-23 A2：气泡最大宽度放开到整列，85% → 100%）；
 //                基类 .bubble 75% 与 system/tool 90% 不在本契约——断言其未被本点改动波及（仍在原值）。
 //   P3-T4 回归钉：气泡内其它视觉属性不变（契约第 3 条）——user 的 padding（继承自 .bubble 基座
 //                `padding: 12px 16px`）、右色条 `border-right: 3px solid var(--color-accent)`、
 //                assistant 左色条 `border-left: 3px solid var(--color-accent)`、
 //                `border-radius: var(--radius-md)` 及 user/assistant 底色/描边/阴影既有声明逐字保留。
-// RED 预期（未实现树）：T1-1/T1-3 红（user 仍 80% vs assistant 85%），退出码 1；
-//   T1-2（assistant 本就 85%）、T1-4/T1-5（基座与 system/tool 未触碰）、T4 全卷（回归钉，实现前后均须绿）。
+// RED 预期（A2 未实现树）：T1-1/T1-2 红（气泡仍 85%），退出码 1；
+//   T1-3（两侧字面一致）、T1-4/T1-5（基座与 system/tool 未触碰）、T4 全卷（回归钉，实现前后均须绿）。
 // 运行：npx tsx scripts/tdd-bubble-width-parity-verify.ts（登记 scripts/selftest-static-list.txt 尾部）。
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -73,12 +74,12 @@ const systemBlock = ruleBlock(bubbleSrc, '.bubble--system {');
 const toolBlock = ruleBlock(bubbleSrc, '.bubble--tool {');
 const baseBlock = baseBubbleBlock(bubbleSrc);
 
-console.log('=== P3-T1 · user/assistant max-width 字面一致（85%） ===');
-check('T1-1 .bubble--user max-width == 85%（P3 实现点：80% → 85%）', () => {
-  assert.equal(maxWidthValue(userBlock), '85%', '.bubble--user max-width 仍为旧口径（非 85%）');
+console.log('=== P3-T1 · user/assistant max-width 字面一致（100%；2026-11-23 A2：85% → 100%） ===');
+check('T1-1 .bubble--user max-width == 100%（2026-11-23 A2：85% → 100%）', () => {
+  assert.equal(maxWidthValue(userBlock), '100%', '.bubble--user max-width 仍为旧口径（非 100%）');
 });
-check('T1-2 .bubble--assistant max-width == 85%（参照系锚点，本就 85%）', () => {
-  assert.equal(maxWidthValue(assistantBlock), '85%', '.bubble--assistant max-width 参照锚点漂移');
+check('T1-2 .bubble--assistant max-width == 100%（2026-11-23 A2：85% → 100%）', () => {
+  assert.equal(maxWidthValue(assistantBlock), '100%', '.bubble--assistant max-width 仍为旧口径（非 100%）');
 });
 check('T1-3 user 与 assistant max-width 声明值字面一致（折行点一致的核心契约）', () => {
   const u = maxWidthValue(userBlock);

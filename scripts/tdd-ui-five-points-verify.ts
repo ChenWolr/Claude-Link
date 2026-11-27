@@ -16,7 +16,7 @@
 //   ④ ConfigPage.vue 副本 14 变量键集断言（含 borderStrong/textSub/btnInk/onBtnInk 四个 A1 新增键）。
 //   ⑤ .session-card 描边 var(--color-border) + 底 var(--color-panel-soft)（R1 panelSoft 方案）
 //     + hover 换底 panel-soft + active 两行字面。
-//   ⑥ .bubble--user / .bubble--assistant max-width 均 85% 双声明（P3）。
+//   ⑥ .bubble--user / .bubble--assistant max-width 均 100% 双声明（P3；2026-11-23 A2：85% → 100%）。
 //   ⑦ ChatInput.vue max-height calc `* 8` 与注释算式一致（P4）。
 // 形态对齐 scripts/tdd-chatinput-autosize-verify.ts：check() 计数、失败 exit 1。
 // 运行：npx tsx scripts/tdd-ui-five-points-verify.ts（登记 scripts/selftest-static-list.txt 尾部）。
@@ -183,7 +183,7 @@ check('.session-card.active 两行字面：accent 8% 混色底 + accent 45% 混�
   );
 });
 
-console.log('\n=== ⑥ .bubble--user / .bubble--assistant max-width 均 85%（P3 双声明） ===');
+console.log('\n=== ⑥ .bubble--user / .bubble--assistant max-width 均 100%（P3 双声明；2026-11-23 A2 放开） ===');
 const bubbleSrc = readRel('src/renderer/components/chat/MessageBubble.vue');
 function maxWidthOf(src: string, selector: string): string {
   const idx = src.indexOf(selector);
@@ -193,13 +193,13 @@ function maxWidthOf(src: string, selector: string): string {
   assert.ok(m, `${selector} 缺 max-width 声明`);
   return m[1]!;
 }
-check('.bubble--user max-width === 85%', () => {
-  assert.equal(maxWidthOf(bubbleSrc, '.bubble--user {'), '85%', 'user 气泡宽度漂移（旧 80% 口径复活）');
+check('.bubble--user max-width === 100%', () => {
+  assert.equal(maxWidthOf(bubbleSrc, '.bubble--user {'), '100%', 'user 气泡宽度漂移（A2 放开口径失守）');
 });
-check('.bubble--assistant max-width === 85%', () => {
-  assert.equal(maxWidthOf(bubbleSrc, '.bubble--assistant {'), '85%', 'assistant 气泡宽度漂移（参照锚点失守）');
+check('.bubble--assistant max-width === 100%', () => {
+  assert.equal(maxWidthOf(bubbleSrc, '.bubble--assistant {'), '100%', 'assistant 气泡宽度漂移（A2 放开口径失守）');
 });
-check('双声明字面一致（均 85%，折行点对齐的核心契约）', () => {
+check('双声明字面一致（均 100%，折行点对齐的核心契约）', () => {
   const u = maxWidthOf(bubbleSrc, '.bubble--user {');
   const a = maxWidthOf(bubbleSrc, '.bubble--assistant {');
   assert.equal(u, a, `user(${u}) ≠ assistant(${a})`);
