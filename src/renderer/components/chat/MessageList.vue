@@ -652,6 +652,13 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
 /* 消息少时贴底、消息多时可自由向上滚动。
  * 不能用 justify-content: flex-end——它会让溢出内容被推到 scrollTop=0 之上的
  * 不可访问区域，导致历史消息无法滚动查看。改用 ::before + margin-bottom:auto：
+/* A1-4（2026-11-23）：导出快照是静态长图，无法滚动——宽表格在会话里靠表格自身横向滚动（main.css
+   .markdown-body table 的 overflow:auto），进快照会被裁掉右半。导出模式改折行：块宽 fit-content，
+   内层表格在块内收缩换行（单元格已有 overflow-wrap:anywhere）。放得下的表格宽度仍 = max-content，
+   与改前一致。 */
+.message-list--export :deep(.markdown-body table:not(.d2h-diff-table)) {
+  width: fit-content;
+}
  * 内容不足时 auto 吸收剩余空间把消息推到底部；溢出时 auto 归零，正常滚动。 */
 .message-list__scroller::before {
   content: '';

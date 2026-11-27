@@ -294,8 +294,9 @@ async function copyMessage(): Promise<void> {
 <style scoped>
 /* UI13-P5：消息根 wrapper（气泡 + 气泡下方元信息行）。原 .bubble--* 的对齐方向迁移至此——
    MessageList 列布局（.message-list__inner flex column）下 wrap 成为直接子项：wrap 承接
-   原 align-self，内部气泡与 caption 经 align-items 同侧对齐；TaskQueuePanel 子 agent 域有
-   :deep(.bubble-wrap){width:100%;align-self:stretch} 覆盖（wrap 先撑满、气泡 100% 仍成立）。 */
+   原 align-self；TaskQueuePanel 子 agent 域有
+   :deep(.bubble-wrap){width:100%;align-self:stretch} 覆盖（wrap 先撑满、气泡 100% 仍成立）。
+   A1（2026-11-23）：wrap 按内容自适应且此前无上限——Markdown 表格 / 代码块长行 / 行内公式 / Mermaid 的最小宽度把 wrap 顶开，内部 `overflow:auto` 永不触发、外层 scroller 出横向滚动条；封顶后宽元素回到自身内部滚动。 */
 .bubble-wrap {
   display: flex;
   flex-direction: column;
@@ -317,6 +318,7 @@ async function copyMessage(): Promise<void> {
    align-items: center 使内部气泡与 caption 行随之居中）。 */
 .bubble-wrap--system {
   align-self: center;
+  max-width: 100%;
   align-items: center;
 }
 
