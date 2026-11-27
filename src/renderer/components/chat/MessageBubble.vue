@@ -8,7 +8,6 @@ import { enrichMarkdown as vEnrich } from '../../directives/enrich-markdown';
 import { formatDurationClock, formatEndedAt, formatEndedAtMinute, formatSentAt } from '../../../shared/format-duration';
 import { isReasoningReplayApiError } from '../../../shared/upstream-errors';
 import MessageAttachments from './MessageAttachments.vue';
-import TranslateButton from './TranslateButton.vue';
 import TranslationChrome from './TranslationChrome.vue';
 import TranslationViewport from './TranslationViewport.vue';
 import { useTranslationStore } from '../../stores/translation-store';
@@ -27,6 +26,8 @@ const attachments = computed(() => props.message.attachments ?? []);
 // 译文 entry 按 target {kind:'message', messageId} 从 translation-store 投影查得（状态源在主进程）。
 // exportMode 一律渲染原文：切换钮、译文视口全部排除（entry 在导出模式恒 undefined
 // ——导出快照不受翻译态污染，硬约束）；user 纯文本逐字回显分支不涉翻译；tool/system 不给入口。
+// A5（2026-11-23）：翻译控件合并为角色行右端的状态着色切换钮（TranslationChrome）——入口钮
+// 与徽标退场，无独立 translationProgress/chromeVisible（钮常显，状态由修饰类表达）。
 const translationStore = useTranslationStore();
 const translationEntry = computed(() => {
   if (props.exportMode || props.message.role !== 'assistant' || !hasContent.value) return undefined;
@@ -38,16 +39,6 @@ const showTranslation = computed(() => {
   const e = translationEntry.value;
   return !!e && e.showingTranslation && e.status !== 'stopped';
 });
-// chrome（徽标 + swap pill）可见性：翻译激活且非 stopped（stopped 回落激活前观感，入口钮仍可重开）。
-const chromeVisible = computed(() => {
-  const e = translationEntry.value;
-  return !!e && e.status !== 'stopped';
-});
-const translationProgress = computed(() => {
-  const e = translationEntry.value;
-  if (!e || e.totalSegments === 0) return 0;
-  return Math.round((e.segments.length / e.totalSegments) * 100);
-});
 const translateState = computed<'idle' | 'translating' | 'done' | 'error'>(() => {
   const s = translationEntry.value?.status;
   if (s === 'translating') return 'translating';
@@ -56,10 +47,10 @@ const translateState = computed<'idle' | 'translating' | 'done' | 'error'>(() =>
   return 'idle'; // 无 entry / stopped
 });
 
-// 入口钮点击路由（状态语义严格分离）：idle/stopped→START（stopped 重开=缓存前缀命中零重复计费）；
-// translating→STOP（唯一「中止」路径：abort 在飞段 + 回落原文）；done→toggleShowing（纯视图切换）；
-// error→RETRY（仅失败段）。swap pill 只切视图（toggleShowing），绝不 STOP。
-function onTranslateEntryClick(): void {
+// A5（2026-11-23）切换钮点击路由：未翻译（无 entry / stopped）→ START，新条目 showingTranslation 缺省 true
+// = 立即显示译文视图；translating / done → toggleShowing（纯视图切换，翻译任务不受影响）。
+// 翻译进行中没有中止入口（用户裁决）；error 态由「重新翻译」钮走 onTranslationRetry。
+function onTranslationToggle(): void {
   const e = translationEntry.value;
   const sid = props.message.sessionId;
   if (!sid) return;
@@ -67,13 +58,7 @@ function onTranslateEntryClick(): void {
     void translationStore.start(sid, { kind: 'message', messageId: props.message.id }, props.message.content);
     return;
   }
-  if (e.status === 'translating') void translationStore.stop(e.translationId);
-  else if (e.status === 'error') void translationStore.retry(e.translationId);
-  else translationStore.toggleShowing(e.translationId);
-}
-function onTranslationSwap(): void {
-  const e = translationEntry.value;
-  if (e) translationStore.toggleShowing(e.translationId);
+  translationStore.toggleShowing(e.translationId);
 }
 function onTranslationRetry(): void {
   const e = translationEntry.value;
@@ -188,15 +173,16 @@ async function copyMessage(): Promise<void> {
            原 `role === 'user' ? '你' : 'Claude'` 三元成不可达死代码且 vue-tsc 报 TS2367，
            故直书 Claude 字面。
            P5 挂载点 A：role 行包进 .bubble__role-row（flex，原型 role-row :161 形态）——
-           role 文本右侧挂 TranslationChrome（翻译激活且非 stopped 时显示；swap pill 推行尾）。 -->
+           A5（2026-11-23）：role 文本右侧常显翻译切换钮 TranslationChrome（assistant 且有正文；
+           swap-pill 经 display:contents 参与本行 flex、margin-left:auto 推行尾）。 -->
       <div v-if="message.role !== 'system' && message.role !== 'user'" class="bubble__role-row">
         <span class="bubble__role">Claude</span>
         <TranslationChrome
-          v-if="translationEntry && chromeVisible"
-          :status="translationEntry.status"
-          :progress="translationProgress"
+          v-if="!exportMode && message.role === 'assistant' && hasContent"
+          :state="translateState"
           :showing-translation="showTranslation"
-          @swap="onTranslationSwap"
+          @toggle="onTranslationToggle"
+          @retry="onTranslationRetry"
         />
       </div>
       <!-- user 气泡纯文本逐字回显（第五轮方案，2026-09-27）：插值自动 HTML 转义防 XSS，
@@ -210,17 +196,31 @@ async function copyMessage(): Promise<void> {
       <TranslationViewport
         v-else-if="hasContent && showTranslation && translationEntry"
         :translation-id="translationEntry.translationId"
-        @retry="onTranslationRetry"
       />
       <!-- assistant/系统/工具仍走 markdown 渲染（v-html + 灯箱/mermaid 增强），行为零变化。
            P6-B：文件链接交互入口唯一化为右键菜单（@contextmenu 委托，exportMode 不弹）；左键零动作。 -->
       <div v-else-if="hasContent" class="bubble__content markdown-body" v-html="renderedContent" v-enrich @contextmenu="!exportMode && onContentContextMenu($event)" />
-      <!-- A3/A4（2026-11-23）：气泡内底部 meta 行——时间行 + 行尾复制钮，四条互斥分支共用 .bubble__meta：
-           ①中断脚注（assistant）②用户发送时间 ③AI 耗时·结束于 ④无时间行时只承载复制钮。
-           时间缺失 / 非法时对应分支不渲染（诚实不造数）；导出模式渲染 ①②③（无复制钮、无队列标）。 -->
       <!-- A3（2026-11-23）：user「发送于」时刻渲染于气泡内底部时间行（meta 链分支②，与 AI 耗时行
            同形态）；门控同口径（缺失/非法 sentAtText 空串整行不渲染、无空行残留）。 -->
       <div v-if="reasoningReplayAdviceVisible" class="bubble__advice" data-testid="reasoning-replay-advice">
+        <div class="bubble__advice-title">已自动重试一次；若仍失败，可：</div>
+        <ul class="bubble__advice-list">
+          <li>手动重试（重新发送上一条消息）</li>
+          <li>压缩会话后重试（/compact，缩短需回传的思考历史）</li>
+          <li>更换供应商：Anthropic 直连或 GLM Anthropic 端点（不经 OpenAI 转换桥）</li>
+        </ul>
+      </div>
+      <MessageAttachments v-if="attachments.length" :attachments="attachments" :export-mode="exportMode" />
+      <!-- C6：中断回合脚注——「已中断 · 结束于 {HH:MM}」；endedAt 缺失（老数据）只显「已中断」
+           （无数据不造数）。中断回合 durationMs/endedAt 虽照常落库，此处不再显示正常耗时。
+           B3：正常块只展示 耗时 + 结束时间（费用不再展示）；门控 durationMs || endedAt（hb13-v 批C
+           注释纠偏：原「门控仅 durationMs」漏 B3 扩的 endedAt 半边），老消息无结束时刻只显示耗时。 -->
+      <!-- A3/A4（2026-11-23）：气泡内底部 meta 行——时间行 + 行尾复制钮，四条互斥分支共用 .bubble__meta：
+           ①中断脚注（assistant）②用户发送时间 ③AI 耗时·结束于 ④无时间行时只承载复制钮。
+           时间缺失 / 非法时对应分支不渲染（诚实不造数）；导出模式渲染 ①②③（无复制钮、无队列标）。 -->
+      <div v-if="interruptedVisible" class="bubble__meta" data-testid="bubble-meta-interrupted">
+        <span class="bubble__meta-interrupted">已中断</span>
+        <span v-if="endedAtMinuteText" class="bubble__meta-end">· 结束于 {{ endedAtMinuteText }}</span>
         <span class="bubble__meta-spacer"></span>
         <button
           v-if="!exportMode && (message.role === 'user' || message.role === 'assistant')"
@@ -264,14 +264,14 @@ async function copyMessage(): Promise<void> {
             <path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
           </svg>
         </button>
-        <div class="bubble__advice-title">已自动重试一次；若仍失败，可：</div>
-        <ul class="bubble__advice-list">
-          <li>手动重试（重新发送上一条消息）</li>
-          <li>压缩会话后重试（/compact，缩短需回传的思考历史）</li>
-          <li>更换供应商：Anthropic 直连或 GLM Anthropic 端点（不经 OpenAI 转换桥）</li>
-        </ul>
       </div>
-      <MessageAttachments v-if="attachments.length" :attachments="attachments" :export-mode="exportMode" />
+      <div v-else-if="message.durationMs || message.endedAt" class="bubble__meta">
+        <svg v-if="durationText" class="bubble__meta-clock" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3.5 2" />
+        </svg>
+        <span v-if="durationText" class="bubble__meta-duration">{{ durationText }}</span>
+        <span v-if="endedAtText" class="bubble__meta-end">· 结束于 {{ endedAtText }}</span>
         <span class="bubble__meta-spacer"></span>
         <button
           v-if="!exportMode && (message.role === 'user' || message.role === 'assistant')"
@@ -303,68 +303,7 @@ async function copyMessage(): Promise<void> {
             <path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
           </svg>
         </button>
-      <!-- C6：中断回合脚注——「已中断 · 结束于 {HH:MM}」；endedAt 缺失（老数据）只显「已中断」
-           （无数据不造数）。中断回合 durationMs/endedAt 虽照常落库，此处不再显示正常耗时。
-           B3：正常块只展示 耗时 + 结束时间（费用不再展示）；门控 durationMs || endedAt（hb13-v 批C
-           注释纠偏：原「门控仅 durationMs」漏 B3 扩的 endedAt 半边），老消息无结束时刻只显示耗时。 -->
-      <div v-if="interruptedVisible" class="bubble__meta" data-testid="bubble-meta-interrupted">
-        <span class="bubble__meta-interrupted">已中断</span>
-        <span v-if="endedAtMinuteText" class="bubble__meta-end">· 结束于 {{ endedAtMinuteText }}</span>
       </div>
-      <div v-else-if="message.durationMs || message.endedAt" class="bubble__meta">
-        <svg v-if="durationText" class="bubble__meta-clock" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="9" />
-          <path d="M12 7v5l3.5 2" />
-        </svg>
-        <span v-if="durationText" class="bubble__meta-duration">{{ durationText }}</span>
-        <span v-if="endedAtText" class="bubble__meta-end">· 结束于 {{ endedAtText }}</span>
-  max-width: 100%;
-      </div>
-      <!-- 仅 user / assistant 消息提供复制按钮；tool / system 不需要。
-           流式布局放在内容正下方独立一行，避免与正文重叠。
-           P5 挂载点 A：copy 行同排追加翻译入口钮（用户裁决「仍在 copy 行」）——绝对定位并排
-           （copy 钮 right:0 不动，译钮 right:44px）；翻译激活（translating/error）时常显以承接
-           「进行中再点=中止 / 失败可重试」，否则随 hover 显现（与 copy 行既有语言一致）。 -->
-      <button
-        v-if="!exportMode && (message.role === 'user' || message.role === 'assistant')"
-        type="button"
-        class="bubble__copy"
-        :title="copyFailed ? '复制失败' : copied ? '已复制' : '复制消息'"
-        @click="copyMessage"
-      >
-        <svg v-if="!copied" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z" />
-        </svg>
-        <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
-        </svg>
-      </button>
-      <TranslateButton
-        v-if="!exportMode && message.role === 'assistant' && hasContent"
-        class="bubble__translate"
-        :class="{ 'bubble__translate--active': translateState === 'translating' || translateState === 'error' }"
-        :state="translateState"
-        :progress="translationProgress"
-        :error-text="translationEntry?.error"
-        @click="onTranslateEntryClick"
-      />
-    </div>
-    <!-- UI13-P5：user 消息元信息行（气泡正下方、随气泡右对齐）——「你 · 发送于 {HH:mm:ss}」
-         （formatSentAt 单源：P3 升秒级——当天 HH:mm:ss、跨天 M/d HH:mm:ss；缺失/非法为空串
-         整行不渲染，诚实不造数）+ 时钟 svg（P3 对齐②脚注视觉语言，同 .bubble__meta-clock 同形）
-         +「来自队列」标签（自原角色头迁入，导出快照不含运行态标签）。 -->
-    <div v-if="message.role === 'user' && sentAtText" class="bubble-caption">
-      <svg class="bubble-caption-clock" viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 7v5l3.5 2" />
-      </svg>
-      你 · 发送于 {{ sentAtText }}
-      <!-- 队列任务到点/立即执行发出的消息标（导出快照不含运行态标签） -->
-      <span
-        v-if="!exportMode && message.parentTaskId"
-        class="bubble__queue-tag"
-        title="此消息由队列任务到点/立即执行时发送"
-      >来自队列</span>
     </div>
   </div>
 </template>
@@ -379,6 +318,7 @@ async function copyMessage(): Promise<void> {
 .bubble-wrap {
   display: flex;
   flex-direction: column;
+  max-width: 100%;
 }
 
 .bubble-wrap--user {
@@ -432,7 +372,6 @@ async function copyMessage(): Promise<void> {
   border-left: 3px solid var(--color-accent);
   border-radius: var(--radius-md);
   box-shadow: var(--ring-light), var(--elevation-1);
-  row-gap: 4px;
 }
 
 .bubble--system {
@@ -493,6 +432,7 @@ async function copyMessage(): Promise<void> {
   font-size: 0.6875rem;
   font-weight: 700;
   text-transform: uppercase;
+  row-gap: 4px;
   opacity: 0.7;
   display: flex;
   align-items: center;
@@ -524,31 +464,6 @@ async function copyMessage(): Promise<void> {
 
 /* 助手正文行高加大到 1.75，长回复阅读更舒展（对齐 openhanako）。 */
 .bubble--assistant .bubble__content {
-  white-space: nowrap;
-}
-
-/* 无时间行的 meta 行（A3-5）：只剩行尾复制钮——不留分隔线与 8px 上间距。 */
-.bubble__meta--bare {
-  margin-top: 4px;
-  padding-top: 0;
-  border-top: 0;
-}
-
-.bubble__meta-spacer {
-  flex: 1 1 0;
-  min-width: 0;
-}
-
-/* 时间行文本项可收缩省略（A7-3）：右栏可拖到 240px，气泡内容宽只剩约 106px，小于整行宽度——
-   文本项收缩省略，保证行尾复制钮不被挤出气泡、被卡片 overflow:hidden 裁切。
-   常规宽度下整行不换行，行的 max-content 仍决定气泡宽度（A3-7 不受影响）。 */
-.bubble__meta-duration,
-.bubble__meta-end,
-.bubble__meta-interrupted,
-.bubble__meta-stamp {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   line-height: 1.75;
 }
 
@@ -609,6 +524,31 @@ async function copyMessage(): Promise<void> {
   color: var(--color-fail-strong);
   font-weight: 600;
 }
+  white-space: nowrap;
+}
+
+/* 无时间行的 meta 行（A3-5）：只剩行尾复制钮——不留分隔线与 8px 上间距。 */
+.bubble__meta--bare {
+  margin-top: 4px;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.bubble__meta-spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 时间行文本项可收缩省略（A7-3）：右栏可拖到 240px，气泡内容宽只剩约 106px，小于整行宽度——
+   文本项收缩省略，保证行尾复制钮不被挤出气泡、被卡片 overflow:hidden 裁切。
+   常规宽度下整行不换行，行的 max-content 仍决定气泡宽度（A3-7 不受影响）。 */
+.bubble__meta-duration,
+.bubble__meta-end,
+.bubble__meta-interrupted,
+.bubble__meta-stamp {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 
 .bubble__meta-clock {
   width: 0.75rem;
@@ -674,30 +614,5 @@ async function copyMessage(): Promise<void> {
   color: var(--color-accent-strong);
   background: color-mix(in srgb, var(--color-accent) 18%, var(--color-panel-soft));
   border-color: color-mix(in srgb, var(--color-accent) 50%, var(--color-border));
-}
-
-/* P5 翻译入口钮：copy 行并排（用户裁决「仍在 copy 行」）——绝对定位 right:44px（copy 钮
-   right:0 不动）、同 bottom:-26px 槽位。默认随 hover 显现（与 copy 行既有语言一致）；
-   翻译激活（translating=可中止 / error=可重试）时 --active 常显，中止/重试入口不要求悬停。
-   z-index:1 压在 hover 命中桥（::after）之上，可达性同 copy 钮。 */
-.bubble__translate {
-  position: absolute;
-  right: 44px;
-  bottom: -26px;
-  opacity: 0;
-  pointer-events: none;
-  z-index: 1;
-  transition: opacity 0.15s ease;
-}
-
-.bubble:hover .bubble__translate,
-.bubble__translate:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.bubble__translate--active {
-  opacity: 1;
-  pointer-events: auto;
 }
 </style>

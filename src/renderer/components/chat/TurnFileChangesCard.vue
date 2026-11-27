@@ -103,7 +103,6 @@ function onRowClick(item: TurnFileDiffItem): void {
 
 <style scoped>
 .turn-diff-card {
-  max-width: 752px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-panel-soft);

@@ -14,8 +14,9 @@
 //    挂载即 rAF 钉到最新进度（swap pill 切回译文重挂载场景，原型 :569 同款）；min-height
 //    120px 防原文/译文二选一切换塌陷。
 //  - 进度指示：视口顶部 2px 细进度线（translatedSegments/totalSegments 百分比宽）。
-//  - error 态（契约 P5.6）：视口内 danger 横条 + 错误文案 + 「重试」钮（emit 给父级调
-//    translationStore.retry）；不整块消失（用户须看见失败原因）。
+//  - error 态（契约 P5.6）：视口内 danger 横条 + 错误文案；不整块消失（用户须看见失败原因）。
+//    A5（2026-11-23）：横条只含失败原因，重译入口由挂载点行「重新翻译」钮承担，条内不再另设
+//    按钮（A5-5 与「重新翻译」重复），retry emit 随之移除。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { renderMarkdown } from '../../utils/markdown';
 // P6-B（2026-11-21）：译文视口文件链接右键委托（左键零动作，右键菜单为唯一交互入口）。
@@ -25,8 +26,6 @@ import { useTranslationStore } from '../../stores/translation-store';
 import { useTranslationDisplay } from '../../composables/use-translation-display';
 
 const props = defineProps<{ translationId: string }>();
-
-defineEmits<{ retry: [] }>();
 
 const translationStore = useTranslationStore();
 const entry = computed(() => translationStore.byId[props.translationId]);
@@ -122,7 +121,6 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="status === 'error'" class="tr-viewport__error" data-testid="translation-error">
       <span class="tr-viewport__error-text">{{ errorText }}</span>
-      <button type="button" class="tr-viewport__error-retry" title="仅重译失败段（已完成段不重复计费）" @click="$emit('retry')">重试</button>
     </div>
   </div>
 </template>
@@ -252,23 +250,6 @@ onBeforeUnmount(() => {
   line-height: 1.4;
   color: var(--color-danger);
   word-break: break-word;
-}
-
-.tr-viewport__error-retry {
-  flex: none;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-panel);
-  color: var(--color-text);
-  font-size: 0.75rem;
-  font-family: inherit;
-  padding: 2px 10px;
-  cursor: pointer;
-}
-
-.tr-viewport__error-retry:hover {
-  border-color: var(--color-danger);
-  color: var(--color-danger);
 }
 
 @media (prefers-reduced-motion: reduce) {

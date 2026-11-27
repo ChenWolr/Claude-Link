@@ -15,7 +15,6 @@ import { useFileLinkMenuStore } from '../../stores/file-link-menu-store';
 import { useSessionStore } from '../../stores/session-store';
 import { useTranslationStore } from '../../stores/translation-store';
 import { useTranslationDisplay, type TranslationDisplayBlock } from '../../composables/use-translation-display';
-import TranslateButton from './TranslateButton.vue';
 import TranslationChrome from './TranslationChrome.vue';
 import type { TranslationTarget } from '../../../shared/translation-core';
 
@@ -75,11 +74,8 @@ const chromeVisible = computed(() => {
   const e = translationEntry.value;
   return !!e && e.status !== 'stopped';
 });
-const translationProgress = computed(() => {
-  const e = translationEntry.value;
-  if (!e || e.totalSegments === 0) return 0;
-  return Math.round((e.segments.length / e.totalSegments) * 100);
-});
+// A5-8：切换钮出现条件沿用现状——展开态可译，或该思考块已有翻译（非 stopped）。
+const toggleVisible = computed(() => entryVisible.value || chromeVisible.value);
 const translateState = computed<'idle' | 'translating' | 'done' | 'error'>(() => {
   const s = translationEntry.value?.status;
   if (s === 'translating') return 'translating';
@@ -97,9 +93,11 @@ const entryVisible = computed(() =>
     && (props.messageId !== undefined || props.streaming === true),
 );
 
-// 入口钮点击路由（同挂载点 A）：无 entry/stopped→START（源=props.content）；translating→STOP
-//（唯一「中止」路径）；done→toggleShowing；error→RETRY。swap pill 只切视图（toggleShowing）。
-function onEntryClick(): void {
+// A5（2026-11-23）切换钮点击路由（同挂载点 A）：未翻译（无 entry / stopped）→ START（源=props.content），
+// 新条目 showingTranslation 缺省 true = 立即显示译文视图；translating / done → toggleShowing（纯视图
+// 切换，翻译任务不受影响）。翻译进行中没有中止入口（用户裁决）；error 态由「重新翻译」钮走 onTranslationRetry。
+function onTranslationToggle(): void {
+  const e = translationEntry.value;
   const sid = sessionStore.activeSession?.id;
   if (!sid) return;
   const e = translationEntry.value;
@@ -107,13 +105,7 @@ function onEntryClick(): void {
     void translationStore.start(sid, translationTarget.value, props.content);
     return;
   }
-  if (e.status === 'translating') void translationStore.stop(e.translationId);
-  else if (e.status === 'error') void translationStore.retry(e.translationId);
-  else translationStore.toggleShowing(e.translationId);
-}
-function onTranslationSwap(): void {
-  const e = translationEntry.value;
-  if (e) translationStore.toggleShowing(e.translationId);
+  translationStore.toggleShowing(e.translationId);
 }
 function onTranslationRetry(): void {
   const e = translationEntry.value;
@@ -216,7 +208,7 @@ watch(open, async (v) => {
 <template>
   <div ref="rootEl" class="think-row">
     <!-- P5 挂载点 C：head 行包进 .think-row__headrow（新 flex 行）——现有 head 按钮占满 + 右侧
-         操作组（入口钮 + chrome）。入口钮可见性单一表达式见 entryVisible computed。 -->
+         操作组。A5（2026-11-23）：组内为单个状态着色切换钮，出现条件见 toggleVisible computed。 -->
     <div class="think-row__headrow">
       <button type="button" class="think-row__head" :class="{ 'think-row__head--open': open, 'think-row__head--readonly': exportMode }" :aria-expanded="open" :aria-controls="bodyId" @click="toggle">
         <span class="think-row__icon">💭</span>
@@ -226,20 +218,12 @@ watch(open, async (v) => {
         <span v-if="open && !exportMode" class="think-row__count">{{ charCount.toLocaleString('zh-CN') }} 字</span>
         <span class="think-row__arrow">›</span>
       </button>
-      <div v-if="entryVisible || chromeVisible" class="think-row__ops">
-        <TranslateButton
-          v-if="entryVisible"
-          :state="translateState"
-          :progress="translationProgress"
-          :error-text="translationEntry?.error"
-          @click="onEntryClick"
-        />
+      <div v-if="toggleVisible" class="think-row__ops">
         <TranslationChrome
-          v-if="translationEntry && chromeVisible"
-          :status="translationEntry.status"
-          :progress="translationProgress"
+          :state="translateState"
           :showing-translation="showThinkingTranslation"
-          @swap="onTranslationSwap"
+          @toggle="onTranslationToggle"
+          @retry="onTranslationRetry"
         />
       </div>
     </div>
@@ -262,7 +246,6 @@ watch(open, async (v) => {
         <div v-if="shimmerVisible" class="think-row__shimmer" :style="{ width: shimmerWidth }" aria-hidden="true"></div>
         <div v-if="translationEntry && translationEntry.status === 'error'" class="think-row__tr-error" data-testid="thinking-translation-error">
           <span class="think-row__tr-error-text">{{ translationEntry.error || '翻译失败' }}</span>
-          <button type="button" class="think-row__tr-error-retry" title="仅重译失败段（已完成段不重复计费）" @click="onTranslationRetry">重试</button>
         </div>
       </div>
       <div
@@ -548,7 +531,8 @@ watch(open, async (v) => {
   }
 }
 
-/* error 态：body 内 danger 横条 + 重试（不整块消失，已译段保留）。 */
+/* error 态：body 内 danger 横条（不整块消失，已译段保留）。A5（2026-11-23）：横条只含失败原因，
+   重译入口由标题行「重新翻译」钮承担，条内不再另设按钮（与「重新翻译」重复）。 */
 .think-row__tr-error {
   margin-top: 8px;
   display: flex;
@@ -568,23 +552,6 @@ watch(open, async (v) => {
   line-height: 1.4;
   color: var(--color-danger);
   word-break: break-word;
-}
-
-.think-row__tr-error-retry {
-  flex: none;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-panel);
-  color: var(--color-text);
-  font-size: 0.75rem;
-  font-family: inherit;
-  padding: 2px 10px;
-  cursor: pointer;
-}
-
-.think-row__tr-error-retry:hover {
-  border-color: var(--color-danger);
-  color: var(--color-danger);
 }
 
 @media (prefers-reduced-motion: reduce) {

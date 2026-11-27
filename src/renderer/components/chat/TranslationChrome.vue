@@ -1,49 +1,71 @@
 <script setup lang="ts">
-// TranslationChrome —— 变体三 chrome 行内联件（角色行/思考头部/stream chrome 行复用）。
-// 基准 = prototypes/translate-ui-variant-3-immersive.html（1:1）：徽标 .tr-tag :181-191 +
-// ghost pill .swap-pill :192-199。
-// 徽标：translating=「翻译中 N%」+ 6px pulse 圆点、accent 14% 底 + accent-strong 字、
-// aria-live polite；done=「已翻译」、success 12% 底 + success 字；error=danger 字「翻译失败」
-//（错误详情由视口错误横条承担，徽标只给终态信号）。stopped 态由父级 v-if 排除（回落原文，
-// chrome 不残留）。
-// ghost pill：margin-left auto、min-height 26px、透明底 + --color-border 描边 + muted 字；
-// hover accent-strong 字 + accent 40% 描边 + accent 8% 底；文案随视图态「查看原文/返回译文」、
-// aria-pressed；emit swap——父级调 toggleShowing（纯视图切换，绝不 STOP）。
+// TranslationChrome —— 翻译切换钮（2026-11-23 A5：翻译控件合并）。角色行 / 思考标题行 / 流式 chrome 行复用。
+// 文案 = 点击后的结果（查看译文 / 查看原文）；颜色 = 翻译状态（灰=未翻译，蓝=翻译中，绿=完成，红=重新翻译）。
+// 本组件只 emit，不做路由：toggle = 「查看译文 / 查看原文」被点击（未翻译时由挂载点开始翻译并显示译文，
+// 其余为纯视图切换，绝不 STOP）；retry = 「重新翻译」被点击（仅 error 态出现，只重译失败段）。
 import { computed } from 'vue';
-import type { TranslationStatus } from '../../../shared/translation-core';
+
+export type TranslationToggleState = 'idle' | 'translating' | 'done' | 'error';
 
 const props = defineProps<{
-  status: TranslationStatus;
-  /** 翻译进度百分比（translating 徽标文案；缺省 0）。 */
-  progress?: number;
-  /** 当前是否显示译文（沉浸替换视图态）：true→pill「查看原文」；false→pill「返回译文」。 */
+  /** idle = 无翻译条目 / 已中止（未翻译外观）。 */
+  state: TranslationToggleState;
+  /** 当前是否显示译文：true→文案「查看原文」；false→「查看译文」。 */
   showingTranslation: boolean;
 }>();
 
-defineEmits<{ swap: [] }>();
+defineEmits<{ toggle: []; retry: [] }>();
 
-const progressPct = computed(() => {
-  const p = props.progress;
-  return typeof p === 'number' && Number.isFinite(p) ? Math.max(0, Math.min(100, Math.round(p))) : 0;
+const titleText = computed(() => {
+  if (props.state === 'idle') return '翻译并查看译文';
+  if (props.state === 'translating') return props.showingTranslation ? '翻译进行中；点击查看原文' : '翻译进行中';
+  if (props.state === 'error') return props.showingTranslation ? '当前显示部分译文；点击查看原文' : '当前显示原文；点击查看译文';
+  return props.showingTranslation ? '当前显示译文；点击查看原文' : '当前显示原文；点击查看译文';
 });
 </script>
 
 <template>
-  <!-- display:contents：徽标与 pill 直接参与父级 flex 行（role-row/headrow/chrome 行）布局，
-       swap-pill 的 margin-left:auto 才能把自身推到行右端（原型 :161 role-row + :193 同构）。 -->
+  <!-- display:contents：钮直接参与父级 flex 行布局，swap-pill 的 margin-left:auto 把自己推到行右端。 -->
   <span class="tr-chrome">
-    <span v-if="status === 'translating'" class="tr-tag tr-tag--live" aria-live="polite">
-      <i aria-hidden="true"></i>
-      <span>翻译中 {{ progressPct }}%</span>
-    </span>
-    <span v-else-if="status === 'done'" class="tr-tag tr-tag--done">已翻译</span>
-    <span v-else-if="status === 'error'" class="tr-tag tr-tag--error">翻译失败</span>
-    <button type="button" class="swap-pill" :aria-pressed="!showingTranslation" @click="$emit('swap')">
+    <button
+      v-if="state === 'error'"
+      type="button"
+      class="swap-pill swap-pill--error"
+      title="仅重译失败段（已完成段不重复计费）"
+      @click="$emit('retry')"
+    >
       <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+        <path d="M21 3v6h-6" />
+      </svg>
+      <span>重新翻译</span>
+    </button>
+    <button
+      type="button"
+      class="swap-pill"
+      :class="{
+        'swap-pill--live': state === 'translating',
+        'swap-pill--done': state === 'done',
+        'swap-pill--adjacent': state === 'error',
+      }"
+      :aria-pressed="state === 'idle' ? undefined : showingTranslation"
+      :title="titleText"
+      @click="$emit('toggle')"
+    >
+      <svg v-if="state === 'translating'" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+        <path d="M21 3v6h-6" />
+      </svg>
+      <svg v-else-if="state === 'idle'" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 5h7M7.5 3v2c0 4-2.5 7-5.5 8" />
+        <path d="M6 10c1.5 2.5 3.5 4.5 6 5.5" />
+        <path d="m12 21 4-9 4 9M13.5 17.5h5" />
+      </svg>
+      <svg v-else viewBox="0 0 24 24" aria-hidden="true">
         <path d="M17 3h4v4M21 3l-7 7" />
         <path d="M7 21H3v-4M3 21l7-7" />
       </svg>
-      <span>{{ showingTranslation ? '查看原文' : '返回译文' }}</span>
+      <span aria-live="polite">{{ showingTranslation ? '查看原文' : '查看译文' }}</span>
     </button>
   </span>
 </template>
@@ -53,59 +75,14 @@ const progressPct = computed(() => {
   display: contents;
 }
 
-/* 原型 .tr-tag :181-191。 */
-.tr-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  padding: 1px 8px;
-  border-radius: var(--radius-pill);
-  font-size: 0.625rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-
-.tr-tag--live {
-  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
-  color: var(--color-accent-strong);
-}
-
-.tr-tag--live i {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pill);
-  background: var(--color-accent);
-  animation: tr-tag-pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes tr-tag-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.55;
-  }
-}
-
-.tr-tag--done {
-  background: color-mix(in srgb, var(--color-success) 12%, transparent);
-  color: var(--color-success-strong);
-}
-
-.tr-tag--error {
-  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
-  color: var(--color-danger);
-}
-
-/* 原型 .swap-pill :192-199。 */
+/* 基础态 = 未翻译：默认灰（原型 .swap-pill，现有规则原样保留）。 */
 .swap-pill {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   min-height: 26px;
+  min-width: 0;
   padding: 2px 10px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
@@ -115,10 +92,20 @@ const progressPct = computed(() => {
   font-weight: 600;
   font-family: inherit;
   cursor: pointer;
+  white-space: nowrap;
   transition:
     color var(--duration-fast, 120ms) var(--ease-out, ease-out),
     border-color var(--duration-fast, 120ms) var(--ease-out, ease-out),
     background var(--duration-fast, 120ms) var(--ease-out, ease-out);
+}
+
+/* p13（2026-11-25）：极窄放行收缩兜底——≤400px 视口角色行换行后，行尾 pill 仍可能窄于自身
+   nowrap 文本（A1-1 消息区永不横滚）。允许 pill 与文本收缩、文本省略号收尾；宽场景 fit-content
+   下 pill 恒取自然宽，布局零变化。文案断言走 textContent（不受视觉省略影响），状态色/图标不变。 */
+.swap-pill > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .swap-pill:hover {
@@ -143,8 +130,62 @@ const progressPct = computed(() => {
   outline-offset: 1px;
 }
 
+/* 翻译中：蓝（accent）；图标旋转。 */
+.swap-pill--live {
+  color: var(--color-accent-strong);
+  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel-soft));
+}
+
+.swap-pill--live:hover {
+  color: var(--color-accent-strong);
+  border-color: color-mix(in srgb, var(--color-accent) 65%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 14%, var(--color-panel-soft));
+}
+
+.swap-pill--live svg {
+  animation: tr-spin 0.9s linear infinite;
+}
+
+@keyframes tr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 完成：绿（success）——无论当前显示译文还是原文。 */
+.swap-pill--done {
+  color: var(--color-success-strong);
+  border-color: color-mix(in srgb, var(--color-success) 45%, transparent);
+  background: color-mix(in srgb, var(--color-success) 12%, transparent);
+}
+
+.swap-pill--done:hover {
+  color: var(--color-success-strong);
+  border-color: color-mix(in srgb, var(--color-success) 70%, transparent);
+  background: color-mix(in srgb, var(--color-success) 18%, transparent);
+}
+
+/* 失败：「重新翻译」红（danger）。 */
+.swap-pill--error {
+  color: var(--color-danger);
+  border-color: color-mix(in srgb, var(--color-danger) 45%, transparent);
+  background: color-mix(in srgb, var(--color-danger) 8%, transparent);
+}
+
+.swap-pill--error:hover {
+  color: var(--color-danger);
+  border-color: color-mix(in srgb, var(--color-danger) 80%, transparent);
+  background: color-mix(in srgb, var(--color-danger) 14%, transparent);
+}
+
+/* 失败态里紧跟其后的「查看原文」保持默认灰，抵消 margin-left:auto 与前一钮相邻（间距 = 父行 gap 8px）。 */
+.swap-pill--adjacent {
+  margin-left: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .tr-tag--live i {
+  .swap-pill--live svg {
     animation: none;
   }
 }

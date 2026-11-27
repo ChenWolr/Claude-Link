@@ -10,7 +10,6 @@ import StalledBanner from './StalledBanner.vue';
 import ApiRetryBanner from './ApiRetryBanner.vue';
 import TurnFileChangesCard from './TurnFileChangesCard.vue';
 import TurnDiffDialog from './TurnDiffDialog.vue';
-import TranslateButton from './TranslateButton.vue';
 import TranslationChrome from './TranslationChrome.vue';
 import TranslationViewport from './TranslationViewport.vue';
 import { groupMessagesForRender, computeStats, type RenderItem } from '../../utils/group-messages';
@@ -326,8 +325,9 @@ onBeforeUnmount(() => {
 
 // ── P5 挂载点 B（2026-11-19 UI 五点批次）：流式中正文位原文/译文二选一（变体三·沉浸替换式）──
 // stream target entry 从 translation-store 投影查得（状态源在主进程）。stream-group 无角色行
-//（StreamRenderer.vue:23 注释提到的 .msg-label 标签行已不存在——stale 注释，不复活），chrome
-// 行为正文视口正上方的独立 .tr-chrome 行。导出模式不接翻译（exportMode 恒 undefined）。
+//（StreamRenderer.vue:23 注释提到的 .msg-label 标签行已不存在——stale 注释，不复活）。
+// A6（2026-11-23）：正文视口上方 .tr-chrome 行常显切换钮（正文非空即显），正文下方入口行已移除。
+// 导出模式不接翻译（exportMode 恒 undefined）。
 const streamEntry = computed(() => {
   if (props.exportMode) return undefined;
   return translationStore.forTarget(sessionStore.activeSession?.id, { kind: 'stream' });
@@ -335,15 +335,6 @@ const streamEntry = computed(() => {
 const showStreamTranslation = computed(() => {
   const e = streamEntry.value;
   return !!e && e.showingTranslation && e.status !== 'stopped';
-});
-const streamChromeVisible = computed(() => {
-  const e = streamEntry.value;
-  return !!e && e.status !== 'stopped';
-});
-const streamProgress = computed(() => {
-  const e = streamEntry.value;
-  if (!e || e.totalSegments === 0) return 0;
-  return Math.round((e.segments.length / e.totalSegments) * 100);
 });
 const streamTranslateState = computed<'idle' | 'translating' | 'done' | 'error'>(() => {
   const s = streamEntry.value?.status;
@@ -353,10 +344,10 @@ const streamTranslateState = computed<'idle' | 'translating' | 'done' | 'error'>
   return 'idle';
 });
 
-// 入口钮点击路由（同挂载点 A）：无 entry/stopped→START（target {kind:'stream'}，源=当前流式全文）；
-// translating→STOP（唯一「中止」路径）；done→toggleShowing；error→RETRY。
-// swap pill 只切视图（toggleShowing）——切回原文期间原文照常流入，译文主进程后台继续补齐。
-function onStreamEntryClick(): void {
+// A6：流式切换钮点击路由（同挂载点 A）：未翻译（无 entry / stopped）→ START（源 = 当前流式全文）；
+// translating / done → toggleShowing（切回原文期间原文照常流入，译文在主进程后台继续补齐）。
+// 翻译进行中没有中止入口（用户裁决）；error 态由「重新翻译」钮走 onStreamRetry。
+function onStreamToggle(): void {
   const sid = sessionStore.activeSession?.id;
   if (!sid) return;
   const e = streamEntry.value;
@@ -365,13 +356,7 @@ function onStreamEntryClick(): void {
     void translationStore.start(sid, { kind: 'stream' }, props.streamingContent);
     return;
   }
-  if (e.status === 'translating') void translationStore.stop(e.translationId);
-  else if (e.status === 'error') void translationStore.retry(e.translationId);
-  else translationStore.toggleShowing(e.translationId);
-}
-function onStreamSwap(): void {
-  const e = streamEntry.value;
-  if (e) translationStore.toggleShowing(e.translationId);
+  translationStore.toggleShowing(e.translationId);
 }
 function onStreamRetry(): void {
   const e = streamEntry.value;
@@ -480,15 +465,14 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
             <span class="tool-stream__label">🔧 正在调用工具…</span>
             <pre class="tool-stream__content">{{ streamingTool }}</pre>
           </div>
-          <!-- P5 挂载点 B：正文视口正上方独立 .tr-chrome 行（徽标 + swap pill；翻译激活且非
-               stopped 时显示）。stream-group 无角色行——StreamRenderer.vue:23 提到的 .msg-label
-               标签行已不存在（stale 注释，不复活）。 -->
-          <div v-if="streamEntry && streamChromeVisible" class="tr-chrome">
+          <!-- A6（2026-11-23）：流式正文视口上方一行（与消息列同宽）右端的翻译切换钮——正文非空即常显，
+               状态 / 颜色 / 点击路由同 A5；流式正文为空时不显示。正文下方的入口行已移除。 -->
+          <div v-if="!exportMode && streamingContent.trim()" class="tr-chrome">
             <TranslationChrome
-              :status="streamEntry.status"
-              :progress="streamProgress"
+              :state="streamTranslateState"
               :showing-translation="showStreamTranslation"
-              @swap="onStreamSwap"
+              @toggle="onStreamToggle"
+              @retry="onStreamRetry"
             />
           </div>
           <!-- P5 挂载点 B：正文位原文/译文二选一（变体三·沉浸替换式）——译文原位替换正文渲染，
@@ -497,18 +481,7 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
           <TranslationViewport
             v-else-if="streamingContent && showStreamTranslation && streamEntry"
             :translation-id="streamEntry.translationId"
-            @retry="onStreamRetry"
           />
-          <!-- P5 挂载点 B：.stream-tail 行（原型 :397-402 位置）——流式翻译入口钮（正文非空可见）。
-               点击路由由钮内状态定：进行中再点=中止（P5.1b）、失败再点=重试。 -->
-          <div v-if="!exportMode && streamingContent" class="stream-tail">
-            <TranslateButton
-              :state="streamTranslateState"
-              :progress="streamProgress"
-              :error-text="streamEntry?.error"
-              @click="onStreamEntryClick"
-            />
-          </div>
         </div>
       </div>
     </div>
@@ -598,9 +571,14 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
   gap: 0.25rem;
 }
 
-/* P5 挂载点 B：stream chrome 行（正文视口正上方——徽标 + swap pill，swap pill 经
-   display:contents 直查行 flex、margin-left:auto 推行尾）。 */
-.tr-chrome {
+/* A6：流式翻译切换钮行（正文视口正上方，与消息列同宽；swap-pill 经 display:contents 参与
+   本行 flex、margin-left:auto 推行尾）。
+   选择器限定 `.stream-group > .tr-chrome`（A5 期修正，2026-11-25）：裸 `.tr-chrome` 会同时命中
+   TranslationChrome 根 span（子组件根节点带本组件 scope 属性）——父规则 display:flex 后加载胜，
+   span 被抬成收缩 flex item，margin-left:auto 只能推到 span 右端、贴不了行右缘（A2-B5 skip
+   申报的 scoped 双命中冲突，归 A5/A6 域收口）；行是 .stream-group 直接子级、span 不是，限定后
+   双命中消除。 */
+.stream-group > .tr-chrome {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -644,13 +622,6 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
 /* 消息少时贴底、消息多时可自由向上滚动。
  * 不能用 justify-content: flex-end——它会让溢出内容被推到 scrollTop=0 之上的
  * 不可访问区域，导致历史消息无法滚动查看。改用 ::before + margin-bottom:auto：
-/* A1-4（2026-11-23）：导出快照是静态长图，无法滚动——宽表格在会话里靠表格自身横向滚动（main.css
-   .markdown-body table 的 overflow:auto），进快照会被裁掉右半。导出模式改折行：块宽 fit-content，
-   内层表格在块内收缩换行（单元格已有 overflow-wrap:anywhere）。放得下的表格宽度仍 = max-content，
-   与改前一致。 */
-.message-list--export :deep(.markdown-body table:not(.d2h-diff-table)) {
-  width: fit-content;
-}
  * 内容不足时 auto 吸收剩余空间把消息推到底部；溢出时 auto 归零，正常滚动。 */
 .message-list__scroller::before {
   content: '';
@@ -680,6 +651,13 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
 .message-list--export :deep(.code-block pre) {
   white-space: pre-wrap;
   word-break: break-word;
+}
+/* A1-4（2026-11-23）：导出快照是静态长图，无法滚动——宽表格在会话里靠表格自身横向滚动（main.css
+   .markdown-body table 的 overflow:auto），进快照会被裁掉右半。导出模式改折行：块宽 fit-content，
+   内层表格在块内收缩换行（单元格已有 overflow-wrap:anywhere）。放得下的表格宽度仍 = max-content，
+   与改前一致。 */
+.message-list--export :deep(.markdown-body table:not(.d2h-diff-table)) {
+  width: fit-content;
 }
 
 .tool-stream {
