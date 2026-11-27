@@ -25,7 +25,7 @@ const attachments = computed(() => props.message.attachments ?? []);
 
 // ── P5 挂载点 A（2026-11-19 UI 五点批次）：assistant 正文位译文/原文二选一（变体三·沉浸替换式）──
 // 译文 entry 按 target {kind:'message', messageId} 从 translation-store 投影查得（状态源在主进程）。
-// exportMode 一律渲染原文：译钮、译文视口、徽标、swap pill 全部排除（entry 在导出模式恒 undefined
+// exportMode 一律渲染原文：切换钮、译文视口全部排除（entry 在导出模式恒 undefined
 // ——导出快照不受翻译态污染，硬约束）；user 纯文本逐字回显分支不涉翻译；tool/system 不给入口。
 const translationStore = useTranslationStore();
 const translationEntry = computed(() => {
@@ -33,7 +33,7 @@ const translationEntry = computed(() => {
   return translationStore.forTarget(props.message.sessionId, { kind: 'message', messageId: props.message.id });
 });
 // 替换呈现判定：showingTranslation（变体三视图态）且未中止。stopped=已中止回落原文；
-// error 态仍显示视口（错误横条 + 重试钮，不整块消失）。
+// error 态仍显示视口（错误横条，不整块消失）。
 const showTranslation = computed(() => {
   const e = translationEntry.value;
   return !!e && e.showingTranslation && e.status !== 'stopped';
@@ -108,8 +108,8 @@ const endedAtMinuteText = computed(() =>
   interruptedVisible.value ? formatEndedAtMinute(props.message.endedAt) : '',
 );
 
-// S3：用户消息发送时刻（created_at，DB 带 Z UTC / 内存乐观毫秒级 ISO）文案——UI13-P5 起渲染于
-// 气泡正下方 caption 行「你 · 发送于 {HH:mm:ss}」（原气泡内「发送于」脚注已移除；
+// S3：用户消息发送时刻（created_at，DB 带 Z UTC / 内存乐观毫秒级 ISO）文案——A3（2026-11-23
+// 批次）起渲染于气泡内底部时间行「你 · 发送于 {HH:mm:ss}」（与 AI 耗时行同一 meta 行形态；
 // P3 升秒级 2026-11-21——formatSentAt 单源，当天 HH:mm:ss / 跨天 M/d HH:mm:ss）。
 // 仅 user 气泡显示；缺失/非法返回空串不渲染（诚实不造数，与 endedAt 同原则）。
 const sentAtText = computed(() =>
@@ -178,11 +178,12 @@ async function copyMessage(): Promise<void> {
 <template>
   <!-- UI13-P5：根元素包一层 bubble-wrap wrapper（单根保 attrs 透传——MessageList 的 msg-transition
        class 走 fallthrough，多根 fragment 会静默丢类）。对齐方向自 .bubble--* 迁移到 wrap：
-       wrap 承接原 align-self，气泡与下方元信息行（caption）经 align-items 同侧对齐。 -->
+       wrap 承接原 align-self；A3（2026-11-23）后时间行在气泡内，wrap 内只有气泡一个子元素。 -->
   <div :class="['bubble-wrap', `bubble-wrap--${message.role}`]"
        :data-testid="message.role === 'user' ? 'user-bubble-wrap' : undefined">
     <div :class="['bubble', `bubble--${message.role}`, { 'bubble--error': message.isError === true }]">
-      <!-- UI13-P5：user 的「你」角色头移除（元信息并入气泡下方 caption 行）；system 本无角色头，
+      <!-- UI13-P5：user 的「你」角色头移除（元信息迁至时间行；A3（2026-11-23）后在气泡内 meta--sent
+           行）；system 本无角色头，
            assistant/tool 的「Claude」头保留（渲染逐字节不变）。v-if 排除 user 后 role 类型收窄，
            原 `role === 'user' ? '你' : 'Claude'` 三元成不可达死代码且 vue-tsc 报 TS2367，
            故直书 Claude 字面。
@@ -214,10 +215,55 @@ async function copyMessage(): Promise<void> {
       <!-- assistant/系统/工具仍走 markdown 渲染（v-html + 灯箱/mermaid 增强），行为零变化。
            P6-B：文件链接交互入口唯一化为右键菜单（@contextmenu 委托，exportMode 不弹）；左键零动作。 -->
       <div v-else-if="hasContent" class="bubble__content markdown-body" v-html="renderedContent" v-enrich @contextmenu="!exportMode && onContentContextMenu($event)" />
-      <!-- S3→UI13-P5：user「发送于」时刻不再渲染为气泡内 .bubble__meta 脚注（原块已删除），
-           改为气泡正下方 caption 行「你 · 发送于 {HH:mm:ss}」（见 wrapper 尾部；P3 升秒级
-           2026-11-21）；caption 门控同口径（缺失/非法 sentAtText 空串整行不渲染、无空行残留）。 -->
+      <!-- A3/A4（2026-11-23）：气泡内底部 meta 行——时间行 + 行尾复制钮，四条互斥分支共用 .bubble__meta：
+           ①中断脚注（assistant）②用户发送时间 ③AI 耗时·结束于 ④无时间行时只承载复制钮。
+           时间缺失 / 非法时对应分支不渲染（诚实不造数）；导出模式渲染 ①②③（无复制钮、无队列标）。 -->
+      <!-- A3（2026-11-23）：user「发送于」时刻渲染于气泡内底部时间行（meta 链分支②，与 AI 耗时行
+           同形态）；门控同口径（缺失/非法 sentAtText 空串整行不渲染、无空行残留）。 -->
       <div v-if="reasoningReplayAdviceVisible" class="bubble__advice" data-testid="reasoning-replay-advice">
+        <span class="bubble__meta-spacer"></span>
+        <button
+          v-if="!exportMode && (message.role === 'user' || message.role === 'assistant')"
+          type="button"
+          class="bubble__copy"
+          :title="copyFailed ? '复制失败' : copied ? '已复制' : '复制消息'"
+          @click="copyMessage"
+        >
+          <svg v-if="!copied" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z" />
+          </svg>
+          <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
+          </svg>
+        </button>
+      </div>
+      <div v-else-if="message.role === 'user' && sentAtText" class="bubble__meta bubble__meta--sent">
+        <svg class="bubble__meta-clock" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3.5 2" />
+        </svg>
+        <span class="bubble__meta-duration">你 · 发送于</span>
+        <span class="bubble__meta-stamp">{{ sentAtText }}</span>
+        <span
+          v-if="!exportMode && message.parentTaskId"
+          class="bubble__queue-tag"
+          title="此消息由队列任务到点/立即执行时发送"
+        >来自队列</span>
+        <span class="bubble__meta-spacer"></span>
+        <button
+          v-if="!exportMode && (message.role === 'user' || message.role === 'assistant')"
+          type="button"
+          class="bubble__copy"
+          :title="copyFailed ? '复制失败' : copied ? '已复制' : '复制消息'"
+          @click="copyMessage"
+        >
+          <svg v-if="!copied" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z" />
+          </svg>
+          <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
+          </svg>
+        </button>
         <div class="bubble__advice-title">已自动重试一次；若仍失败，可：</div>
         <ul class="bubble__advice-list">
           <li>手动重试（重新发送上一条消息）</li>
@@ -226,6 +272,37 @@ async function copyMessage(): Promise<void> {
         </ul>
       </div>
       <MessageAttachments v-if="attachments.length" :attachments="attachments" :export-mode="exportMode" />
+        <span class="bubble__meta-spacer"></span>
+        <button
+          v-if="!exportMode && (message.role === 'user' || message.role === 'assistant')"
+          type="button"
+          class="bubble__copy"
+          :title="copyFailed ? '复制失败' : copied ? '已复制' : '复制消息'"
+          @click="copyMessage"
+        >
+          <svg v-if="!copied" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z" />
+          </svg>
+          <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
+          </svg>
+        </button>
+      </div>
+      <div v-else-if="!exportMode && (message.role === 'user' || message.role === 'assistant')" class="bubble__meta bubble__meta--bare">
+        <span class="bubble__meta-spacer"></span>
+        <button
+          type="button"
+          class="bubble__copy"
+          :title="copyFailed ? '复制失败' : copied ? '已复制' : '复制消息'"
+          @click="copyMessage"
+        >
+          <svg v-if="!copied" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z" />
+          </svg>
+          <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" />
+          </svg>
+        </button>
       <!-- C6：中断回合脚注——「已中断 · 结束于 {HH:MM}」；endedAt 缺失（老数据）只显「已中断」
            （无数据不造数）。中断回合 durationMs/endedAt 虽照常落库，此处不再显示正常耗时。
            B3：正常块只展示 耗时 + 结束时间（费用不再展示）；门控 durationMs || endedAt（hb13-v 批C
@@ -241,6 +318,7 @@ async function copyMessage(): Promise<void> {
         </svg>
         <span v-if="durationText" class="bubble__meta-duration">{{ durationText }}</span>
         <span v-if="endedAtText" class="bubble__meta-end">· 结束于 {{ endedAtText }}</span>
+  max-width: 100%;
       </div>
       <!-- 仅 user / assistant 消息提供复制按钮；tool / system 不需要。
            流式布局放在内容正下方独立一行，避免与正文重叠。
@@ -292,7 +370,8 @@ async function copyMessage(): Promise<void> {
 </template>
 
 <style scoped>
-/* UI13-P5：消息根 wrapper（气泡 + 气泡下方元信息行）。原 .bubble--* 的对齐方向迁移至此——
+/* UI13-P5：消息根 wrapper（气泡；A3（2026-11-23）后时间行在气泡内，wrap 内只有气泡）。
+   原 .bubble--* 的对齐方向迁移至此——
    MessageList 列布局（.message-list__inner flex column）下 wrap 成为直接子项：wrap 承接
    原 align-self；TaskQueuePanel 子 agent 域有
    :deep(.bubble-wrap){width:100%;align-self:stretch} 覆盖（wrap 先撑满、气泡 100% 仍成立）。
@@ -315,10 +394,9 @@ async function copyMessage(): Promise<void> {
 
 /* UI13 评审 r1 P3-2：system 气泡恢复批次前水平居中——原 .bubble--system{align-self:center}
    在收缩 wrap 内成 no-op，居中须由 wrap 承接（align-self: center 使 wrap 在列内水平居中，
-   align-items: center 使内部气泡与 caption 行随之居中）。 */
+   align-items: center 使内部气泡随之居中）。 */
 .bubble-wrap--system {
   align-self: center;
-  max-width: 100%;
   align-items: center;
 }
 
@@ -354,6 +432,7 @@ async function copyMessage(): Promise<void> {
   border-left: 3px solid var(--color-accent);
   border-radius: var(--radius-md);
   box-shadow: var(--ring-light), var(--elevation-1);
+  row-gap: 4px;
 }
 
 .bubble--system {
@@ -445,6 +524,31 @@ async function copyMessage(): Promise<void> {
 
 /* 助手正文行高加大到 1.75，长回复阅读更舒展（对齐 openhanako）。 */
 .bubble--assistant .bubble__content {
+  white-space: nowrap;
+}
+
+/* 无时间行的 meta 行（A3-5）：只剩行尾复制钮——不留分隔线与 8px 上间距。 */
+.bubble__meta--bare {
+  margin-top: 4px;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.bubble__meta-spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 时间行文本项可收缩省略（A7-3）：右栏可拖到 240px，气泡内容宽只剩约 106px，小于整行宽度——
+   文本项收缩省略，保证行尾复制钮不被挤出气泡、被卡片 overflow:hidden 裁切。
+   常规宽度下整行不换行，行的 max-content 仍决定气泡宽度（A3-7 不受影响）。 */
+.bubble__meta-duration,
+.bubble__meta-end,
+.bubble__meta-interrupted,
+.bubble__meta-stamp {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   line-height: 1.75;
 }
 
@@ -485,12 +589,14 @@ async function copyMessage(): Promise<void> {
 }
 
 /* 回复脚注（耗时 + 结束时间，B3 起不再展示费用）：紧贴内容下方，细分隔线不打断正文流；
-   muted 色 + 时钟图标，耗时数字 tabular-nums 固定宽度不抖动。 */
+   muted 色 + 时钟图标，耗时数字 tabular-nums 固定宽度不抖动。
+   A3/A4：行占满气泡内容宽，承载行尾复制钮；nowrap 使该行决定气泡最小宽度（A3-7）。 */
 .bubble__meta {
   margin-top: 8px;
   padding-top: 6px;
   border-top: 1px solid var(--color-border);
-  display: inline-flex;
+  display: flex;
+  width: 100%;
   align-items: center;
   gap: 5px;
   font-size: 0.6875rem;
@@ -524,79 +630,26 @@ async function copyMessage(): Promise<void> {
   opacity: 0.8;
 }
 
-/* UI13-P5：user 气泡下方元信息行（「你 · 发送于」+「来自队列」标）。muted 色 + tabular-nums
-   与 .bubble__meta 同口径；padding-right 让出气泡右下角外侧的复制按钮宽度（按钮 bottom:-26px
-   与本行同区域、hover 才现，让位避免视觉重叠）。caption 在文档流占位，不参与 .bubble:hover
-   命中区（hover 桥 ::after 在其下层，复制钮 z-index:1 在其上，按钮可达性不受影响）。 */
-.bubble-caption {
-  margin-top: 4px;
-  padding-right: 44px;
-  font-size: 0.6875rem;
-  color: var(--color-text-muted);
-  font-variant-numeric: tabular-nums;
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-}
+/* .bubble__meta-stamp 无自身样式：收缩省略由上方 duration/end/interrupted/stamp 组规则承载 */
 
-/* P3（2026-11-21 批次）：caption 时钟 svg——与 .bubble__meta-clock（②气泡脚注时钟）同款声明
-   （同形逐字：12px / accent-strong 描边 / stroke-width 1.8 / 圆角端点 / opacity 0.85），用户
-   caption① 与 assistant 气泡脚注② 视觉语言一致。 */
-.bubble-caption-clock {
-  width: 0.75rem;
-  height: 0.75rem;
-  fill: none;
-  stroke: var(--color-accent-strong);
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  opacity: 0.85;
-  flex: none;
-}
-
-/* 复制按钮：定位到气泡右下角外侧（贴近消息但浮在背景区上）。
-   纯图标小尺寸，默认隐藏，hover 气泡才浮现。
-   配色全部走主题 token（--color-accent / --color-text-muted / --color-border），
-   9 套主题切换时由 App.vue 重写根 CSS 变量，按钮自动跟随，无需逐主题适配。 */
+/* A4（2026-11-23）后气泡内已无绝对定位子元素；保留 relative 作为后代定位锚点，不删。 */
 .bubble {
   position: relative;
 }
 
-/* hover 命中桥（不可删——删了复制按钮会重新闪退）：
-   复制按钮定位在气泡外部（bottom:-26px），与气泡本体之间留有 ~3px 死区；而按钮只在
-   .bubble:hover 时才拿到 pointer-events:auto。鼠标从正文移向按钮、越过死区的瞬间
-   .bubble:hover 失效 → 按钮在命中前就回退到 opacity:0 / pointer-events:none 而消失（旧 bug）。
-   这条全透明 ::after 把命中区从气泡底边连续延伸到按钮下方，鼠标全程都在 .bubble 命中区内，
-   按钮稳定可达。无任何视觉影响（全透明、脱离文档流不占布局）。按钮靠 z-index:1 压在桥之上
-   保持可点。若改动按钮位置/尺寸，须同步调整此处覆盖范围。
-   P5（2026-11-19 UI 五点批次）：copy 行并排新增翻译入口钮（right:44px）→ 桥宽 40px→88px
-   覆盖两钮（本注释末句要求的同步）。 */
-.bubble::after {
-  content: '';
-  position: absolute;
-  right: 0;
-  bottom: -30px;
-  width: 88px;
-  height: 30px;
-  z-index: 0;
-}
-
+/* 复制钮（A4）：meta 行行尾的常显图标钮——13px 图标 + radius-sm + panel-soft 底 + border 描边。
+   配色全走主题 token，11 套色板自动跟随。 */
 .bubble__copy {
-  position: absolute;
-  right: 0;
-  bottom: -26px;
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 4px;
-  border: 1px solid transparent;
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-  background: transparent;
+  background: var(--color-panel-soft);
   color: var(--color-text-muted);
   cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  z-index: 1;
   transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
@@ -605,16 +658,6 @@ async function copyMessage(): Promise<void> {
   height: 13px;
   fill: currentColor;
   display: block;
-}
-
-/* hover 气泡时按钮显现：用主题 panel-soft 做底 + border 做边框，
-   保证在 9 套主题的 bg 上都有清晰边界（暖纸/草香/珊瑚等都不会糊在一起）。 */
-.bubble:hover .bubble__copy,
-.bubble__copy:focus-visible {
-  opacity: 0.9;
-  pointer-events: auto;
-  background: var(--color-panel-soft);
-  border-color: var(--color-border);
 }
 
 /* hover 按钮自身：切到主题 accent 色，给明确「可点」反馈 */

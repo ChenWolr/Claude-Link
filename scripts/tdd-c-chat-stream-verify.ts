@@ -265,43 +265,53 @@ check('C2-2 角色头形态（UI13-P5 后形态）：user 角色头移除（role
   assert.ok(!srSty.includes('.stream__role'), 'StreamRenderer 样式残留 .stream__role');
 });
 
-// ── C2-3 user caption 行（UI13-P5 后形态：气泡正下方 .bubble-caption；外置 msg__label-time 方案未落地）──
-check('C2-3 caption 行（UI13-P5 后形态）：user 门控 + .bubble-caption 类 + 时钟 svg +「你 · 发送于 {{ sentAtText }}」+ sentAtText computed 留守（S3 零同步）', () => {
-  assert.ok(mbTpl.includes('你 · 发送于 {{ sentAtText }}'), '文案「你 · 发送于 {{ sentAtText }}」缺失');
-  assert.ok(/v-if="message\.role === 'user' && sentAtText" class="bubble-caption"/.test(mbTpl), 'user 门控 + bubble-caption 类缺失');
-  assert.ok(mbTpl.includes('class="bubble-caption-clock"'), 'caption 时钟 svg 缺失（P3 对齐②脚注视觉语言）');
+// ── C2-3 用户时间行在气泡内（A3 改钉后形态：气泡内 .bubble__meta--sent；旧 caption 清除）──
+check('C2-3 用户时间行在气泡内（A3 后形态）：meta--sent 两类名在位 + 时钟类 bubble__meta-clock + 旧 .bubble-caption 样式清除 + sentAtText computed 留守（S3 零同步）', () => {
+  assert.ok(mbTpl.includes('class="bubble__meta bubble__meta--sent"'), '用户时间行缺失（A3：气泡内 meta--sent 两类名）');
+  assert.ok(mbTpl.includes('class="bubble__meta-clock"'), '时间行时钟 svg 缺失（A3：与 AI 行共类 bubble__meta-clock）');
+  assert.ok(!mbSty.includes('.bubble-caption'), '旧 .bubble-caption 样式残留（A3 后应整段删除）');
   assert.ok(/sentAtText\s*=\s*computed/.test(mb), 'sentAtText computed 被动（应留在 MessageBubble，tdd-user-message-time S3 零同步）');
-  assert.ok(mbSty.includes('.bubble-caption {'), '.bubble-caption 样式缺失');
-  // caption 位于气泡下方（wrapper 内先气泡后 caption）
+  // 用户时间行位于气泡内（行起点 < 气泡根闭合）
   const bubbleIdx = mbTpl.indexOf("'bubble', `bubble--${message.role}`");
-  const capIdx = mbTpl.indexOf('class="bubble-caption"');
-  assert.ok(bubbleIdx > 0 && capIdx > bubbleIdx, 'caption 未置于气泡下方');
+  const sentIdx = mbTpl.indexOf('class="bubble__meta bubble__meta--sent"');
+  assert.ok(bubbleIdx > 0 && sentIdx > bubbleIdx, '用户时间行未在气泡根之后（模板结构漂移）');
+  let depth = 1;
+  const re = /<\/?div\b/g;
+  re.lastIndex = bubbleIdx;
+  let m: RegExpExecArray | null;
+  let bubbleEnd = -1;
+  while ((m = re.exec(mbTpl)) !== null) {
+    depth += (m[0] ?? '').startsWith('</div') ? -1 : 1;
+    if (depth === 0) { bubbleEnd = m.index; break; }
+  }
+  assert.ok(bubbleEnd > 0 && sentIdx < bubbleEnd, '用户时间行不在气泡元素内部（A3-1 气泡内底部）');
 });
 
-// ── C2-4 用户气泡内旧脚注消失（边界：内外双份「发送于」）──
-check('C2-4 气泡内旧脚注消失：user&&sentAtText 不再挂 bubble__meta；bubble__meta 中断(v-if)在前+耗时/结束于(v-else-if)门控在位', () => {
-  assert.ok(!/message\.role === 'user' && sentAtText" class="bubble__meta"/.test(mbTpl), '气泡内旧「发送于」脚注残留（双份显示）');
-  // C6 同步（同点完成，C1-6 随 C2 同步先例）：C6 在正常脚注前新增中断分支——本钉随点更新为
-  // C6 后形态：中断分支 v-if 唯一 + 正常脚注改 v-else-if（门控表达式字面不变）+ 分支序钉。
+// ── C2-4 用户时间行在位 + 分支序（A3 改钉：原「旧脚注消失」负向前提反转，改正向钉 meta 链
+// 四分支序——中断(v-if)→用户行(v-else-if meta--sent)→耗时/结束于(v-else-if)→裸行(v-else-if --bare)）──
+check('C2-4 用户时间行在位（A3 后形态）：meta--sent 两类名位于中断分支之后、正常分支之前；中断(v-if)唯一+耗时(v-else-if)门控在位', () => {
   const metaVifs = [...mbTpl.matchAll(/v-else-if="([^"]*)" class="bubble__meta"/g)].map((m) => m[1] ?? '');
   assert.deepStrictEqual(metaVifs, ['message.durationMs || message.endedAt'], '正常脚注门控漂移（应只剩耗时/结束于脚注，tdd-bugfix-b3/hb10 字面钉同源）');
   const metaInterrupt = [...mbTpl.matchAll(/(?<!-)v-if="([^"]*)" class="bubble__meta"/g)].map((m) => m[1] ?? '');
   assert.deepStrictEqual(metaInterrupt, ['interruptedVisible'], '中断脚注门控漂移（C6 新增中断分支应唯一）');
+  const interruptIdx = mbTpl.indexOf('v-if="interruptedVisible" class="bubble__meta"');
+  const sentIdx = mbTpl.indexOf('class="bubble__meta bubble__meta--sent"');
+  const normalIdx = mbTpl.indexOf('v-else-if="message.durationMs || message.endedAt" class="bubble__meta"');
   assert.ok(
-    mbTpl.indexOf('v-if="interruptedVisible" class="bubble__meta"') < mbTpl.indexOf('v-else-if="message.durationMs || message.endedAt" class="bubble__meta"'),
-    '中断/正常脚注分支序漂移（C6：中断分支应在正常脚注前）',
+    interruptIdx > 0 && sentIdx > interruptIdx && normalIdx > sentIdx,
+    'meta 链分支序漂移（A3：中断 → 用户行 meta--sent → 正常耗时行）',
   );
 });
 
-// ── C2-5「来自队列」pill 保全（UI13-P5 后形态：宿主行 bubble__queue 并入 caption 行，pill 直接挂 caption 内）──
-check('C2-5 队列 pill 保全（UI13-P5 后形态）：!exportMode 门控 + parentTaskId（80 字符内）+ pill 在 caption 行内 + 类名/title 逐字', () => {
+// ── C2-5「来自队列」pill 保全（A3 改钉后形态：pill 直接挂气泡内 meta--sent 用户行内）──
+check('C2-5 队列 pill 保全（A3 后形态）：!exportMode 门控 + parentTaskId（80 字符内）+ pill 在 meta--sent 行内 + 类名/title 逐字', () => {
   assert.ok(/v-if="!exportMode &&[\s\S]{0,80}message\.parentTaskId"/.test(mbTpl), '!exportMode 门控漂移（tdd-queue-semantics-v3 §12 exportMode regex 依赖）');
   assert.ok(mbTpl.includes('来自队列'), '文案「来自队列」漂移（queue-semantics §12 同源）');
   assert.ok(mbTpl.includes('title="此消息由队列任务到点/立即执行时发送"'), 'pill title 文案漂移（逐字契约）');
   assert.ok(mbTpl.includes('bubble__queue-tag'), '类名 bubble__queue-tag 漂移（queue-semantics §12 同源）');
-  const capIdx = mbTpl.indexOf('class="bubble-caption"');
+  const sentIdx = mbTpl.indexOf('class="bubble__meta bubble__meta--sent"');
   const queueIdx = mbTpl.indexOf('class="bubble__queue-tag"');
-  assert.ok(capIdx > 0 && queueIdx > capIdx, 'pill 未迁入 caption 行内（UI13-P5 宿主行并入 caption）');
+  assert.ok(sentIdx > 0 && queueIdx > sentIdx, 'pill 未迁入用户时间行内（A3：随行迁入气泡内 meta--sent）');
 });
 
 // ── C2-6 助手卡形态（UI13 c4e0ede 后形态：panel-soft 底 + 1px 整圈描边 + 左缘 3px accent 色条（8ca3786 卡片语言，镜像 user 右色条）+ 基线圆角 var(--radius-md) + 12px 16px）──
@@ -322,11 +332,11 @@ check('C2-6 助手卡形态（UI13 后形态）：panel-soft 底 + 1px 细描边
 // 多帧形态稳定由 C 链真实回合兜住）──
 const STREAM_GROUP_VIF =
   'streamingContent || streamingThinking || streamingTool || sessionStore.activeStalledInfo || sessionStore.activeApiRetryInfo || sessionStore.activeApiRetryTerminalFallback';
-check('C2-7 流式组（UI13 后形态）：stream-group v-if 逐字保全 + tool-stream 现状卡（1px 描边/panel-soft/10px 14px/752px）+ StreamRenderer 去壳', () => {
+check('C2-7 流式组（UI13 后形态）：stream-group v-if 逐字保全 + tool-stream 现状卡（1px 描边/panel-soft/10px 14px；2026-11-23 A2：752px 上限放开删除）+ StreamRenderer 去壳', () => {
   assert.ok(mlTpl.includes(`v-if="${STREAM_GROUP_VIF}"`), 'stream-group v-if 表达式漂移（selftest-settings-mapping L1883 regex 字面依赖，逐字契约）');
   assert.ok(mlTpl.includes('class="stream-group"'), 'stream-group 类漂移（C 链选择器依赖）');
   const tool = ruleBlock(mlSty, '\\.tool-stream');
-  for (const piece of ['border: 1px solid var(--color-border)', 'border-radius: var(--radius-md)', 'background: var(--color-panel-soft)', 'padding: 10px 14px', 'max-width: 752px']) {
+  for (const piece of ['border: 1px solid var(--color-border)', 'border-radius: var(--radius-md)', 'background: var(--color-panel-soft)', 'padding: 10px 14px']) {
     assert.ok(tool.includes(piece), `tool-stream 现状卡形态漂移：缺 ${piece}`);
   }
   const stream = ruleBlock(srSty, '\\.stream(?![-_\\w])');
@@ -352,15 +362,15 @@ check('C2-8 横幅流组前置（UI13 后形态）：StalledBanner/ApiRetryBanne
   assert.ok(stalled < retry && retry < thinking && thinking < tool && tool < stream, '流组内元素序漂移（横幅须居最前独立位）');
 });
 
-// ── C2-9 形态度量钉（UI13 后形态：user/assistant 气泡限宽 85% 同参照系、对齐方向由 wrap 承接、
-// 基线行高 1.5 + assistant 正文 1.75、列宽 800）──
-check('C2-9 度量（UI13 后形态）：user/assistant 气泡 max-width 85% + wrap 对齐方向承接 + 行高 1.5 基线 + 1.75 assistant 正文 / 列宽 800 保全', () => {
+// ── C2-9 形态度量钉（UI13 后形态：user/assistant 气泡限宽 100% 同参照系【2026-11-23 A2：85% → 100%】、
+// 对齐方向由 wrap 承接、基线行高 1.5 + assistant 正文 1.75、列宽 800）──
+check('C2-9 度量（UI13 后形态）：user/assistant 气泡 max-width 100%（A2 放开） + wrap 对齐方向承接 + 行高 1.5 基线 + 1.75 assistant 正文 / 列宽 800 保全', () => {
   assert.ok(/\.bubble-wrap--user\s*\{[^}]*align-self: flex-end;[^}]*align-items: flex-end;/.test(mbSty), 'user wrap 对齐方向漂移（右对齐承接）');
   assert.ok(/\.bubble-wrap--assistant,\s*\.bubble-wrap--tool\s*\{[^}]*align-self: flex-start;/.test(mbSty), 'assistant wrap 对齐方向漂移（左对齐承接）');
   const userBubble = ruleBlock(mbSty, '\\.bubble--user');
   const asstBubble = ruleBlock(mbSty, '\\.bubble--assistant');
-  assert.ok(userBubble.includes('max-width: 85%'), 'user 限宽非 85%（行宽对齐 P3 参照系）');
-  assert.ok(asstBubble.includes('max-width: 85%'), 'assistant 限宽非 85%（行宽对齐 P3 参照系）');
+  assert.ok(userBubble.includes('max-width: 100%'), 'user 限宽非 100%（A2 放开参照系）');
+  assert.ok(asstBubble.includes('max-width: 100%'), 'assistant 限宽非 100%（A2 放开参照系）');
   assert.ok(/\.bubble__content\s*\{[^}]*line-height:\s*1\.5;/.test(mbSty), '基线行高 1.5 丢失（system/tool 承载 + settings-mapping L587 字面钉依赖）');
   assert.ok(/\.bubble--assistant \.bubble__content\s*\{[^}]*line-height:\s*1\.75;/.test(mbSty), 'assistant 正文行高非 1.75（UI13 后度量）');
   const vars = readRel('src/renderer/assets/styles/variables.css');
@@ -382,11 +392,11 @@ check('C2-P2 分组层零变化：renderItems/activeFoldId/角色分组函数/v-
   assert.ok(ml.includes('if (innerRef.value) resizeObserver.observe(innerRef.value)'), 'ResizeObserver 观察面被牵动（跟底滚动回退）');
 });
 
-// ── C2-P3 队列标导出快照不含契约（UI13-P5 后形态：role 因子上移 caption 容器，pill 自身 v-if
-// 保留 !exportMode && parentTaskId——导出语义不变；tdd-queue-semantics-v3 §12 全绿同判）──
-check('C2-P3 队列标导出契约（UI13-P5 后形态）：pill v-if = !exportMode && parentTaskId + role 因子在 caption 容器（user && sentAtText）', () => {
+// ── C2-P3 队列标导出快照不含契约（A3 改钉后形态：role 因子上移用户行容器 meta--sent，pill 自身
+// v-if 保留 !exportMode && parentTaskId——导出语义不变；tdd-queue-semantics-v3 §12 全绿同判）──
+check('C2-P3 队列标导出契约（A3 后形态）：pill v-if = !exportMode && parentTaskId + role 因子在用户行容器（v-else-if user && sentAtText + meta--sent）', () => {
   assert.ok(/v-if="!exportMode && message\.parentTaskId"[\s\S]{0,40}class="bubble__queue-tag"/.test(mbTpl), 'pill v-if+class 字面漂移');
-  assert.ok(/v-if="message\.role === 'user' && sentAtText" class="bubble-caption"/.test(mbTpl), 'role 门控未在 caption 容器（user 限定漂移）');
+  assert.ok(/v-else-if="message\.role === 'user' && sentAtText" class="bubble__meta bubble__meta--sent"/.test(mbTpl), 'role 门控未在用户行容器（A3 后应挂 meta--sent 两类名分支）');
 });
 
 // ── C2-P4 reasoning_replay 建议保全（异常路径）──
@@ -1193,12 +1203,24 @@ check('C7-11 跟底判据保全+过渡零布局触碰：scrollHeight/scrollTop/c
   assert.ok(!/(^|\n)\s*(width|height|padding|top|left|right|bottom|position)\s*:/.test(mt), '间距类触碰布局盒（干扰跟底滚动判定）');
 });
 
-// ── C7-12 hover 面现状（UI13 死钉清账：ai-card 描边加深方案未实施；现状 hover 面 = 气泡操作钮
-// hover 显现（copy/translate）+ 列表侧按钮级 hover（back-bottom/turn-diff-retry））──
-check('C7-12 hover 面现状（UI13 死钉清账）：气泡操作钮 hover 显现机制在位（copy/translate）+ 列表侧按钮级 hover 在位', () => {
-  assert.ok(mbSty.includes('.bubble:hover .bubble__copy'), 'copy 行 hover 显现机制漂移');
-  assert.ok(mbSty.includes('.bubble__copy:hover'), 'copy 钮 hover 漂移');
-  assert.ok(mbSty.includes('.bubble:hover .bubble__translate'), 'translate 行 hover 显现机制漂移');
+// ── C7-12 hover 面现状（UI13 死钉清账：ai-card 描边加深方案未实施；现状 hover 面 = 列表侧
+// 按钮级 hover（back-bottom/turn-diff-retry））。
+// A5（2026-11-23 批次 p8）同步申报：translate 行 hover（.bubble:hover .bubble__translate）已随
+// 「翻译入口钮合并进角色行状态着色切换钮」设计性废除（A5-6：界面不再出现「翻译」入口钮），
+// 切换钮自带 .swap-pill:hover（TranslationChrome.vue 本组件样式），气泡侧不再携带 translate hover
+// 规则——该半边断言已随 A5 移除。
+// A4（2026-11-23 批次 p7 重落）再同步：复制钮收进气泡 meta 行行尾常显（A4-1），悬停显现机制
+// （.bubble:hover .bubble__copy）与悬停命中桥（.bubble::after）设计性废除——本检查改为钉新形态：
+// copy 规则块含 flex:none 且不含 position:absolute，样式段不含 .bubble::after；copy 自身
+// .bubble__copy:hover 高亮保留。 ──
+check('C7-12 hover 面现状（UI13 死钉清账 + A5/A4 同步）：气泡侧悬停显现机制已废除（copy 常显：flex:none 无 absolute 无 ::after）+ copy hover 高亮保留 + 列表侧按钮级 hover 在位', () => {
+  const copyRule = ruleBlock(mbSty, '\\.bubble__copy(?![-_\\w])');
+  assert.ok(copyRule.includes('flex: none'), 'copy 钮规则缺 flex: none（A4：meta 行行尾内联常显钮）');
+  assert.ok(!copyRule.includes('position: absolute'), 'copy 钮残留 position: absolute（A4 后应随文档流在行尾）');
+  assert.ok(!mbSty.includes('.bubble::after'), '悬停命中桥 .bubble::after 残留（A4-4：气泡外不再有命中区）');
+  assert.ok(!mbSty.includes('.bubble:hover .bubble__copy'), 'copy 悬停显现规则残留（A4-1：常显，不再依赖悬停）');
+  assert.ok(mbSty.includes('.bubble__copy:hover'), 'copy 钮 hover 高亮漂移（A4-2 保留）');
+  assert.ok(!mbSty.includes('bubble__translate'), 'A5 后气泡侧残留 translate 行 hover 规则（应已随入口钮退场删除）');
   assert.ok(mlSty.includes('.message-list__back-bottom:hover') && mlSty.includes('.turn-diff-error__retry:hover'), '列表侧按钮级 hover 漂移');
 });
 

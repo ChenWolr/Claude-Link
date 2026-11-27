@@ -1,22 +1,24 @@
 // tdd-user-timestamp-below-bubble-verify.ts
 // UI13 批次 P5「用户消息时间戳移到气泡下方」（2026-11-14 计划，用例正本 03-test-cases.md §P5）。
-// TDD 验证脚本：T5-A~H 八条用例，静态结构钉 + formatSentAt 纯函数回读 + 内联 spawn 既有
-// tdd-user-message-time-verify.ts（T5-C 格式语义回归门）：
-//   T5-A  旧形态清除——user 分支不再渲染「你」角色头行与气泡内「发送于 {{ sentAtText }}」脚注；
-//   T5-B  气泡正下方新行——单根 bubble-wrap wrapper（保 class fallthrough）+ 兄弟 caption 行
-//         「你 · 发送于 {HH:mm:ss}」（P3 2026-11-21 批次升秒级）+ wrap--user 右对齐（承接原
-//         .bubble--user 的 align-self）；
+// A3 改钉（2026-11-23 批次 p7 重落）：「发送于」行自气泡正下方 caption 迁回气泡内底部
+// （.bubble__meta--sent，01 §A3）——本卷从「caption 在气泡外下方」改钉为「气泡内时间行」：
+//   T5-A  旧形态清除——user 分支不再渲染「你」角色头行；气泡内用户时间行（bubble__meta--sent）
+//         在位 + 旧 caption 形态（bubble-caption）清除（前提反转，负向断言改正向钉）；
+//   T5-B  气泡内时间行——单根 bubble-wrap wrapper（保 class fallthrough）+ 气泡内 meta--sent 行
+//         「>你 · 发送于</span>」加粗标签 + bubble__meta-stamp 时间两段（P3 2026-11-21 批次升秒级）
+//         + wrap--user 右对齐（承接原 .bubble--user 的 align-self）；
 //   T5-C  格式语义回归门——spawn tdd-user-message-time-verify.ts 退出码 0（formatSentAt
 //         当天 HH:mm:ss / 跨天 M/d HH:mm:ss 口径不动）；
 //   T5-D  「来自队列」标签随行——bubble__queue-tag（parentTaskId 门控 + 原 title + !exportMode）
-//         从角色头迁至 caption 行内；
+//         在 meta--sent 行内（时间之后）；
 //   T5-E  assistant 逐字节不变——「Claude」角色头、耗时/「· 结束于」脚注字面与门控全保留；
-//   T5-F  createdAt 缺失/非法不渲染——caption 以 sentAtText 门控，纯函数回空串（诚实不造数）；
+//   T5-F  createdAt 缺失/非法不渲染——用户行以 v-else-if role+sentAtText 门控，纯函数回空串
+//         （诚实不造数）；
 //   T5-G  复制/附件/流式/导出零影响——copy 钮、MessageAttachments、user 纯文本回显分支、
 //         exportMode 分支锚点全保留 + selftest 清单登记；
-//   T5-H  流式乐观消息即带行——caption 门控不含流式/导出附加条件，sentAtText 单链路直读
+//   T5-H  流式乐观消息即带行——用户行门控不含流式/导出附加条件，sentAtText 单链路直读
 //         createdAt，毫秒级乐观 ISO 当场可格式化。
-// RED 先行：wrapper/caption 未实现时 T5-A/B/C/D/F/H 应红、T5-E/G 回归钉现状即绿（期望桶见点报告）。
+// RED 先行（p7 重落）：未落 A3 形态时 T5-A/B/D/F/H 应红、T5-E/G/S1/S2 回归钉现状即绿（期望桶见点报告）。
 // 运行：npx tsx scripts/tdd-user-timestamp-below-bubble-verify.ts（已登记 scripts/selftest-static-list.txt）
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
@@ -40,26 +42,41 @@ const templateEnd = bubbleSrc.lastIndexOf('</template>');
 const bubbleTpl = bubbleSrc.slice(templateStart, templateEnd);
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
-/** 取 caption 行元素块（caption div 内无嵌套 div，首个 </div> 即其闭合）。 */
+/** 取用户时间行元素块（A3 后 = 气泡内 meta--sent 行；行内无嵌套 div，首个 </div> 即其闭合）。 */
 function captionBlock(): string {
-  const start = bubbleTpl.indexOf('class="bubble-caption"');
-  assert.ok(start >= 0, '未找到 caption 行（class="bubble-caption"）——气泡下方时间行未实现');
+  const start = bubbleTpl.indexOf('class="bubble__meta bubble__meta--sent"');
+  assert.ok(start >= 0, '未找到用户时间行（class="bubble__meta bubble__meta--sent"）——A3 气泡内时间行未实现');
   const end = bubbleTpl.indexOf('</div>', start);
-  assert.ok(end > start, 'caption 块结构异常（无闭合标签）');
+  assert.ok(end > start, '用户时间行块结构异常（无闭合标签）');
   return bubbleTpl.slice(start, end);
 }
 
+/** 气泡根 div 的闭合位置（div 深度计数扫到 depth 归零；供「时间行在气泡内」定位）。 */
+function bubbleBlockEnd(): number {
+  const rootOpen = bubbleTpl.indexOf("`bubble--${message.role}`");
+  assert.ok(rootOpen >= 0, '气泡根元素未找到');
+  let depth = 1;
+  const re = /<\/?div\b/g;
+  re.lastIndex = rootOpen;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(bubbleTpl)) !== null) {
+    depth += m[0] === '</div' ? -1 : 1;
+    if (depth === 0) return m.index;
+  }
+  throw new Error('气泡根 div 闭合未找到（模板结构异常）');
+}
+
 console.log('\n=== T5-A 旧形态清除 ===');
-check('T5-A user 分支不再渲染「你」角色头行与气泡内「发送于 {…}」脚注（旧 .bubble__meta 块删除）', () => {
-  // 旧脚注字面（气泡内 bubble__meta 形态）必须清除
+check('T5-A user 分支不再渲染「你」角色头行；气泡内用户时间行（bubble__meta--sent）在位 + 旧 caption 形态清除', () => {
+  // A3 改钉（2026-11-23 批次 p7 重落）：前提反转——原两条「气泡内不得有发送于」负向断言删除，
+  // 改正向钉新形态在位 + 旧 caption 形态清除。
   assert.ok(
-    !bubbleTpl.includes('<span>发送于 {{ sentAtText }}</span>'),
-    '气泡内「<span>发送于 {{ sentAtText }}</span>」脚注残留（双时间戳回退）',
+    bubbleTpl.includes('class="bubble__meta bubble__meta--sent"'),
+    '气泡内缺用户时间行（class="bubble__meta bubble__meta--sent"）——A3 形态未落地',
   );
-  // 旧「user 门控 + bubble__meta 类」脚注块必须删除
   assert.ok(
-    !/v-if="message\.role === 'user' && sentAtText" class="bubble__meta"/.test(bubbleTpl),
-    '旧「v-if=message.role===user && sentAtText + class=bubble__meta」脚注块残留',
+    !bubbleTpl.includes('class="bubble-caption"'),
+    '旧 caption 行（class="bubble-caption"）残留（A3 后时间行应在气泡内）',
   );
   // 「你」角色头行必须排除 user 分支（assistant/tool 的 Claude 头保留）
   // 契约同步（2026-11-19 UI 五点批次 P5 挂载点 A）：.bubble__role 包进 .bubble__role-row flex 行
@@ -75,7 +92,7 @@ check('T5-A user 分支不再渲染「你」角色头行与气泡内「发送于
   assert.ok(bubbleTpl.includes('<span class="bubble__role">'), '.bubble__role 角色头元素（span）应仍在 role-row 行内');
 });
 
-console.log('\n=== T5-B 气泡正下方新行 ===');
+console.log('\n=== T5-B 气泡内时间行（A3 改钉后形态） ===');
 check('T5-B-1 单根 bubble-wrap wrapper（保 class fallthrough）+ user-bubble-wrap testid', () => {
   // 多根 fragment 会禁用 class fallthrough（MessageList:320 的 msg-transition 走 attrs 透传），单根是硬约束。
   // 根元素前允许说明注释——剥离 HTML 注释后再判定单根（注释不是元素，不影响单根性）。
@@ -92,16 +109,22 @@ check('T5-B-1 单根 bubble-wrap wrapper（保 class fallthrough）+ user-bubble
     'wrapper 缺 user-bubble-wrap data-testid（E2E/导出冒烟定位锚）',
   );
 });
-check('T5-B-2 caption 行文案形态「你 · 发送于 {HH:mm:ss}」（含连接文本 + sentAtText 插值；P3 升秒级）', () => {
+check('T5-B-2 用户时间行文案形态「>你 · 发送于</span>」加粗标签 + stamp 时间两段（A3 后在气泡内；P3 升秒级）', () => {
+  // A3 改钉：两段形态（01 §A3：加粗标签 + bubble__meta-stamp 可收缩时间，间距 = 行 gap）
   assert.ok(
-    bubbleTpl.includes('你 · 发送于 {{ sentAtText }}'),
-    'caption 行缺「你 · 发送于 {{ sentAtText }}」文本（丢了「你 ·」前缀或 sentAtText 插值）',
+    bubbleTpl.includes('>你 · 发送于</span>'),
+    '用户行缺「>你 · 发送于</span>」加粗标签段（应为「加粗标签 + stamp 时间」两段）',
   );
-  const capStart = bubbleTpl.indexOf('class="bubble-caption"');
-  const bubbleRootIdx = bubbleTpl.indexOf("`bubble--${message.role}`");
   assert.ok(
-    capStart > bubbleRootIdx,
-    'caption 行应位于气泡元素之后（气泡正下方兄弟行，非气泡内脚注回退）',
+    bubbleTpl.includes('class="bubble__meta-stamp"'),
+    '用户行缺 bubble__meta-stamp 时间段（可收缩 span，01 §A3）',
+  );
+  const sentStart = bubbleTpl.indexOf('class="bubble__meta bubble__meta--sent"');
+  const bubbleRootIdx = bubbleTpl.indexOf("`bubble--${message.role}`");
+  const bubbleEndIdx = bubbleBlockEnd();
+  assert.ok(
+    sentStart > bubbleRootIdx && sentStart < bubbleEndIdx,
+    '用户时间行应在气泡元素内部（A3-1：气泡内底部，非气泡外 caption 回退）',
   );
 });
 check('T5-B-3 行随气泡右对齐（bubble-wrap--user 承接 align-self:flex-end + align-items:flex-end）', () => {
@@ -162,9 +185,9 @@ check('T5-C npx tsx scripts/tdd-user-message-time-verify.ts 退出码 0（format
 });
 
 console.log('\n=== T5-D 「来自队列」随行 ===');
-check('T5-D bubble__queue-tag（parentTaskId 门控 + 原 title + !exportMode）迁至 caption 行内', () => {
+check('T5-D bubble__queue-tag（parentTaskId 门控 + 原 title + !exportMode）在 meta--sent 用户行内（时间之后）', () => {
   const block = captionBlock();
-  assert.ok(block.includes('bubble__queue-tag'), '「来自队列」标签未挂靠 caption 行（丢失或仍留在被删的角色头里）');
+  assert.ok(block.includes('bubble__queue-tag'), '「来自队列」标签未挂靠用户时间行（丢失或仍留在被删的角色头里）');
   assert.ok(
     block.includes('v-if="!exportMode && message.parentTaskId"'),
     '队列标签门控残缺（应为 !exportMode && message.parentTaskId）',
@@ -197,14 +220,14 @@ check('T5-E 「Claude」角色头、耗时/「· 结束于」脚注字面与门�
 });
 
 console.log('\n=== T5-F createdAt 缺失/非法不渲染 ===');
-check('T5-F caption 以 sentAtText 门控（无「你 · 发送于」空尾残留）；纯函数回空串', () => {
-  const capStart = bubbleTpl.indexOf('class="bubble-caption"');
-  assert.ok(capStart >= 0, 'caption 行未实现，无从核门控');
-  const capOpen = bubbleTpl.lastIndexOf('<div', capStart);
-  const capTag = bubbleTpl.slice(capOpen, capStart + 'class="bubble-caption"'.length);
+check('T5-F 用户时间行以 v-else-if role+sentAtText 门控（无「你 · 发送于」空尾残留）；纯函数回空串', () => {
+  const sentStart = bubbleTpl.indexOf('class="bubble__meta bubble__meta--sent"');
+  assert.ok(sentStart >= 0, '用户时间行未实现，无从核门控');
+  const sentOpen = bubbleTpl.lastIndexOf('<div', sentStart);
+  const sentTag = bubbleTpl.slice(sentOpen, sentStart + 'class="bubble__meta bubble__meta--sent"'.length);
   assert.ok(
-    capTag.includes("v-if=\"message.role === 'user' && sentAtText\""),
-    'caption 门控缺失（应为 v-if="message.role === \'user\' && sentAtText"，否则空时间尾残留）',
+    sentTag.includes("v-else-if=\"message.role === 'user' && sentAtText\""),
+    '用户行门控缺失（应为 v-else-if="message.role === \'user\' && sentAtText"，否则空时间尾残留）',
   );
   // 纯函数语义回归：缺失/非法三态入参经 formatSentAt 回空串（诚实不造数）
   assert.equal(formatSentAt(null), '');
@@ -246,12 +269,12 @@ check('T5-G-2 selftest-static-list.txt 已登记本脚本', () => {
 });
 
 console.log('\n=== T5-H 流式中乐观消息即带时间行 ===');
-check('T5-H caption 门控无流式/导出附加条件；sentAtText 直读 createdAt；乐观毫秒级 ISO 当场可格式化', () => {
+check('T5-H 用户行门控无流式/导出附加条件；sentAtText 直读 createdAt；乐观毫秒级 ISO 当场可格式化', () => {
   // 门控必须恰为 role+sentAtText 两条件——流式/乐观态无额外开关，新发消息（内存毫秒级 ISO）立即呈现
   assert.match(
     bubbleTpl,
-    /<div v-if="message\.role === 'user' && sentAtText" class="bubble-caption">/,
-    'caption v-if 形态漂移（不得附加 streaming/exportMode 等门控，乐观消息须当场带行）',
+    /<div v-else-if="message\.role === 'user' && sentAtText" class="bubble__meta bubble__meta--sent">/,
+    '用户行 v-if 形态漂移（不得附加 streaming/exportMode 等门控，乐观消息须当场带行）',
   );
   assert.match(
     bubbleSrc,
