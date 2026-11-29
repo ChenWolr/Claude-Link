@@ -25,10 +25,11 @@ const props = defineProps<{ content: string; streaming?: boolean; sealed?: boole
 const open = ref(props.exportMode ? false : (props.defaultOpen ?? !!props.streaming));
 // hb10-CHR-09：懒渲染——body 首次展开后才挂载（v-if+v-show 组合），到达瞬间不再全量渲染
 // 折叠思考块；展开过一次后 DOM 常驻。
-// hb13-v 批C 注释如实化（chat-render F4）：懒挂载的块（fold 内思考行——初始折叠、非 streaming）
-// 其 follow-scroll 控制器仅在组件 onMounted 时 bodyEl 已存在才创建，故首次展开后 ctrl 恒 null：
-// 流式中展开该行无「回到贴底」跟随、无「↓ 回到最新」浮标（顶部 streaming 思考行不受影响）。
-// 「内滚位置保留语义不变」仅对 DOM 常驻成立，跟随能力对懒挂载体不生效——如实声明。
+// hb13-v 批C 注释如实化（chat-render F4）→ P3（2026-11-27）升级修复：懒挂载的块（fold 内
+// 思考行——初始折叠、非 streaming）旧实现仅在组件 onMounted 时 bodyEl 已存在才创建控制器，
+// 首次展开后 ctrl 恒 null；现改 watch(bodyEl, …, { flush:'post', immediate:true })（01 §3.3.4），
+// bodyEl 首次挂载/原文译文切换即（重）建 ctrl——懒挂载行展开后同样具备贴底跟随与「↓ 回到最新」
+// 浮标，原「跟随能力对懒挂载体不生效」限制消除。
 const everOpened = ref(open.value);
 function toggle(): void {
   if (props.exportMode) return;
@@ -174,12 +175,27 @@ function onBodyContextMenu(e: MouseEvent): void {
   if (p) useFileLinkMenuStore().open(p, e.clientX, e.clientY);
 }
 
-onMounted(() => {
-  if (bodyEl.value) ctrl = createFollowController(bodyEl.value);
-  ctrl?.setLive(active.value); // immediate 语义：挂载即对齐当前流式状态
-  syncPill();
-  updateFades();
-});
+// P3 双重根因修复（2026-11-27，01 §3.3.4）：①ProcessGroup 折叠思考块懒挂载（everOpened=false
+// 时 v-if 未挂载、bodyEl 为 null）——原一次性 onMounted 绑定后 ctrl 永久 null，首次展开无跟随
+// 无浮标；②原文/译文 v-if/v-else 是两个独立 <div ref="bodyEl">，切换译文时旧 DOM 销毁新建，
+// 原 ctrl 悬空指向已卸载节点。改为响应式监听 bodyEl（flush:'post' 等 DOM 挂载后取 ref）：
+// DOM 换谁 ctrl 就绑谁；el 为 null（懒挂载未展开）时复位浮标与渐隐。
+watch(
+  bodyEl,
+  (el) => {
+    ctrl = el ? createFollowController(el) : null;
+    if (ctrl) {
+      ctrl.setLive(active.value); // immediate 语义：绑定即对齐当前流式状态
+      updateFades();
+      syncPill();
+    } else {
+      pillVisible.value = false;
+      fadeTop.value = false;
+      fadeBottom.value = false;
+    }
+  },
+  { flush: 'post', immediate: true },
+);
 onBeforeUnmount(() => { ctrl = null; });
 
 // 流式起止：live 切换（streaming/sealed 变化都会走 active）
@@ -203,8 +219,9 @@ watch(translatedBlocks, async () => {
   updateFades();
   syncPill();
 });
-// 收起→展开：流式中回到贴底（仅挂载时 bodyEl 已存在的行，fold 内懒挂载行 ctrl=null 不跟随
-// ——见顶部 hb13-v 批C 注记）；非流式保持原位（v-show 常驻 DOM，位置本就保留）
+// 收起→展开：流式中回到贴底（懒挂载行首次展开时 bodyEl 挂载 → watch(bodyEl) 已建 ctrl，
+// 此处跟随照常生效——P3 2026-11-27 起不再有 ctrl=null 的行）；非流式保持原位（v-show 常驻
+// DOM，位置本就保留）
 watch(open, async (v) => {
   if (!v) return;
   await nextTick();
