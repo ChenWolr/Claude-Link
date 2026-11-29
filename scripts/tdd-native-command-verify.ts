@@ -785,7 +785,12 @@ check('新会话延迟持久化：暂态会话链路', () => {
   assert.ok(/async materializeActiveTransient/.test(sessionStore), '应有 materializeActiveTransient');
   assert.ok(sessionStore.includes('bindTransientAttachmentIds'), '物化应带暂态附件绑定');
   assert.ok(!/async createSession\(name/.test(sessionStore), '旧的点击即落库 createSession action 应删除');
-  const guardCount = (sessionStore.match(/if \(this\.activeSession\.transient\)/g) || []).length;
+  // R2-P3-3（Wave 2 R2-C）连带更新：setActiveSessionWorkingDir 留痕前置引入 await 往返，
+  // 暂态分支必须用入口捕获 target（过期引用防护，hb10-PERM-02 同款），旧拼写在该函数被
+  // `const target` + `if (target.transient)` 取代——该形态三重锚定（函数签名/target 捕获/
+  // target.workingDir 写入）计入 1 处，与旧拼写并列计数；阈值 ≥6 不放松。
+  const guardCount = (sessionStore.match(/if \(this\.activeSession\.transient\)/g) || []).length
+    + (/async setActiveSessionWorkingDir\(dir: string \| null\) \{[\s\S]{0,240}const target = this\.activeSession;[\s\S]{0,500}if \(target\.transient\) \{[\s\S]{0,120}target\.workingDir = dir;/.test(sessionStore) ? 1 : 0);
   assert.ok(guardCount >= 6, `会话级 setter 应有暂态内存分支（实际 ${guardCount} 处，含 rename）`);
   assert.ok(useChat.includes('store.activeSession?.transient'), 'sendMessage 应有暂态物化守卫');
   assert.ok(useChat.includes('materializeActiveTransient()'), '守卫应调用 materializeActiveTransient');

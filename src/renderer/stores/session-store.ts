@@ -936,34 +936,49 @@ export const useSessionStore = defineStore('session', {
       void useProviderStore().ensureReload();
     },
     // 会话级工作空间：写入 session.workingDir，spawn 时生效；同时记入最近历史便于复用。
+    // R2-P3-3：addRecentWorkspace 直调仅 setActiveSessionWorkingDir 两互斥分支各 1 处
+    //（顶栏选目录链路唯一入口；ConfigPage.vue Skill 项目目录为独立功能入口，不属选目录链路），
+    // 暂态分支 return 互斥 → 每次选目录恰发 1 次 WORKSPACE_ADD_RECENT；持久分支留痕先于
+    // updateSession 落盘（工作区白名单先有据可查）。原顶栏直调 + store 兜底的双广播形态废弃，
+    // 勿回潮。
     async setActiveSessionWorkingDir(dir: string | null) {
-      if (!this.activeSession) return;
-      // 暂态会话：先写内存（原位变更保单例引用），物化时随 SessionCreateSpec 一并落库；目录照记历史。
-      if (this.activeSession.transient) {
-        this.activeSession.workingDir = dir;
-        // hb12-SMG-02：历史记录失败只影响历史，不影响工作目录切换本身。
+      // hb10-PERM-02 同款入口捕获：await 期间用户可能切走——目录写入仍落回发起时的目标会话
+      //（暂态原位写 workingDir；持久按 target.id 走既有更新通道落库）。
+      const target = this.activeSession;
+      if (!target) return;
+      // 暂态会话：先同步原位写 workingDir（原位变更保单例引用），再留痕——R4-F2 方案 A：
+      // 同步写先于留痕 await，物化读 SessionCreateSpec 时任何时刻都读到新值，暂态选目录 ×
+      // 首条消息物化的交错窗口消除（旧「留痕前置 + find 兜底」形态废弃勿回潮：生产回包序下
+      // WORKSPACE_ADD_RECENT 零 await 确定性先回、物化行在 createSession 回包后才入列，兜底
+      // find 恒 miss、workingDir 落空竞态原样保留，见 .plan-loop round-003 fix-R4-F2 报告）。
+      if (target.transient) {
+        target.workingDir = dir;
+        // hb12-SMG-02：历史记录失败只影响历史，不影响工作目录切换本身（null 清除不留痕）。
         if (dir) {
           try {
             this.recentWorkspaces = await window.claudeLink.addRecentWorkspace(dir);
           } catch {
-            /* 历史失败静默 */
+            /* hb12-SMG-02：历史失败静默 */
           }
         }
         return;
       }
-      try {
-        const updated = await window.claudeLink.updateSession(this.activeSession.id, { workingDir: dir });
-        if (updated) {
-          this.activeSession = updated;
-          this.sessions = this.sessions.map((session) => (session.id === updated.id ? updated : session));
+      // hb12-SMG-02：历史记录失败只影响历史，不影响工作目录切换本身（null 清除不留痕）；
+      // R2-P3-3：持久分支留痕先于 updateSession 落盘。
+      if (dir) {
+        try {
+          this.recentWorkspaces = await window.claudeLink.addRecentWorkspace(dir);
+        } catch {
+          /* hb12-SMG-02：历史失败静默 */
         }
-        // hb12-SMG-02：历史记录独立 try/catch（失败只影响历史）。
-        if (dir) {
-          try {
-            this.recentWorkspaces = await window.claudeLink.addRecentWorkspace(dir);
-          } catch {
-            /* 历史失败静默 */
-          }
+      }
+      try {
+        const updated = await window.claudeLink.updateSession(target.id, { workingDir: dir });
+        if (updated) {
+          // await 期间已切走：列表同步无条件，activeSession 仅仍处本会话时才替换
+          //（不得把本会话的 updated 对象盖到已切走的会话上）。
+          if (this.activeSession?.id === target.id) this.activeSession = updated;
+          this.sessions = this.sessions.map((session) => (session.id === updated.id ? updated : session));
         }
       } catch (error) {
         this.fail(error instanceof Error ? error.message : '更新工作空间失败');
