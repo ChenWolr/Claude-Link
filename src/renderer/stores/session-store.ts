@@ -150,6 +150,11 @@ function buildPersistedCanonical(session: Session): CanonicalContextState | null
 // 重新置入（AppSidebar 常驻消费，不可见过滤器变体）。发起新查询即换代，晚到旧结果/旧失败
 // 一律丢弃。
 let searchSessionsRequestId = 0;
+// R2-P2-7：会话切换消息加载的代际计数（模块级）。switchSession 每次发起抓取 reqSeq =
+// ++switchMessagesSeq；回填/收口时 reqSeq === switchMessagesSeq 才生效——A→B→A 或双击同
+// 会话时过期请求不得清 messagesLoading、不得写消息。startTransientSession / deleteSession
+// （删除当前活跃会话）一并递增，使在途 switchSession 的迟到回包整体作废。
+let switchMessagesSeq = 0;
 // A3（D01-F2/D12-F4）：桥接建会话信号的去抖计时器（模块级，非持久状态）。
 let bridgeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 // 「网页访问」P2 4a/P4：SESSIONS_CHANGED 跨端会话同步信号的去抖计时器（独立于 bridgeRefreshTimer
@@ -203,6 +208,12 @@ export const useSessionStore = defineStore('session', {
     // 再点「新会话」回到同一对象（同 id → chat-draft-store 草稿天然找回）。物化成功即清空（B6）。
     transientDraft: null as Session | null,
     messages: [] as Message[],
+    // P2-13：会话历史加载中标记——switchSession 清空 messages 后、getSessionMessages 回包前为 true。
+    // ChatPage 的居中空态判定须叠加 !messagesLoading，否则切入有历史的会话时 IPC 往返窗口内
+    // isCenteredEmpty 瞬翻 true，会话框跳屏中央闪欢迎页再弹回（0.2s 动画可见）。
+    // 生命周期：switchSession 清空前置 true；getSessionMessages 终态（成功/失败/过期早退）在
+    // finally 且仍为当前会话时置 false；startTransientSession 置 false（暂态无历史可拉）。
+    messagesLoading: false as boolean,
     streamingContent: '',
     streamingThinking: '',
     streamingTool: '',
@@ -503,6 +514,10 @@ export const useSessionStore = defineStore('session', {
     // materializeActiveTransient 物化为同 id 的 DB 行。狂点新会话只回到同一暂态（单例），
     // 侧栏不出现任何条目；文字/附件草稿按 id 存于 chat-draft-store，天然跨视图/跨会话切换存活。
     startTransientSession() {
+      // R2-P2-7：进入暂态使在途 switchSession 的消息加载整体过期（含单例复用早退路径——
+      // 早退同样即时收敛 loading，兜底在途切换链未及收敛的残余，防居中空态误判）。
+      ++switchMessagesSeq;
+      this.messagesLoading = false;
       if (this.activeSession?.transient) useCommandStore().markTransientSession(this.activeSession.id, useConfigStore().config.skillOverrides);
       if (this.activeSession?.transient) return; // 单例：当前已在暂态则原地复用（草稿与选择全保留）
       // 离开的是持久会话：先保存流式快照（与 switchSession 同构），否则下面的瞬态清空会让
@@ -565,6 +580,9 @@ export const useSessionStore = defineStore('session', {
       this.streamingThinking = '';
       this.streamingTool = '';
       this.error = null;
+      // P2-13：暂态无历史可拉、不走 getSessionMessages，直接收敛 loading（兜底上一持久会话
+      // 加载链未及收敛的残余，防居中空态误判）。
+      this.messagesLoading = false;
       this.messages = [];
       this.turnStartIndex = 0;
       this.compactedJustNow = false;
@@ -637,6 +655,9 @@ export const useSessionStore = defineStore('session', {
       }
     },
     async switchSession(session: Session) {
+      // R2-P2-7：抓取本次切换的消息加载代际——await 期间又发起新切换/暂态/删除活跃会话都会
+      // 递增 switchMessagesSeq，本请求的回填与收口随即整体过期（不得写消息、不得清 loading）。
+      const reqSeq = ++switchMessagesSeq;
       // 问题 1：切换会话不再清空一切。保存当前会话的流式快照，恢复目标会话的快照。
       // sending 不再无条件 false，而是根据目标会话是否在 runningSessions 中决定。
       const oldId = this.activeSession?.id;
@@ -671,6 +692,9 @@ export const useSessionStore = defineStore('session', {
       // sending 现在是 getter（从 runningSessions 派生），无需手动设。
       // switchSession 恢复流式快照 + 从 DB 重载 messages 即可。
       this.error = null;
+      // P2-13：先置加载态再清 messages——清空到 getSessionMessages 回包之间的 IPC 窗口内，
+      // 居中空态判定（ChatPage isCenteredEmpty）须看到 loading 而非「空会话」，防闪欢迎页。
+      this.messagesLoading = true;
       this.messages = [];
       this.turnStartIndex = 0;
       // 问题 4：切换会话时复位自动压缩横幅标记，避免会话 A 的横幅串扰到会话 B。
@@ -695,6 +719,9 @@ export const useSessionStore = defineStore('session', {
         // P2-17：并发竞态守卫（对照 materializeActiveTransient 既有先例）——getSessionMessages
         // 的 IPC 往返期间用户可能已切到别的会话，慢响应不得覆盖新会话的 messages/turnStartIndex。
         if (this.activeSession?.id !== session.id) return;
+        // R2-P2-7：代际守卫——双击同会话（A→A）时本请求已被新请求作废，过期回包不得写消息
+        //（旧守卫只拦「切到别的会话」，拦不住同会话的新一代请求）。
+        if (reqSeq !== switchMessagesSeq) return;
         this.messages = loaded;
         // 运行中会话切回时，不能把 turnStartIndex 固定成 0；否则 MessageList 会把全量历史
         // 都当成本回合流式重复内容隐藏，造成「主过程/思考消失但计时还在跳」。
@@ -704,6 +731,13 @@ export const useSessionStore = defineStore('session', {
         }
       } catch {
         // session may have no messages yet
+      } finally {
+        // P2-13：加载终态（成功/失败/竞态早退 return 都会经过 finally）收敛 loading；
+        // 仅仍为当前会话才清——await 期间已切走时由新会话自己的 switchSession 接管，
+        // 旧会话迟到回包不得误清新会话的 loading 态。
+        // R2-P2-7：再叠加代际守卫——双击同会话/A→B→A 时过期请求不得清新请求在途的 loading
+        //（新请求自持 loading=true，由其自身 finally 收敛；过期请求跳过即无副作用）。
+        if (this.activeSession?.id === session.id && reqSeq === switchMessagesSeq) this.messagesLoading = false;
       }
       // P1-G2（网页运行态同步）：切到运行中会话时拉投影细快照——恢复已流出内容/瞬态/权威计时。
       // 桌面不关窗时靠事件流累积本就无需；网页重开/断线重连后点进 running 会话全靠这里。
@@ -758,6 +792,11 @@ export const useSessionStore = defineStore('session', {
         this.searchResults = this.searchResults.filter((s) => s.id !== id);
       }
       if (this.activeSession?.id === id) {
+        // R2-P2-7：删除当前活跃会话——在途 switchSession（含本会话）的消息加载整体过期，
+        // 并即时收敛 loading（乐观置空后不等迟到回包）；失败回滚恢复 activeSession 的路径
+        // 同样不卡死加载态（在途请求已全部作废，回滚无人再置 true）。
+        ++switchMessagesSeq;
+        this.messagesLoading = false;
         this.activeSession = null;
         this.messages = [];
       }

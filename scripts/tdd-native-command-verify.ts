@@ -805,7 +805,7 @@ check('新会话延迟持久化：暂态会话链路', () => {
     'SessionCreateSpec 应含 permissionMode/thinkingLevel（F-1：暂态选择随物化落库）',
   );
   assert.ok(
-    /startTransientSession\(\) \{[\s\S]{0,450}?this\.sessionStreams\[oldId\]/.test(sessionStore),
+    /startTransientSession\(\) \{[\s\S]{0,700}?this\.sessionStreams\[oldId\]/.test(sessionStore),
     'startTransientSession 应保存离开会话的流式快照（F-2：与 switchSession 同构）',
   );
   assert.ok(

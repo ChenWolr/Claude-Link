@@ -304,7 +304,10 @@ console.log('\n=== 18) M1: result 错误回合(subtype error/is_error)必须给�
 console.log('\n=== 19) M2: 切换会话必须重置 sending/error/streaming ===');
 {
   const ss = readRel('src/renderer/stores/session-store.ts');
-  const sw = ss.match(/switchSession[\s\S]{0,400}/)?.[0] ?? '';
+  // 窗口锚定真实函数定义——此前锚到文件内首个「switchSession」字样，会被 state 区 P2-13
+  // 加载态注释劫持，400 字符窗恰把 state 块 streamingThinking 截在窗外（全量误红）；
+  // 行为本体（快照保存/恢复/清空块）未变，改锚 async switchSession( 函数体断言真实代码。
+  const sw = ss.match(/async switchSession\([\s\S]{0,1600}/)?.[0] ?? '';
   check('switchSession 清空 streamingContent', sw.includes('streamingContent') || sw.includes('clearStream'));
   check('switchSession 清空 streamingThinking', sw.includes('streamingThinking') || sw.includes('clearThinking'));
 }
