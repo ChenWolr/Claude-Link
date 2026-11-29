@@ -46,6 +46,7 @@
     "scripts/tdd-translate-source-hint-verify.ts",
     "scripts/tdd-translate-zh-guard-verify.ts",
     "scripts/tdd-chat-ui-parity-structure-verify.ts",
+    "scripts/tdd-skill-probe-recovery-verify.ts",
     "src/renderer/env.d.ts"
   ]
 }

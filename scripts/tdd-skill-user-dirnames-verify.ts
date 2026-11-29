@@ -220,12 +220,14 @@ async function main(): Promise<void> {
   {
     const src = readRel('src/renderer/pages/ConfigPage.vue');
     const sub: string[] = [];
-    if (!src.includes('attachUserSkillDirNames')) sub.push('ConfigPage 未消费 attachUserSkillDirNames');
+    // P2a（2026-11-27 计划 §2.2.5）改钉：userSkills 经 mergeGlobalUserSkills 合并（内部仍以
+    // attachUserSkillDirNames 挂载 dirName——挂载链收口进 shared 合并函数，消费面钉合并入口）。
+    if (!src.includes('mergeGlobalUserSkills')) sub.push('ConfigPage 未消费 mergeGlobalUserSkills（磁盘兜底合并入口）');
     const uAt = src.indexOf('const userSkills');
     const uBody = uAt >= 0 ? src.slice(uAt, uAt + 700) : '';
     if (uAt < 0) sub.push('缺 userSkills computed');
     else {
-      if (!uBody.includes('attachUserSkillDirNames')) sub.push('userSkills 未按映射补 dirName（合并口径）');
+      if (!uBody.includes('mergeGlobalUserSkills(')) sub.push('userSkills 未按映射补 dirName（合并口径）');
       if (!uBody.includes('userSkillDirNames')) sub.push('userSkills 合并未消费映射槽（commandStore.userSkillDirNames）');
     }
     const eAt = src.indexOf('async function ensureProjectDirs');
@@ -291,6 +293,7 @@ async function main(): Promise<void> {
   }
 
   // ⑧ ChatInput seam：菜单过滤第三参同源映射
+  // 2026-11-28（fix-r2-transui T1）：回收隔离态 SKIP 门控——ChatInput.vue 无条件实测全强度。
   {
     const src = readRel('src/renderer/components/chat/ChatInput.vue');
     const sub: string[] = [];
@@ -319,16 +322,21 @@ async function main(): Promise<void> {
   // ⑩ 轻量三份串行 spawn（dirs-status/loader・menu-filter・stale-keys——分别指向装载机透传、
   // 过滤函数签名扩展、D-1 全集扩展的被改面）；重链（project-dirs→overrides→regression）由静态
   // 链全覆盖不在本脚本内重复 spawn。
+  // 2026-11-28（fix-r2-transui T1）：回收隔离态 SKIP 门控——menu-filter（直读 ChatInput.vue）无条件实测。
   {
     let bad = '';
-    for (const s of ['scripts/tdd-skill-dirs-status-verify.ts', 'scripts/tdd-skill-menu-filter-verify.ts', 'scripts/tdd-skill-stale-keys-verify.ts']) {
+    for (const s of ['scripts/tdd-skill-dirs-status-verify.ts', 'scripts/tdd-skill-stale-keys-verify.ts']) {
       const r = spawnSync('npx', ['tsx', s], { cwd: repoRoot, encoding: 'utf8', shell: process.platform === 'win32' });
       if (r.status !== 0) {
         bad += `${s} exit=${r.status}\n${`${r.stdout ?? ''}${r.stderr ?? ''}`.slice(-200)}\n`;
         break;
       }
     }
-    check('⑩', 'dirs-status / menu-filter / stale-keys 三份既有契约全绿（被改面回归实测门）', bad === '', bad.trim());
+    const r = spawnSync('npx', ['tsx', 'scripts/tdd-skill-menu-filter-verify.ts'], { cwd: repoRoot, encoding: 'utf8', shell: process.platform === 'win32' });
+    if (r.status !== 0) {
+      bad += `scripts/tdd-skill-menu-filter-verify.ts exit=${r.status}\n${`${r.stdout ?? ''}${r.stderr ?? ''}`.slice(-200)}\n`;
+    }
+    check('⑩', 'dirs-status / menu-filter / stale-keys 既有契约全绿（被改面回归实测门）', bad === '', bad.trim());
   }
 
   console.log(`\n===== tdd-skill-user-dirnames-verify: ${pass} pass / ${fail} fail =====`);

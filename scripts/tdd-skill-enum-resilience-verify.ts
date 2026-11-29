@@ -92,7 +92,11 @@ async function main(): Promise<void> {
     const ipc = readRel('src/main/ipc-handlers.ts');
     const sub: string[] = [];
     if (!/let collectInFlight:\s*Promise<ProjectDirEntry\[\]>\s*\|\s*null\s*=\s*null/.test(src)) sub.push('缺 collectInFlight 模块级在飞槽');
-    if (!/if \(collectInFlight\) return collectInFlight;/.test(src)) sub.push('缺并发早退共享形态');
+    // P2-4（fix-r1 round-001）源形升级：在飞共享早退改为 bypassInFlight 门控——普通调用共享
+    // 在飞 Promise，bypassCache 手动刷新穿透旧在飞槽真实重扫；bypass 跑不占槽（条件赋值）。
+    // 旧字面 `if (collectInFlight) return collectInFlight;` 已被该修复合法取代，钉新形态。
+    if (!/if \(!input\.bypassInFlight && collectInFlight\) return collectInFlight;/.test(src)) sub.push('缺 bypassInFlight 门控并发早退共享形态');
+    if (!/if \(input\.bypassInFlight !== true\) collectInFlight = promise;/.test(src)) sub.push('缺 bypass 不占在飞槽形态');
     if (!/\.finally\(\(\) => \{\s*(if \(collectInFlight === promise\)\s*)?collectInFlight = null;/.test(src)) sub.push('缺 finally 清空在飞槽');
     if (!/badDirCacheHas\(d\.path\)/.test(src)) sub.push('缺循环头负缓存跳过接线');
     if (!/badDirCacheMark\(d\.path\)/.test(src)) sub.push('缺 stat 超时标记接线');

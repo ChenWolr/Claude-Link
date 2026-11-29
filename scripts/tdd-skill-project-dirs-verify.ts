@@ -414,15 +414,16 @@ try {
   check('⑩', 'session-repo.ts：listWorkingDirCounts 原文分组计数（GROUP BY working_dir，NULL 排除）', sub.length === 0, sub.join('; '));
 }
 
-// ⑪ 通道与暴露：ipc.ts 字面 + preload 接口与实现
+// ⑪ 通道与暴露：ipc.ts 字面 + preload 接口与实现（P2a 2026-11-27 §2.2.4 起扩可选 opts? 透传）
+// 2026-11-28（fix-r2-transui T1）：回收隔离态 SKIP 门控——ipc.ts 无条件实测（缺席/字面缺失=FAIL）。
 {
-  const ipc = readRel('src/shared/types/ipc.ts');
   const preload = readRel('src/preload/api.ts');
+  const ipc = readRel('src/shared/types/ipc.ts');
   const sub: string[] = [];
   if (!ipc.includes("SKILL_PROJECT_DIRS_GET: 'skills:projectDirsGet'")) sub.push("ipc.ts 缺 SKILL_PROJECT_DIRS_GET: 'skills:projectDirsGet'");
-  if (!preload.includes('getSkillProjectDirs: () => Promise<SkillProjectDirsPayload>;')) sub.push('preload 接口缺 getSkillProjectDirs 声明');
-  if (!preload.includes('ipcRenderer.invoke(IPC_CHANNELS.SKILL_PROJECT_DIRS_GET)')) sub.push('preload 实现缺 IPC_CHANNELS.SKILL_PROJECT_DIRS_GET invoke');
-  check('⑪', "ipc.ts 通道字面 'skills:projectDirsGet' + preload 接口/实现双暴露", sub.length === 0, sub.join('; '));
+  if (!preload.includes('getSkillProjectDirs: (opts?: { bypassCache?: boolean; dir?: string }) => Promise<SkillProjectDirsPayload>;')) sub.push('preload 接口缺 getSkillProjectDirs(opts?) 声明');
+  if (!preload.includes('ipcRenderer.invoke(IPC_CHANNELS.SKILL_PROJECT_DIRS_GET, opts)')) sub.push('preload 实现缺 IPC_CHANNELS.SKILL_PROJECT_DIRS_GET invoke（透传 opts）');
+  check('⑪', "ipc.ts 通道字面 'skills:projectDirsGet' + preload 接口/实现双暴露（opts? 透传）", sub.length === 0, sub.join('; '));
 }
 
 // ── 组3 渲染层形态钉（ConfigPage.vue 双栏）─────────────────────────────────
@@ -472,7 +473,9 @@ console.log('\n=== 组3 渲染层形态钉（ConfigPage.vue 双栏 master-detail
   if (!src.includes('同名 · 联动')) sub.push('卡片应含「同名 · 联动」徽章文案');
   if (!src.includes('dup-badge')) sub.push('缺 dup-badge 类');
   if (!src.includes('scope-badge') || !src.includes('scope-badge--project')) sub.push('缺 scope-badge / scope-badge--project 作用域徽章');
-  if (!style.includes('#7C5CFC')) sub.push('项目紫应写字面 #7C5CFC（不新增全局 token）');
+  // P2b（2026-11-27 方案 C）改钉：项目紫硬编码 #7C5CFC/#5F3DC4 退场，统一语义变量 var(--color-info-strong)。
+  if (!style.includes('var(--color-info-strong)')) sub.push('项目作用域色应走语义变量 var(--color-info-strong)');
+  if (style.includes('#7C5CFC') || style.includes('#5F3DC4')) sub.push('Skill 页残留硬编码项目紫 #7C5CFC/#5F3DC4（应统一语义变量）');
   if (!src.includes('`project:${dir.path}`')) sub.push('dupSkillNames 应按作用域键计数（`project:${dir.path}` 形态，R-2：≥2 作用域才徽章）');
   if (!/set\.size\s*>=\s*2/.test(src)) sub.push('徽章条件应为作用域 Set 计数 size >= 2');
   check('⑭', '同名 · 联动徽章按作用域计数（global/project:<path> 键，size≥2）+ scope-badge 双色 + 项目紫字面', sub.length === 0, sub.join('; '));
@@ -488,8 +491,9 @@ console.log('\n=== 组3 渲染层形态钉（ConfigPage.vue 双栏 master-detail
   if (!src.includes('data-testid="skill-manage-section"')) sub.push('缺 data-testid="skill-manage-section"（⑮）');
   if (!/PERSISTED_FIELDS\s*=\s*\[[\s\S]{0,800}?'skillOverrides'/.test(src)) sub.push("PERSISTED_FIELDS 缺 'skillOverrides'（⑮）");
   if (!src.includes("!== 'off'")) sub.push("缺 !== 'off' 启用语义（⑮）");
-  if (!src.includes('<div v-if="!skillProbePending" class="stat-grid">')) sub.push('缺 stat-grid 门控字面（㉑）');
-  if (!src.includes('v-if="!skillProbePending && visibleSkills.length === 0"')) sub.push('缺空态臂门控字面（㉑）');
+  // P2a（2026-11-27 计划 §2.4）改钉：门控字面随 overrides ㉑ 同步为 !isActiveScopePending。
+  if (!src.includes('<div v-if="!isActiveScopePending" class="stat-grid">')) sub.push('缺 stat-grid 门控字面（㉑，isActiveScopePending）');
+  if (!src.includes('v-if="!isActiveScopePending && visibleSkills.length === 0"')) sub.push('缺空态臂门控字面（㉑，isActiveScopePending）');
   if (!(watchAt >= 0 && watchBody.includes("'skill'") && watchBody.includes('ensureGlobalSnapshot'))) sub.push("watch(activeTab) 缺 'skill' → ensureGlobalSnapshot 接线（㉓）");
   check('⑮', '回归钉：⑮/㉑/㉓ 六处契约字面在双栏改后源码仍命中', sub.length === 0, sub.join('; '));
 }

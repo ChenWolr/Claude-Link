@@ -17,7 +17,7 @@ import ReleaseNotesView from '../components/common/ReleaseNotesView.vue';
 import { THEME_PALETTES, FONT_SCALE_SIZES } from '../../shared/constants';
 import { sanitizeTaskDelayMinutes } from '../../shared/queue-config';
 import { sanitizeMaxTurns } from '../../shared/max-turns';
-import { attachUserSkillDirNames, findStaleSkillKeys, isStaleKeyScanReady, loadSkillProjectDirs, normalizeDirKey } from '../../shared/project-skills';
+import { findStaleSkillKeys, isStaleKeyScanReady, loadSkillProjectDirs, mergeGlobalUserSkills, normalizeDirKey, type CommandItem } from '../../shared/project-skills';
 // 网页访问（局域网）P5：sanitize 与主进程同源（端口夹取/Host 归一）；信息卡视图类型。
 import { sanitizeWebAccessConfig, WEB_ACCESS_DEFAULT_PORT } from '../../shared/web-access-protocol';
 import type { WebAccessConfig } from '../../shared/types/config';
@@ -36,7 +36,8 @@ import {
 } from '../../shared/translation-core';
 import type { WebAccessInfoView } from '../../shared/types/ipc';
 import { useInteractionStore } from '../stores/interaction-store';
-import type { ProjectDirEntry, SdkCommand } from '../../shared/types/command';
+import type { ProjectDirEntry, ProjectDirSkill } from '../../shared/types/command';
+import { useFsPickerStore } from '../stores/fs-picker-store';
 import type { AppUpdateState } from '@shared/types/update';
 import { BUILD_REV, BUILD_TIME } from '@shared/build-info';
 import { aboutCheckButtonLabel, latestVersionText } from '../../shared/update-presentation';
@@ -427,10 +428,18 @@ const skillSearch = ref('');
 const skillFilter = ref<SkillFilterId>('all');
 
 // S2-P2-2：null（无快照）与 status==='loading'（探测在飞/启动空窗回填）同属「探测中」——
-// 状态条走同一占位；统计三卡与空态网格在该态不渲染（0/0/0 + 「无匹配的 Skill」是误导空态）。
+// 状态条走同一占位；本 computed 仅表述「全局引擎探针自身状态」（视图门控改由 isActiveScopePending
+// 承担——P2a 解耦后项目级作用域永不被全局探针遮挡）。
 const skillProbePending = computed(() => {
   const snapshot = commandStore.globalSnapshot;
   return !snapshot || snapshot.status === 'loading';
+});
+
+// P2a（2026-11-27 计划 §2.4）：引擎全局快照是否就绪（ready=有清单 / empty=探测成功的真空终态）。
+// mergeGlobalUserSkills 的 engineReady 入参与状态条「已与引擎同步」徽标共用此判定。
+const engineGlobalReady = computed(() => {
+  const s = commandStore.globalSnapshot?.status;
+  return s === 'ready' || s === 'empty';
 });
 
 // 冷启动自愈（2026-09-15）：globalSnapshot 的广播可能早于 App.vue 订阅注册而永久丢失，本页
@@ -465,6 +474,15 @@ let projectDirsRequestId = 0;
 // 永久退化（错误可见 + rail 重试入口）。失败仍保留旧值不抛页面（B9 语义不变）。
 const projectDirsPending = ref(false);
 const projectDirsError = ref<string | null>(null);
+// P2a（2026-11-27 计划 §2.4）：视图作用域等待门控——与 skillProbePending（引擎探针自身状态）解耦。
+// 项目作用域只看项目目录装载（引擎探测再慢也不遮挡项目级列表）；全局作用域仅在「引擎探测中且
+// 磁盘直读兜底尚无数据且目录装载也在进行」的首装冷启动窗口整页占位——磁盘兜底一旦有数据立即放行。
+const isActiveScopePending = computed(() => {
+  if (skillScope.value.kind === 'project') {
+    return projectDirsPending.value && projectDirs.value.length === 0;
+  }
+  return skillProbePending.value && userSkillsDisk.value.length === 0 && projectDirsPending.value;
+});
 // X-1/X-2（2026-09-19 独立评审 §2）：fm 名→目录名映射「至少成功装载一次」旗标（首访前 false）。
 // 未装载时全局开关键集不可信（fm≠dir 条目回退 slash 名键）：D-1 清理入口不列失效键（X-1）、
 // 全局卡片开关禁用 + title 提示（X-2「键名映射读取中」；W-2 超时态分化「键名映射读取超时」）；
@@ -479,21 +497,29 @@ const userDirNamesTimedOut = ref(false);
 // 每次进 tab 现查（覆盖式更新）。E-7：经 shared 装载状态机（桩可测），resolve 写目录 /
 // reject 写 projectDirsError，catch 不再吞到无形；代际失守（C-4）直接作废，不动 pending——
 // 更新中的请求会在自身落定时收敛状态。
-async function ensureProjectDirs(): Promise<void> {
+// P2a（2026-11-27 计划 §2.4）：opts 可选参透传 getSkillProjectDirs——bypassCache 穿透坏目录
+// 负缓存（项目级「重新枚举」/ 全局「立即刷新」并发双刷 / 添加目录后重拉），dir 定向重枚举。
+// A-M1（fix-r2 round-002）：返回 Promise<boolean>——false=本次载荷被代际守卫丢弃（过期请求，
+// 调用方不得据此消费 projectDirs / 切作用域），true=请求已收敛；既有 void 调用方零影响。
+async function ensureProjectDirs(opts?: { bypassCache?: boolean; dir?: string }): Promise<boolean> {
   const requestId = ++projectDirsRequestId;
   projectDirsPending.value = true;
   projectDirsError.value = null;
   userDirNamesTimedOut.value = false;
-  const r = await loadSkillProjectDirs(() => window.claudeLink.getSkillProjectDirs());
-  if (requestId !== projectDirsRequestId) return;
+  const r = await loadSkillProjectDirs(() => window.claudeLink.getSkillProjectDirs(opts));
+  if (requestId !== projectDirsRequestId) return false;
   if (r.ok) {
     projectDirs.value = r.dirs;
     // Y-1：用户根枚举超时（载荷标记）与「合法空」区分——超时映射内容不可信：不覆盖映射槽、
     // 不置就绪旗标（首访超时 ready 保持 false，X-1 清理门控与 X-2 开关禁用自然兜住；曾装载过
     // 则保留旧映射，消费旧值为已申报残面）；不写 projectDirsError（两源独立），rail 独立超时提示。
+    // P2-3（fix-r1 round-001）：userSkillsDisk 写入移入非超时 else 分支——超时拍不覆盖既有
+    // 磁盘直读条目（原无条件写入会在超时拍把磁盘直读卡片瞬间清空全灭）。
     if (r.userSkillDirNamesTimedOut) {
       userDirNamesTimedOut.value = true;
     } else {
+      // P2a：磁盘直读兜底条目同拍写入（引擎未就绪时 mergeGlobalUserSkills 秒开视图的数据源）。
+      userSkillsDisk.value = r.userSkillsDisk;
       // R-1：同拍载荷携带全局 fm 名→目录名映射 → 写 commandStore.userSkillDirNames 槽
       //（ChatInput '/' 菜单过滤同源消费）；代卫失守早退时同样不写（与 projectDirs 同生命周期）。
       commandStore.userSkillDirNames = r.userSkillDirNames;
@@ -504,6 +530,57 @@ async function ensureProjectDirs(): Promise<void> {
     projectDirsError.value = r.error;
   }
   projectDirsPending.value = false;
+  return true;
+}
+
+// P2a（2026-11-27 计划 §2.4）：全局「立即刷新」并发双刷——引擎重探（refreshGlobalCommands 现可
+// 中止卡死探针并重启）+ 磁盘目录 bypassCache 重拉（allSettled：两路独立成败互不拖累）。
+async function handleGlobalSkillRefresh(): Promise<void> {
+  await Promise.allSettled([commandStore.refreshGlobal(), ensureProjectDirs({ bypassCache: true })]);
+}
+
+// P2a（2026-11-27 计划 §2.4）：「添加项目目录」入口——应用内跨端目录选择器（严禁原生
+// dialog.showOpenDialog，Electron 与网页版行为一致）→ 写入最近工作区 → bypassCache 重拉 →
+// 新目录入列自动切作用域；未命中清单轻提示（collectSkillProjectDirs 收录无 skill 目录的项目，
+// 仅「目录不可访问」才不命中——「超展示上限」对刚添加目录不可达：addRecentWorkspace 置顶保留、
+// 满员顶出的是最早条目，P3-5/R3-F2）；ensureProjectDirs 代际守卫丢弃过期载荷时
+// 中性文案并跳过切换（A-M1）。
+async function onAddSkillProjectDir(): Promise<void> {
+  const r = await useFsPickerStore().openFilePicker({ mode: 'directory', title: '添加项目目录以扫描 Skill' });
+  if (!r || r.kind !== 'directory' || !r.dir?.trim()) return;
+  // P3-5（fix-r1 round-001）：addRecentWorkspace / 重拉失败兜底 toast（不再静默吞错）。
+  let landed = true;
+  try {
+    await window.claudeLink.addRecentWorkspace(r.dir);
+    landed = await ensureProjectDirs({ bypassCache: true });
+  } catch (e) {
+    showToast(`添加项目目录失败：${e instanceof Error && e.message ? e.message : '请重试'}`);
+    return;
+  }
+  // A-M1（fix-r2 round-002）：载荷被代际守卫丢弃 → 中性文案，不归因「不可访问/超上限」，跳过切换。
+  if (!landed) {
+    showToast('已加入工作区列表，清单刷新中，请稍后查看');
+    return;
+  }
+  const matched = projectDirs.value.find((d) => normalizeDirKey(d.path) === normalizeDirKey(r.dir));
+  if (matched) {
+    skillScope.value = { kind: 'project', path: matched.path };
+  } else {
+    // P3-5：文案对齐收录语义——collectSkillProjectDirs 收录无 skill 目录的项目（列表可见），
+    // 未命中 = 目录不可访问（R3-F2/M-A-3：「超展示上限」对刚添加目录不可达，满 12 条顶出的是最早条目）。
+    showToast('已加入工作区列表，但未在当前项目清单中加载（可能目录不可访问）');
+  }
+}
+
+// P2b（方案 C 总览卡）：作用域切换下拉（原生 select，键盘可达）。
+function onScopeSelectChange(e: Event): void {
+  const v = (e.target as HTMLSelectElement).value;
+  if (v === '__global__') {
+    skillScope.value = { kind: 'global' };
+    return;
+  }
+  const matched = projectDirs.value.find((d) => d.path === v);
+  if (matched) skillScope.value = { kind: 'project', path: matched.path };
 }
 
 // R-3 幽灵作用域回退：现查刷新后选中目录已不在清单（被删/淘汰）→ 自动回全局作用域。
@@ -553,14 +630,53 @@ const activeProjectDir = computed(() =>
     : null,
 );
 
-// 作用域全集：全局 = userSkills（origin==='user-skill'，条目经 attachUserSkillDirNames 补
-// dirName——R-1 起全局与项目同口径）；项目 = 目录 skills。开关键经 skillKey 取值（P2-3 键名
-// 口径：一律目录名）。目录匹配同走归一键（A-2/D-10，与幽灵回退/activeProjectDir 同口径）。
+// 作用域全集：全局 = userSkills（引擎快照 user-skill 子集 ∪ 磁盘直读兜底，dirName 同源挂载——
+// R-1 起全局与项目同口径）；项目 = 目录 skills。开关键经 skillKey 取值（P2-3 键名口径：一律
+// 目录名）。目录匹配同走归一键（A-2/D-10，与幽灵回退/activeProjectDir 同口径）。
 const scopeItems = computed<Array<{ name: string; dirName?: string; description: string }>>(() =>
   skillScope.value.kind === 'global'
     ? userSkills.value
     : (projectDirs.value.find((d) => normalizeDirKey(d.path) === normalizeDirKey((skillScope.value as { path: string }).path))?.skills ?? []),
 );
+
+// P2b（方案 C 总览卡）：启用率进度微条——当前作用域 已启用 X / Y + 百分比宽度（Y=0 时空条）。
+const scopeEnabledRatio = computed(() => {
+  const total = scopeItems.value.length;
+  const enabled = skillEnabledCount.value;
+  return {
+    enabled,
+    total,
+    percent: total > 0 ? `${Math.round((enabled / total) * 100)}%` : '0%',
+  };
+});
+
+// P2a（2026-11-27 计划 §2.4）状态提示条分层徽标（诚实反馈数据来源，消除假死感）：
+// 引擎 ready/empty →「已与引擎同步 · HH:mm:ss」；探测中已有磁盘数据 →「本地磁盘直读（引擎后台
+// 同步中…）」；探测中无磁盘数据 →「正在从 Claude Code 引擎探测全局 Skill…」；error/degraded →
+// 错误文案 + 醒目「重试引擎探测」（状态条既有通道），磁盘直读卡片仍可见可开关。
+const syncSourceBadge = computed<{ text: string; tone: 'ok' | 'disk' | 'pending' | 'error' | 'proj' }>(() => {
+  if (skillScope.value.kind === 'project') {
+    return projectDirsPending.value
+      ? { text: '正在重新枚举项目目录…', tone: 'pending' }
+      : { text: '已从磁盘枚举当前清单', tone: 'proj' };
+  }
+  const st = commandStore.globalSnapshot?.status;
+  if (st === 'ready' || st === 'empty') {
+    const at = commandStore.globalSnapshot?.updatedAt;
+    const hhmmss = at && !Number.isNaN(new Date(at).getTime()) ? new Date(at).toTimeString().slice(0, 8) : '';
+    return { text: hhmmss ? `已与引擎同步 · ${hhmmss}` : '已与引擎同步', tone: 'ok' };
+  }
+  if (st === 'degraded' || st === 'error') return { text: '引擎探测异常，可重试', tone: 'error' };
+  if (userSkillsDisk.value.length > 0) return { text: '本地磁盘直读（引擎后台同步中…）', tone: 'disk' };
+  return { text: '正在从 Claude Code 引擎探测全局 Skill…', tone: 'pending' };
+});
+
+// P2b（方案 C）：卡片首字母软底图标章文本——kebab/snake 名取前两段首字母，其余取前两字符。
+function monogramOf(name: string): string {
+  const parts = name.split(/[-_.]/).filter(Boolean);
+  if (parts.length >= 2 && parts[0][0] && parts[1][0]) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return name.slice(0, 2).toUpperCase();
+}
 
 // 同名联动徽章判定（R-2 按作用域计数，计划 §3.3 口径）：名字出现于 ≥2 个「作用域」
 // （'global' / `project:<path>`）的全集才徽章——单目录同名已由主进程去重，逐条计数会把
@@ -588,22 +704,25 @@ function projectEnabledCount(dir: ProjectDirEntry): number {
   return dir.skills.filter((s) => isSkillEnabled(skillKey(s))).length;
 }
 
-// 全局作用域条目 = 引擎快照 user-skill 子集（显示名 = slash 名 = frontmatter 名，快照无目录名）。
-// R-1（review 2026-09-18 验收 §3）：按 commandStore.userSkillDirNames（ConfigPage 现查
-// SKILL_PROJECT_DIRS_GET 载荷同源写入）为每条补 dirName——下游 skillKey（dirName ?? name）/
-// 开关/统计/可见性过滤/D-1 全集统一到目录名口径；映射未命中（fm==dir 公共形态或未进过 Skill 页）
-// dirName 缺省，skillKey 回退 slash 名（与收口前行为一致）。
-const userSkills = computed<Array<SdkCommand & { dirName?: string }>>(() => {
+// 全局作用域条目 = 引擎快照 user-skill 子集 ∪ ~/.claude/skills 磁盘直读兜底（P2a §2.2.5 经
+// mergeGlobalUserSkills 合并去重）：引擎就绪（ready|empty）时挂 dirName 后按 (dirName ?? name)
+// 小写键去重合并（磁盘补描述/补新条目）；引擎未就绪时磁盘直映（秒开可用、开关可操作）。
+// R-1（review 2026-09-18 验收 §3 R-1）：dirName 挂载与映射槽同源——下游 skillKey（dirName ?? name）/
+// 开关/统计/可见性过滤/D-1 全集统一到目录名口径；映射未命中（fm==dir 公共形态）skillKey 回退
+// slash 名（与收口前行为一致）。
+const userSkills = computed<CommandItem[]>(() => {
   const snapshot = commandStore.globalSnapshot;
-  if (!snapshot) return [];
-  return attachUserSkillDirNames(
-    snapshot.commands
-      .filter((c) => c.origin === 'user-skill')
-      .slice()
-      .sort((a, b) => a.name.localeCompare(b.name)),
-    commandStore.userSkillDirNames,
-  );
+  // 引擎 user-skill 子集（快照无目录名，merge 内经 attachUserSkillDirNames 挂载）；P2a：磁盘直读兜底经
+  // mergeGlobalUserSkills 合并去重（引擎就绪去重合并 / 未就绪磁盘直映秒开）。
+  const engineItems: CommandItem[] = snapshot
+    ? snapshot.commands.filter((c) => c.origin === 'user-skill').slice().sort((a, b) => a.name.localeCompare(b.name))
+        .map((c) => ({ name: c.name, description: c.description, source: 'sdk' as const }))
+    : [];
+  return mergeGlobalUserSkills(engineItems, userSkillsDisk.value, commandStore.userSkillDirNames, engineGlobalReady.value);
 });
+// P2a（2026-11-27 计划 §2.2.5）：SKILL_PROJECT_DIRS_GET 载荷 userSkillsDisk（~/.claude/skills 磁盘
+// 直读完整条目）——引擎未就绪时经 mergeGlobalUserSkills 直映为可展示条目（秒开可用、开关可操作）。
+const userSkillsDisk = ref<ProjectDirSkill[]>([]);
 
 // 开关语义：checked = 启用。启用 = 未禁用（键缺失或值非 'off' 均视为启用）；?. 防御存量存储缺键形态。
 function isSkillEnabled(name: string): boolean {
@@ -661,11 +780,13 @@ const scopePathText = computed(() =>
 // （setGlobalFallback 只产 ready/empty；load() 回填只产 loading/degraded/cache 副本）不产 stale，
 // 该臂不可达；stale 仅存在于 per-session 快照（commands-get 指纹比对），不在本页数据链上。
 
-// B-1（review 2026-09-18）：degraded/error 态显式重试入口——ensureGlobalSnapshot 守卫收窄后对
-// 失败态放行重拉，本函数即 Skill 页的自愈通道（Skill 页无「重开菜单」旁路，degraded 文案已
-// 在 commands-get 同步修正；幂等与 in-flight 锁复用 ensure 自身）。
+// B-1（review 2026-09-18）：degraded/error 态显式重试入口。
+// P1-2（fix-r1 round-001）：改走 handleGlobalSkillRefresh——原 ensureGlobalSnapshot 被 60s 节流与
+// globalFallback 非空守卫双重封死（探测失败后点击无效）；refreshGlobalCommands 无条件中止卡死
+// 探针并重启，并发 bypassCache 重拉磁盘目录。重复触发由按钮 :disabled="commandStore.globalRefreshing"
+// 承担（函数名保留，tdd-skill-probe-retry ⑦ 接线零破坏）。
 function retryGlobalSnapshot(): void {
-  void commandStore.ensureGlobalSnapshot();
+  void handleGlobalSkillRefresh();
 }
 
 // D-1（review 2026-09-18 §3-3）+ R-1：死键识别——键 ∈ skillOverrides 但 ∉（全局 userSkills 经
@@ -1157,8 +1278,8 @@ const updateStageTone = computed(() => {
                 </span>
                 <span class="skill-md-item__path">~/.claude/skills</span>
                 <span class="skill-md-item__meta">
-                  <!-- C-6：探测中显「…」占位，与统计卡同门控（不再误显 共0·0 启用） -->
-                  <template v-if="skillProbePending">共 … · … 启用</template>
+                  <!-- C-6 + P2a：探测中且磁盘兜底尚无数据时显「…」占位；磁盘直读已有数据立即显真实计数 -->
+                  <template v-if="skillProbePending && userSkillsDisk.length === 0">共 … · … 启用</template>
                   <template v-else>共 {{ userSkills.length }} · {{ globalEnabledCount }} 启用</template>
                 </span>
                 <!-- S5：本次刷新新增数徽标（重进 tab 清零防陈旧常驻） -->
@@ -1200,12 +1321,91 @@ const updateStageTone = computed(() => {
                 <span class="skill-md-item__path">{{ dir.path }}</span>
                 <span class="skill-md-item__meta">共 {{ dir.skills.length }} · {{ projectEnabledCount(dir) }} 启用 · {{ dir.sessionCount }} 会话</span>
               </button>
+              <!-- P2a（§2.4）：「添加项目目录」入口——应用内跨端选择器（与总览卡「＋ 添加目录」同链）。 -->
+              <button type="button" class="skill-md-rail__add" data-testid="skill-add-project-dir" @click="onAddSkillProjectDir">＋ 添加项目目录</button>
               <div class="skill-md-rail__foot">目录自动来自最近工作区、会话工作目录与默认工作区；已删除的目录不再显示。开关按 Skill 名全局生效。</div>
             </nav>
 
             <!-- 右栏：所选作用域详情 -->
             <div class="skill-md-main">
               <div class="skill-md-main__head">
+                <!-- P2b（方案 C · 柔和画布）顶部总览卡：左=作用域切换下拉（全局 + 各项目目录 + 数量）
+                     + 启用率进度微条（已启用 X / Y + 同步来源徽标，P2a 四层状态）；右=自动同步开关
+                     + ＋添加目录 + 立即刷新/重新枚举 主按钮。视觉基准 style-c-soft-studio.html。 -->
+                <div class="skill-overview-card" data-testid="skill-overview-card">
+                  <div class="skill-overview-left">
+                    <!-- P2-2（fix-r1 round-001）：受控 :value 绑定（含幽灵回退/未入列态归一 __global__），
+                         移除 option 多余 :selected——原非受控形态下拉选择一次后控件回显与左栏 rail、
+                         添加目录、幽灵回退脱节。 -->
+                    <select
+                      class="skill-scope-select"
+                      aria-label="切换 Skill 作用域"
+                      :value="skillScope.kind === 'global' ? '__global__' : (activeProjectDir?.path ?? '__global__')"
+                      @change="onScopeSelectChange($event)"
+                    >
+                      <option value="__global__">🌐 全局 Skill（~/.claude/skills · {{ userSkills.length }}）</option>
+                      <option
+                        v-for="dir in projectDirs"
+                        :key="dir.path"
+                        :value="dir.path"
+                      >📁 {{ dir.name }}（{{ dir.skills.length }}）</option>
+                    </select>
+                    <div class="skill-ratio-box">
+                      <div class="skill-ratio-txt">
+                        <span>已启用 {{ scopeEnabledRatio.enabled }} / {{ scopeEnabledRatio.total }}</span>
+                        <span :class="['skill-sync-source', `skill-sync-source--${syncSourceBadge.tone}`]" role="status">{{ syncSourceBadge.text }}</span>
+                      </div>
+                      <div class="skill-ratio-bar"><div class="skill-ratio-fill" :style="{ width: scopeEnabledRatio.percent }"></div></div>
+                    </div>
+                  </div>
+                  <div class="skill-overview-right">
+                    <!-- S5 同步条（仅全局作用域；P2b 起嵌入总览卡右侧，语义与契约字面不变）：自动同步开关
+                         （写 config.skillAutoSync 走 PERSISTED_FIELDS 既有自动保存链）+ 本次刷新 delta +
+                         手动「立即刷新」——P2a 解锁：仅随 globalRefreshing 忙态禁用（探测卡住时随时可点，
+                         refreshGlobalCommands 会中止卡死探针并重启），并发 bypassCache 重拉磁盘目录。 -->
+                    <div v-if="skillScope.kind === 'global'" class="skill-sync-bar" data-testid="skill-sync-bar">
+                      <span class="skill-sync-bar__label">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path>
+                        </svg>
+                        自动同步
+                      </span>
+                      <input type="checkbox" class="switch" v-model="store.config.skillAutoSync" aria-label="自动同步 Skill 变更" />
+                      <span class="skill-sync-bar__hint">{{ store.config.skillAutoSync ? '目录变化自动重新探测' : '已暂停自动同步，目录变化需手动刷新' }}</span>
+                      <span class="skill-sync-bar__spacer"></span>
+                      <span class="skill-sync-bar__delta" v-if="commandStore.globalSkillDelta > 0">本次刷新 +{{ commandStore.globalSkillDelta }}</span>
+                      <button
+                        type="button"
+                        :class="['skill-sync-bar__now', { 'skill-sync-bar__now--busy': commandStore.globalRefreshing }]"
+                        data-testid="skill-refresh-button"
+                        :disabled="commandStore.globalRefreshing"
+                        @click="handleGlobalSkillRefresh"
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path>
+                        </svg>
+                        {{ commandStore.globalRefreshing ? '刷新中…' : '立即刷新' }}
+                      </button>
+                    </div>
+                    <!-- 项目作用域主按钮：「重新枚举」穿透坏目录负缓存（bypassCache + dir 定向）+ 忙碌态旋转反馈 -->
+                    <button
+                      v-if="skillScope.kind === 'project'"
+                      type="button"
+                      :class="['skill-sync-bar__now', { 'skill-sync-bar__now--busy': projectDirsPending }]"
+                      data-testid="skill-project-refresh"
+                      :disabled="projectDirsPending"
+                      title="重新枚举项目 Skill 清单"
+                      @click="ensureProjectDirs({ bypassCache: true, dir: activeProjectDir?.path })"
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path>
+                      </svg>
+                      {{ projectDirsPending ? '枚举中…' : '重新枚举' }}
+                    </button>
+                    <button type="button" class="skill-overview-add" data-testid="skill-add-project-dir-bar" @click="onAddSkillProjectDir">＋ 添加目录</button>
+                  </div>
+                </div>
+
                 <div class="skill-md-title">
                   <span class="skill-md-title__name">
                     <span :class="['skill-md-title__dot', { 'skill-md-title__dot--project': skillScope.kind === 'project' }]"></span>
@@ -1216,55 +1416,15 @@ const updateStageTone = computed(() => {
                 <div class="skill-md-title__meta">
                   <template v-if="skillScope.kind === 'global'">对所有项目的会话可用</template>
                   <template v-else-if="activeProjectDir">{{ activeProjectDir.sessionCount }} 个会话在使用 · {{ activeProjectDir.isDefault ? '默认工作区' : '最近目录' }}</template>
-                  <!-- UI13-P8（契约 #1）：全作用域刷新——项目作用域「重新枚举」复用 ensureProjectDirs 整表
-                       重拉（等价重新枚举该项目清单；最小实现不按目录粒度拆 IPC），随 projectDirsPending 忙态禁用。 -->
-                  <button
-                    v-if="skillScope.kind === 'project'"
-                    type="button"
-                    class="skill-sync-bar__now"
-                    :disabled="projectDirsPending"
-                    data-testid="skill-project-refresh"
-                    title="重新枚举项目 Skill 清单"
-                    @click="ensureProjectDirs()"
-                  >重新枚举</button>
                 </div>
 
-                <!-- S5（方案 C：同步条，仅全局作用域；视觉基准 docs/prototypes/pin-time-skill-2026-10-22/plan-c-timeline-sync.html）：
-                     自动同步开关（写 config.skillAutoSync 走 PERSISTED_FIELDS 既有自动保存链；主进程 watcher
-                     注入回调每次触发现读配置，拨动即刻生效）+ 本次刷新 delta + 手动「立即刷新」（独立通道，
-                     开关关闭时同样可用）。 -->
-                <div v-if="skillScope.kind === 'global'" class="skill-sync-bar" data-testid="skill-sync-bar">
-                  <span class="skill-sync-bar__label">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path>
-                    </svg>
-                    自动同步
-                  </span>
-                  <input type="checkbox" class="switch" v-model="store.config.skillAutoSync" aria-label="自动同步 Skill 变更" />
-                  <!-- UI13-P8（契约 #2）：目录监听范围已扩至全部项目清单（不再只两处），整句「监听
-                       ~/.claude/skills 与全局工作目录 …」移除——hint 单态化两态短文案。 -->
-                  <span class="skill-sync-bar__hint">{{ store.config.skillAutoSync ? '目录变化自动重新探测' : '已暂停自动同步，目录变化需手动刷新' }}</span>
-                  <span class="skill-sync-bar__spacer"></span>
-                  <span class="skill-sync-bar__delta" v-if="commandStore.globalSkillDelta > 0">本次刷新 +{{ commandStore.globalSkillDelta }}</span>
-                  <button
-                    type="button"
-                    :class="['skill-sync-bar__now', { 'skill-sync-bar__now--busy': commandStore.globalRefreshing }]"
-                    data-testid="skill-refresh-button"
-                    :disabled="commandStore.globalRefreshing || skillProbePending"
-                    @click="commandStore.refreshGlobal()"
-                  >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path>
-                    </svg>
-                    {{ commandStore.globalRefreshing ? '刷新中…' : '立即刷新' }}
-                  </button>
-                </div>
-
-                <!-- 快照状态条（页面级 v-if 链）：探测中（null/loading 同占位）/ degraded+error（B-1 附显式重试）；
-                     仅全局作用域渲染（项目直读与快照无关）。ready 整条隐藏；stale 臂已删（C-8：写入者不产 stale） -->
+                <!-- 快照状态条（页面级 v-if 链，P2a 分层）：探测中且磁盘兜底无数据 → 引擎探测占位；
+                     探测中已有磁盘直读 → 本地磁盘直读提示（列表立即可见，不再整页等待）；degraded+error
+                     （B-1 附显式重试引擎探测，磁盘卡片仍可见可开关）。仅全局作用域渲染；ready 整条隐藏。 -->
                 <template v-if="skillScope.kind === 'global'">
                   <div v-if="skillProbePending" class="snap-status snap-status--neutral" role="status">
-                    正在从 Claude Code 引擎探测已加载的 Skill…
+                    <template v-if="userSkillsDisk.length > 0">本地磁盘直读（引擎后台同步中…）</template>
+                    <template v-else>正在从 Claude Code 引擎探测全局 Skill…</template>
                   </div>
                   <!-- 首臂 skillProbePending（computed）不向 vue-tsc 传递非空收窄，后续臂用 ?. 取值
                        （实际不可达 null：这些臂仅在 skillProbePending=false 即快照非空时求值） -->
@@ -1277,12 +1437,13 @@ const updateStageTone = computed(() => {
                       <path d="M12 9v4"></path><path d="M12 17h.01"></path><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path>
                     </svg>
                     <span>{{ commandStore.globalSnapshot?.error || '命令读取异常，可继续输入或发送' }}</span>
-                    <button type="button" class="snap-status__retry" @click="retryGlobalSnapshot">重试</button>
+                    <button type="button" class="snap-status__retry" :disabled="commandStore.globalRefreshing" @click="retryGlobalSnapshot">重试引擎探测</button>
                   </div>
                 </template>
 
-                <!-- 统计三卡（随开关实时重算，作用于当前作用域）+ 无障碍播报；「探测中」不渲染（0/0/0 是误导空态，S2-P2-2） -->
-                <div v-if="!skillProbePending" class="stat-grid">
+                <!-- 统计三卡（随开关实时重算，作用于当前作用域）+ 无障碍播报；P2a 起由
+                     !isActiveScopePending 门控——项目级作用域永不被全局探针遮挡（S2-P2-2 误导空态语义保留） -->
+                <div v-if="!isActiveScopePending" class="stat-grid">
                   <div class="stat-card">
                     <span class="stat-card__num">{{ scopeItems.length }}</span>
                     <span class="stat-card__label">{{ skillScope.kind === 'global' ? '用户 Skill 总数' : '项目 Skill' }}</span>
@@ -1296,7 +1457,7 @@ const updateStageTone = computed(() => {
                     <span class="stat-card__label">已禁用</span>
                   </div>
                 </div>
-                <span v-if="!skillProbePending" class="sr-only" aria-live="polite">已禁用 {{ skillDisabledCount }} 个，共 {{ scopeItems.length }} 个{{ skillScope.kind === 'global' ? '用户' : '项目' }} Skill</span>
+                <span v-if="!isActiveScopePending" class="sr-only" aria-live="polite">已禁用 {{ skillDisabledCount }} 个，共 {{ scopeItems.length }} 个{{ skillScope.kind === 'global' ? '用户' : '项目' }} Skill</span>
 
                 <!-- 工具行：搜索 + 状态过滤 chips -->
                 <div class="skill-toolbar">
@@ -1315,45 +1476,44 @@ const updateStageTone = computed(() => {
                 </div>
               </div>
               <div class="skill-md-main__scroll">
-                <!-- 探测占位（B8：pending 时双作用域同门——探测同一调用也验证 CLI 在位，进 tab 即触发通常亚秒） -->
-                <div v-if="skillProbePending" class="skill-md-probe">正在从 Claude Code 引擎探测已加载的 Skill…</div>
+                <!-- 作用域等待占位（P2a 起 isActiveScopePending 门控：项目级只看目录装载；全局级仅在
+                     引擎探测中且磁盘兜底无数据时占位——磁盘直读秒开后立即出列表，不再整页等待） -->
+                <div v-if="isActiveScopePending" class="skill-md-probe">
+                  {{ skillScope.kind === 'global' ? '正在从 Claude Code 引擎探测已加载的 Skill…' : '正在读取项目 Skill 清单…' }}
+                </div>
                 <template v-else>
-                  <!-- 卡片网格：2 列（窄视口 ≤46rem 单列，见样式区断点）；徽章用 v-if 控制（避免类 display 盖过 [hidden] 的 UA 样式坑） -->
+                  <!-- P2b 卡片网格：宽视口 3 列（中屏 2 列、窄屏 1 列，见样式区断点）；徽章用 v-if 控制（避免类 display 盖过 [hidden] 的 UA 样式坑） -->
                   <div class="skill-grid">
                     <div
                       v-for="skill in visibleSkills"
-                      :key="skill.name"
+                      :key="`${skillKey(skill)}::${skill.name}`"
                       :class="['skill-card', { 'skill-card--off': !isSkillEnabled(skillKey(skill)), 'skill-card--fresh': skillScope.kind === 'global' && commandStore.lastAddedSkillNames.includes(skill.name) }]"
                     >
                       <div class="skill-card__head">
-                        <span class="skill-card__name">{{ skill.name }}</span>
+                        <!-- P2b：34×34 首字母软底图标章（方案 C monogram；项目作用域走 info 色系） -->
+                        <span :class="['skill-card__monogram', { 'skill-card__monogram--project': skillScope.kind === 'project' }]" aria-hidden="true">{{ monogramOf(skill.name) }}</span>
+                        <div class="skill-card__title">
+                          <span class="skill-card__name">{{ skill.name }}</span>
+                          <span class="skill-card__sub">
+                            <!-- R-1：fm≠dir 条目「键名=目录名」小字提示（开关键口径=目录名；fm==dir 不显示） -->
+                            <span
+                              v-if="skill.dirName !== undefined && skill.dirName !== skill.name"
+                              class="skill-card__keyhint"
+                              title="该 Skill 的 frontmatter 名与目录名不一致；开关键（skillOverrides 键）使用目录名"
+                            >键名 {{ skill.dirName }}</span>
+                            <span v-if="dupSkillNames.has(skill.name)" class="dup-badge" title="该名称同时存在于多个作用域，开关按名全局生效">同名 · 联动</span>
+                            <span v-if="!isSkillEnabled(skillKey(skill))" class="skill-card__badge">已禁用</span>
+                          </span>
+                        </div>
                         <!-- S5：本次刷新新增徽标（仅全局作用域消费；项目作用域卡片不受影响——磁盘现查语义） -->
                         <span
                           v-if="skillScope.kind === 'global' && commandStore.lastAddedSkillNames.includes(skill.name)"
                           class="skill-card__fresh-badge"
                           title="本次刷新新发现的 Skill"
                         >新增</span>
-                        <!-- R-1：fm≠dir 条目「键名=目录名」小字提示（开关键口径=目录名；fm==dir 不显示） -->
-                        <span
-                          v-if="skill.dirName !== undefined && skill.dirName !== skill.name"
-                          class="skill-card__keyhint"
-                          title="该 Skill 的 frontmatter 名与目录名不一致；开关键（skillOverrides 键）使用目录名"
-                        >键名 {{ skill.dirName }}</span>
-                        <span :class="['scope-badge', { 'scope-badge--project': skillScope.kind === 'project' }]">{{ skillScope.kind === 'project' ? '项目' : '全局' }}</span>
-                        <span v-if="dupSkillNames.has(skill.name)" class="dup-badge" title="该名称同时存在于多个作用域，开关按名全局生效">同名 · 联动</span>
-                        <span v-if="!isSkillEnabled(skillKey(skill))" class="skill-card__badge">已禁用</span>
-                      </div>
-                      <div class="skill-card__desc" :title="skill.description">{{ skill.description }}</div>
-                      <div class="skill-card__foot">
-                        <span :class="['skill-card__state', { 'skill-card__state--on': isSkillEnabled(skillKey(skill)) }]">
-                          {{ isSkillEnabled(skillKey(skill)) ? '新会话可用' : '新会话不加载' }}
-                        </span>
-                        <!-- X-2（2026-09-19 独立评审 §2）：映射未就绪时全局开关键集不可信（fm≠dir
-                             条目 skillKey 回退 slash 名，拨开关写无效 fm 名键且载荷落地后回弹）——
-                             禁用 + title 提示；项目条目 dirName 恒来自磁盘枚举，不受门控。
-                             W-2（2026-09-19 Z-1 批独立评审 §2）：首访超时拍（ready=false+timedOut=true）
-                             装载已落定为超时非进行中，title 按 userDirNamesTimedOut 分化出
-                             「键名映射读取超时」，与 rail 同拍措辞对齐。 -->
+                        <!-- X-2/W-2（2026-09-19）：映射未就绪时全局开关键集不可信——禁用 + title 提示
+                             （超时拍按 userDirNamesTimedOut 分化「键名映射读取超时/读取中」）；
+                             项目条目 dirName 恒来自磁盘枚举，不受门控。 -->
                         <input
                           type="checkbox"
                           class="switch"
@@ -1364,9 +1524,16 @@ const updateStageTone = computed(() => {
                           @change="handleSkillToggle(skill, $event)"
                         />
                       </div>
+                      <div class="skill-card__desc" :title="skill.description">{{ skill.description }}</div>
+                      <div class="skill-card__foot">
+                        <span :class="['skill-card__state', { 'skill-card__state--on': isSkillEnabled(skillKey(skill)) }]">
+                          {{ isSkillEnabled(skillKey(skill)) ? '新会话可用' : '新会话不加载' }}
+                        </span>
+                        <span :class="['scope-badge', { 'scope-badge--project': skillScope.kind === 'project' }]">{{ skillScope.kind === 'project' ? '项目' : '全局' }}</span>
+                      </div>
                     </div>
                     <!-- 「探测中」不显示空态（loading 且 commands 为空 ≠ 无匹配，S2-P2-2）；真零 Skill（ready 且 0 个）仍显示 -->
-                    <div v-if="!skillProbePending && visibleSkills.length === 0" class="skill-empty">
+                    <div v-if="!isActiveScopePending && visibleSkills.length === 0" class="skill-empty">
                       <!-- C-7：全局分支三态区分——真零（引导放置）/筛选零（原文案）；探测中由外层门控承担 -->
                       <template v-if="skillScope.kind === 'global'">
                         <template v-if="userSkills.length === 0">还没有全局 Skill<br /><code>~/.claude/skills/&lt;名称&gt;\SKILL.md</code> 放置后自动出现在这里</template>
@@ -2190,12 +2357,18 @@ input.skill-search:focus {
   color: var(--color-accent-strong);
 }
 
-/* 卡片网格：2 列（窄视口单列，原型同款断点）。 */
+/* P2b（方案 C）：卡片网格 3 列自适应——宽 3 列 / ≤64rem 中屏 2 列 / ≤46rem 窄屏 1 列（防横向溢出）。 */
 .skill-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.625rem;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
   margin: 0 -0.25rem;
+}
+
+@media (max-width: 64rem) {
+  .skill-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 46rem) {
@@ -2204,20 +2377,67 @@ input.skill-search:focus {
   }
 }
 
+/* P2b（方案 C）：柔和圆角卡（radius 14px）+ 悬停轻抬升（prefers-reduced-motion 下停用，见下方媒体查询）。
+   T-F3（round-002 fix）：底色对齐方案 C 基准 --color-panel（原 --color-panel-soft 与效果图偏差）。 */
 .skill-card {
   display: flex;
   flex-direction: column;
-  gap: 0.375rem;
-  background: var(--color-panel-soft);
+  gap: 0.5rem;
+  background: var(--color-panel);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: 14px;
   padding: 0.75rem 0.875rem;
-  transition: box-shadow var(--duration-base) var(--ease-out), border-color var(--duration-base) var(--ease-out), opacity var(--duration-base) var(--ease-out);
+  min-width: 0;
+  transition: box-shadow var(--duration-base) var(--ease-out), border-color var(--duration-base) var(--ease-out), transform var(--duration-base) var(--ease-out), opacity var(--duration-base) var(--ease-out);
 }
 
 .skill-card:hover {
   box-shadow: var(--elevation-2);
   border-color: var(--color-border-strong);
+  transform: translateY(-2px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skill-card:hover {
+    transform: none;
+  }
+}
+
+/* P2b：卡头 34×34 首字母软底图标章（方案 C monogram；项目作用域 info 色系语义变量）。 */
+.skill-card__monogram {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  color: var(--color-accent-strong);
+  font-weight: 800;
+  font-size: 0.8125rem;
+  overflow: hidden;
+}
+
+.skill-card__monogram--project {
+  background: color-mix(in srgb, var(--color-info-strong) 13%, transparent);
+  color: var(--color-info-strong);
+}
+
+/* P2b：名称 + 来源子标签列（min-width: 0 防长名把开关挤出视口——P2b-E1）。 */
+.skill-card__title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.skill-card__sub {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 /* 禁用卡整体降不透明度 + 背景透明化，hover 恢复（启用态不动）。 */
@@ -2242,6 +2462,10 @@ input.skill-search:focus {
   font-weight: 600;
   color: var(--color-text);
   word-break: break-all;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 /* R-1：fm≠dir 条目的「键名=目录名」小字提示（开关键口径在卡片上可见，避免键名歧义）。 */
@@ -2265,13 +2489,14 @@ input.skill-search:focus {
   color: var(--color-fail-strong);
 }
 
+/* P2b（方案 C）：中部描述 2–3 行省略（-webkit-line-clamp: 3），长描述不出卡不溢出。 */
 .skill-card__desc {
   color: var(--color-text-muted);
   font-size: 0.75rem;
   line-height: 1.45;
   min-height: 2.175rem;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -2412,10 +2637,12 @@ input.skill-search:focus {
   cursor: not-allowed;
 }
 
-/* ── Skill 管理双栏 master-detail（方案 B；视觉基准原型 docs/prototypes/skill-management/proj-b-master-detail.html 未入库且本地已不存在，基线形态以本节类名/注释描述为准）──
+/* ── Skill 管理双栏 master-detail（方案 B 骨架 + 方案 C 柔和画布视觉，2026-11-27 P2b 重构；
+   视觉基准 style-c-soft-studio.html（2026-11-27 原型效果图，docs/plans 批次留档））──
    既有类名（snap-status/stat-grid/skill-toolbar/skill-search/chips/chip/skill-grid/skill-card 全家族/
-   skill-empty/skill-note/switch）一律不改不删；新增 skill-md-* 前缀类与效果图 md-* 一一对应。
-   项目紫直接写字面 #7C5CFC（项目徽章 .scope-badge--project 静态文字用深紫 #5F3DC4），不新增全局 token（避免动 variables.css 影响面）。 */
+   skill-empty/skill-note/switch）一律不改不删；新增 skill-md-* / skill-overview-* / skill-ratio-* /
+   skill-sync-source / skill-scope-select / skill-card__monogram 等前缀类与效果图一一对应。
+   P2b：全部配色统一语义 CSS 变量（项目作用域色系 = var(--color-info-strong)，零硬编码 #hex）。 */
 
 .skill-md-body {
   flex: 1;
@@ -2482,7 +2709,7 @@ input.skill-search:focus {
 
 /* active 左侧 2px 竖条：全局=accent 蓝、项目=紫。 */
 .skill-md-item--project.skill-md-item--active {
-  border-left-color: #7C5CFC;
+  border-left-color: var(--color-info-strong);
 }
 
 .skill-md-item__top {
@@ -2501,7 +2728,7 @@ input.skill-search:focus {
 }
 
 .skill-md-item__dot--project {
-  background: #7C5CFC;
+  background: var(--color-info-strong);
 }
 
 .skill-md-item__name {
@@ -2634,7 +2861,7 @@ input.skill-search:focus {
 }
 
 .skill-md-title__dot--project {
-  background: #7C5CFC;
+  background: var(--color-info-strong);
 }
 
 .skill-md-title__path {
@@ -2652,6 +2879,192 @@ input.skill-search:focus {
   margin: 0.25rem 0 0;
   font-size: 0.6875rem;
   color: var(--color-text-muted);
+}
+
+/* ── P2b（方案 C · 柔和画布）顶部总览卡（视觉基准 style-c-soft-studio.html sk-hero-card）：
+   panel 底 + border 描边 + radius 16px；左=作用域下拉 + 启用率微条，右=同步开关/添加目录/主按钮。 ── */
+.skill-overview-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  background: var(--color-panel);
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  padding: 0.875rem 1rem;
+}
+
+.skill-overview-left {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.skill-scope-select {
+  height: 2.25rem;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 10px;
+  background: var(--color-panel-soft);
+  color: var(--color-text);
+  padding: 0 0.75rem;
+  font-weight: 700;
+  font-size: 0.8438rem;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.skill-scope-select:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* 启用率进度微条（已启用 X / Y + 同步来源徽标，P2a 四层状态诚实反馈）。 */
+.skill-ratio-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 150px;
+}
+
+.skill-ratio-txt {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.skill-ratio-bar {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-panel-soft);
+  border: 1px solid var(--color-border);
+  overflow: hidden;
+}
+
+.skill-ratio-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--color-accent), var(--color-success));
+  border-radius: var(--radius-pill);
+  transition: width var(--duration-slow) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skill-ratio-fill {
+    transition: none;
+  }
+}
+
+/* 同步来源徽标（P2a 分层）：ok=已与引擎同步 / disk=本地磁盘直读 / pending=引擎探测中 /
+   error=探测异常 / proj=项目磁盘现查。全部语义变量配色（零 #hex）。 */
+.skill-sync-source {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  padding: 0.0625rem 0.5rem;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
+.skill-sync-source--ok {
+  background: color-mix(in srgb, var(--color-success) 12%, transparent);
+  color: var(--color-success-strong);
+}
+
+.skill-sync-source--disk {
+  background: color-mix(in srgb, var(--color-info) 12%, transparent);
+  color: var(--color-info-strong);
+}
+
+.skill-sync-source--pending {
+  background: color-mix(in srgb, var(--color-text-muted) 12%, transparent);
+  color: var(--color-text-muted);
+}
+
+.skill-sync-source--error {
+  background: color-mix(in srgb, var(--color-fail) 12%, transparent);
+  color: var(--color-fail-strong);
+}
+
+.skill-sync-source--proj {
+  background: color-mix(in srgb, var(--color-info-strong) 12%, transparent);
+  color: var(--color-info-strong);
+}
+
+.skill-overview-right {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+/* 「＋ 添加目录」轻按钮（总览卡右侧；与 rail 添加入口同链 onAddSkillProjectDir）。 */
+.skill-overview-add {
+  height: 2.125rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 10px;
+  background: var(--color-panel);
+  color: var(--color-text);
+  padding: 0 0.8125rem;
+  font-size: 0.7813rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+
+.skill-overview-add:hover {
+  background: var(--color-panel-soft);
+  border-color: var(--color-accent);
+}
+
+.skill-overview-add:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* rail「＋ 添加项目目录」入口（P2a §2.4：项目分组底部；原生 button 键盘可达）。 */
+.skill-md-rail__add {
+  margin: 0.375rem 0.75rem 0.25rem;
+  padding: 0.4375rem 0.625rem;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: center;
+  transition: color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out);
+}
+
+.skill-md-rail__add:hover {
+  color: var(--color-accent-strong);
+  border-color: var(--color-accent);
+  background: var(--color-panel-soft);
+}
+
+.skill-md-rail__add:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* 同步条嵌入总览卡内时的去框化（P2b：卡已提供容器感，条内控件裸排）。
+   P3-4（fix-r1 round-001）：改 flex-wrap: wrap——1050–1200px 窗口关闭自动同步的长 hint 撑破右栏。 */
+.skill-overview-card .skill-sync-bar {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  flex-wrap: wrap;
 }
 
 /* ── S5（方案 C：同步条，2026-10-22 six-issues §7.1）：自动同步开关 + 本次刷新 delta + 手动
@@ -2816,9 +3229,9 @@ input.skill-search:focus {
 }
 
 .scope-badge--project {
-  border-color: color-mix(in srgb, #7C5CFC 45%, transparent);
-  background: color-mix(in srgb, #7C5CFC 10%, transparent);
-  color: #5F3DC4;
+  border-color: color-mix(in srgb, var(--color-info-strong) 45%, transparent);
+  background: color-mix(in srgb, var(--color-info-strong) 10%, transparent);
+  color: var(--color-info-strong);
 }
 
 .dup-badge {

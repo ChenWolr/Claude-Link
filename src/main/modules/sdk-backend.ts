@@ -3427,8 +3427,41 @@ interface GlobalProbeEntry {
   abortController: AbortController;
   donePromise: Promise<void>;
   resolveDone: () => void;
+  /** P2a（2026-11-27 计划 §2.1）：启动时刻（遥测用；终态收口不依赖）。 */
+  startedAt: number;
+  /**
+   * P2a 代际守卫：被 refreshGlobalCommands 接替的旧探针置 true——其 finally 收口据此静默退出
+   * （不覆盖新探测轮的错误旗标、不误广播旧错误），两处 catch（主 catch / supportedCommands）
+   * 的 globalProbeError 落旗标同受本守卫约束（fix-r2 F1：旧探针迟到失败不得污染新轮旗标），
+   * 且仅 globalProbe === entry 才清引用，防旧探针异步收尾误清新探针。
+   */
+  superseded: boolean;
+  /**
+   * R2-P2-1（round-002）：接替链——被 refreshGlobalCommands 接替时记录接替者 entry，使转等可沿
+   * 链追至终态探针（单次 if 转接在 3 路重叠刷新 / 快后继先失败清槽两形态下返假错或丢精确
+   * terminalError）。仅 refreshGlobalCommands 启动新探针后写入（顶部 superseded 块内 globalProbe
+   * 已清 null，彼时无接替者可记）。
+   */
+  supersededBy?: GlobalProbeEntry;
+  /**
+   * P2-5（fix-r1 round-001）：失败终态与 finally 广播同源的错误文案（仅 !succeeded && !superseded
+   * 收口路写入）——refreshGlobalCommands 失败分支据此精确复用，不再以笼统文案覆写丢失超时/异常原因。
+   */
+  terminalError?: string;
 }
 let globalProbe: GlobalProbeEntry | null = null;
+
+/**
+ * Test-only（R2-P2-1 round-002 review R3-F1/M-A-1：while 双守卫运行时注入测试缝隙）：返回当前全局
+ * 探针 entry 的引用（null = 无活跃探针）。真实代码路径的接替者恒为新 entry（refreshGlobalCommands
+ * 的 if (stale && globalProbe) 守卫），supersededBy 自环 / 二节点环 / 断链不可达，双守卫（hops<16 与
+ * next===decided）此前仅有源形断言——测试经本缝隙对 entry 注入上述异常形态后断言有限跳终止。
+ * 与 __setSdkQueryFactoryForTest 同款纪律：仅测试读写，无 IPC/API/环境变量暴露，生产逻辑零改动
+ *（entry 字段由测试用毕自行失效——entry 随探测 finally 收口，不跨用例存活）。
+ */
+export function __getGlobalProbeEntryForTest(): GlobalProbeEntry | null {
+  return globalProbe;
+}
 
 // D6：globalFallback 为空时的节流重试。启动探测只跑一次且失败无重试（index.ts whenReady），
 // CLI 缺失/瞬态失败后，靠这条路径在用户下次打开命令菜单（COMMANDS_GET 只读分流）时自然重试，
@@ -3454,15 +3487,52 @@ export function ensureGlobalCommandProbeFresh(mainWindow: BrowserWindow, maxAgeM
  * 旧快照也返回显式失败终态快照（degraded/error，commands 空、哨兵 sessionId；F1，2026-10-24 review），
  * 错误文案对齐 shared/commands-get.ts 只读分流 degraded 快照——渲染层沿既有 snap-status 错误条呈现，
  * 不崩溃。
+ * P2a（2026-11-27 计划 §2.1 修复点 2）：不再复用可能僵死的在飞探针（旧逻辑探测中直接 await 同一
+ * donePromise，会卡到 30s 硬超时，用户点「立即刷新」无响应）——顶部标记旧探针 superseded 接替 +
+ * 清 globalProbe 引用 + abort()，interrupt 以 void fire-and-forget 兜底僵死子进程（不阻塞等待旧
+ * donePromise）。旧探针 finally 据 superseded 静默退出：不覆盖下方清位后的旗标、不误广播旧错误
+ * （连续点刷新不产生双探针竞态的代际防线）。随后重置 globalProbeError / globalCliMissing 并重启新探针，
+ * await 新 entry.donePromise 后返回终态快照（失败为带 error 的终态而非卡死 loading）。
  */
 export async function refreshGlobalCommands(mainWindow: BrowserWindow): Promise<SessionCommandSnapshot> {
-  if (!globalProbe) runGlobalCommandProbe(mainWindow);
+  const stale = globalProbe;
+  if (stale) {
+    stale.superseded = true;
+    globalProbe = null;
+    try {
+      stale.abortController.abort();
+    } catch {
+      // ignore
+    }
+    void stale.query?.interrupt().catch(() => {});
+  }
+  globalProbeError = false;
+  globalCliMissing = false;
+  runGlobalCommandProbe(mainWindow);
   const entry = globalProbe;
+  // R2-P2-1（round-002）：接替链起点——新探针已启动（globalProbe 为新 entry）后，旧探针记录
+  // 接替者；顶部 superseded 块内 globalProbe 已被清 null，彼时写守卫恒 false，必须落在此处。
+  if (stale && globalProbe) stale.supersededBy = globalProbe;
   if (entry) await entry.donePromise;
+  // P2-5 → R2-P2-1（round-002）：双端并发刷新接替面——被接替 entry 升级为沿 supersededBy 链
+  // 追至终态探针再统一判定。单次 if 转接在两形态下失效：① 3 路重叠刷新 R1→R2→R3，R1 转等 R2
+  // 后 R2 又被 R3 接替，R2 静默落定不再转等，R1 在 R3 正常探测期间返假错；② 快后继先失败清槽
+  //（globalProbe 已 null），慢探针唤醒跳过转接、decided 停在无 terminalError 的旧探针，退回笼统
+  // 文案。while 带 hops<16 上限防自环；链断（无记录且无活跃探针）就地以当前 decided 判定。
+  let decided = entry;
+  let hops = 0;
+  while (decided?.superseded && hops < 16) {
+    const next = decided.supersededBy ?? globalProbe;
+    if (!next || next === decided) break;
+    decided = next;
+    hops += 1;
+    await decided.donePromise;
+  }
   // F1（2026-10-24 review）：手动刷新所 await 的探测失败时，不得把探测前的旧 ready 快照当成功返回。
   // 旗标在 runGlobalCommandProbe 入口清位，此刻的值精确反映刚结束的这次探测；显式失败终态快照
   // 让渲染层沿 snap-status 错误条呈现、delta/lastAdded 不被误清（计划 §7.4）。watcher 后台路径
   // 不受影响（emitGlobalCommandsChanged 只在成功写 registry 后广播）。
+  // P2-5：错误文案优先复用 decided.terminalError（与 finally 广播同源，保留超时/异常精确原因）。
   if (globalCliMissing || isGlobalProbeFailed()) {
     return {
       sessionId: GLOBAL_FALLBACK_SESSION_ID,
@@ -3472,7 +3542,7 @@ export async function refreshGlobalCommands(mainWindow: BrowserWindow): Promise<
       updatedAt: new Date().toISOString(),
       error: globalCliMissing
         ? '未检测到本地 Claude Code，无法发现 Slash 命令'
-        : '命令探测失败，可重试（点「立即刷新」重试）',
+        : (decided?.terminalError ?? '命令探测失败，可重试（点「立即刷新」重试）'),
     };
   }
   const fallback = sdkCommandRegistry.getGlobalFallback();
@@ -3517,6 +3587,8 @@ export function runGlobalCommandProbe(mainWindow: BrowserWindow): boolean {
     abortController: new AbortController(),
     donePromise,
     resolveDone,
+    startedAt: Date.now(),
+    superseded: false,
   };
   globalProbe = entry;
   void runGlobalCommandProbeInternal(mainWindow, entry);
@@ -3524,7 +3596,15 @@ export function runGlobalCommandProbe(mainWindow: BrowserWindow): boolean {
 }
 
 async function runGlobalCommandProbeInternal(mainWindow: BrowserWindow, entry: GlobalProbeEntry): Promise<void> {
+  // P2a（2026-11-27 计划 §2.1 修复点 1）终态闭环三标志：succeeded 仅在收到 system/init 并完成
+  // applyGlobalProbeCommands 后置 true；timedOut 在 hardTimer 回调 abort 前置 true；failureReason
+  // 由 catch 记录。finally 统一收口——超时 abort 无 throw / 流提前结束无 init / spawn 前失败 三条
+  // 此前遗漏路径（只落旗标、从不广播，渲染层永停「正在探测」）在此落显式终态快照并广播。
+  let succeeded = false;
+  let timedOut = false;
+  let failureReason = '';
   const hardTimer = setTimeout(() => {
+    timedOut = true;
     try {
       entry.abortController.abort();
     } catch {
@@ -3538,8 +3618,12 @@ async function runGlobalCommandProbeInternal(mainWindow: BrowserWindow, entry: G
     try {
       probeSdk = buildProbeSdkOptions({}, GLOBAL_PROBE_SESSION_ID);
     } catch (e) {
-      globalProbeError = true; // hb10-CMD-07：落终态（不再静默 loading）
-      logger.warn(`[global-probe] 构建探测选项失败：${e instanceof Error ? e.message : String(e)}`);
+      // R2-P3-1（round-002）：failureReason 同步记录——finally 终态文案据此精确复用真实构建异常
+      // （缺此行退化为「未能获取初始化响应」笼统兜底、丢失原因）；置错同受 superseded 守卫
+      // （被接替旧探针的构建迟到失败不得污染新轮旗标，与 fix-r2 F1 主 catch 同语义）。
+      if (!entry.superseded) globalProbeError = true;
+      failureReason = e instanceof Error ? e.message : String(e);
+      logger.warn(`[global-probe] 构建探测选项失败：${failureReason}`);
       return;
     }
     const { options, exe } = probeSdk;
@@ -3566,20 +3650,57 @@ async function runGlobalCommandProbeInternal(mainWindow: BrowserWindow, entry: G
       const t = msg.type as string;
       const st = msg.subtype as string | undefined;
       if (t === 'system' && st === 'init') {
-        await applyGlobalProbeCommands(
+        // P1-1（fix-r1 round-001）：仅 apply 成功（setGlobalFallback + emit 完成）才算成功；
+        // 失败路（缺失 supportedCommands / aborted / supportedCommands 抛错）写 failureReason
+        // 交 finally 统一置 globalProbeError 并广播 terminalSnap——第三失败路不再漏广播卡 loading。
+        const res = await applyGlobalProbeCommands(
           mainWindow,
           query,
           entry,
           buildCommandOriginContext(msg as Record<string, unknown>),
         );
+        if (res.ok) {
+          succeeded = true; // P2a：仅收到 system/init 且 apply 完成（未抛错）才算成功
+        } else {
+          failureReason = res.error ?? '全局命令探测失败（applyGlobalProbeCommands 未返回错误详情）';
+        }
         break; // 拿到命令即退出消费循环
       }
     }
   } catch (e) {
-    globalProbeError = true; // hb10-CMD-07：落终态
-    logger.warn(`[global-probe] 探测失败：${e instanceof Error ? e.message : String(e)}`);
+    // fix-r2 F1：落旗标受 superseded 守卫——被 refreshGlobalCommands 接替的旧探针迟到失败
+    // （迟到失败真实形态见 Q1 裁决三形：abort 对 for-await 是 clean break 非 throw，主 catch 实测只接 V2b supportedCommands REJECT / V3 spawn 失败 THROW——round-002 fix-r2-backend-report §3；R4 后M② 订正）
+    // 在新探针重置旗标之后到达时，不得把成功的新探测误报为 error 终态；
+    // failureReason/logger 保留（可观测性不受守卫影响）。
+    if (!entry.superseded) globalProbeError = true; // hb10-CMD-07：落终态
+    failureReason = e instanceof Error ? e.message : String(e);
+    logger.warn(`[global-probe] 探测失败：${failureReason}`);
   } finally {
     clearTimeout(hardTimer);
+    // P2a 终态收口（在 globalProbe 清理之前）：已被用户新刷新接替的旧探针静默退出——不覆盖新探测
+    // 轮的错误旗标、不误广播旧错误；失败路（!succeeded）强制置错（覆盖超时 / 无 throw 中止 /
+    // 流提前结束无 system/init 三条遗漏路径）并构造显式终态快照广播。绝不向 registry 覆写空数组
+    //（commands 沿用 existingReady，保护已成功缓存；失败路不写 setGlobalFallback）。
+    if (!succeeded && !entry.superseded) {
+      const isMissing = globalCliMissing;
+      if (!isMissing) globalProbeError = true;
+      const existingReady = sdkCommandRegistry.getGlobalFallback();
+      const errorMsg = isMissing
+        ? '未检测到 Claude Code CLI，无法从引擎探测全局命令'
+        : (timedOut
+            ? `全局命令探测超时（>${Math.round(PROBE_TIMEOUT_MS / 1000)}s），请检查网络或配置后点击重试`
+            : (failureReason || '全局命令探测未能获取初始化响应，请点击重试'));
+      const terminalSnap: SessionCommandSnapshot = {
+        sessionId: GLOBAL_FALLBACK_SESSION_ID,
+        status: isMissing ? 'degraded' : 'error',
+        source: 'cache',
+        commands: existingReady?.commands ?? [],
+        updatedAt: new Date().toISOString(),
+        error: errorMsg,
+      };
+      entry.terminalError = errorMsg; // P2-5（fix-r1 round-001）：与广播同源，供 refreshGlobalCommands 失败分支复用
+      emitGlobalCommandsChanged(mainWindow, terminalSnap);
+    }
     try {
       await entry.query?.interrupt();
     } catch {
@@ -3600,8 +3721,15 @@ async function applyGlobalProbeCommands(
   query: Query,
   entry: GlobalProbeEntry,
   ctx: CommandOriginContext,
-): Promise<void> {
-  if (typeof query.supportedCommands !== 'function') return;
+): Promise<{ ok: true } | { ok: false; error?: string }> {
+  // P1-1（fix-r1 round-001）：改返结果对象——成功仅 setGlobalFallback + emitGlobalCommandsChanged
+  // 完成后返 { ok:true }；缺失 supportedCommands / aborted / catch 三失败路均返 { ok:false, error }。
+  // 旗标落置统一收敛到 runGlobalCommandProbeInternal 的 finally（失败判定单一出口，杜绝
+  // 「apply 失败但 succeeded 已置 true」的第三失败路漏广播卡 loading）；superseded 静默语义由
+  // 外层 finally 的 !entry.superseded 守卫承担，本函数不再自行落 globalProbeError 旗标。
+  if (typeof query.supportedCommands !== 'function') {
+    return { ok: false, error: 'SDK 未暴露 supportedCommands，无法发现全局 Slash 命令' };
+  }
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     const rawCommands = await Promise.race([
@@ -3611,7 +3739,9 @@ async function applyGlobalProbeCommands(
         timeoutTimer = setTimeout(() => reject(new Error('supportedCommands timeout')), SUPPORTED_COMMANDS_TIMEOUT_MS);
       }),
     ]);
-    if (entry.abortController.signal.aborted) return;
+    if (entry.abortController.signal.aborted) {
+      return { ok: false, error: '全局命令探测已被中止（超时硬停或被新刷新接替）' };
+    }
     // 写入全局兜底（内部清洗 + 去重，与 replace 同款；带本次 init 的分类上下文）。
     const written = sdkCommandRegistry.setGlobalFallback(Array.isArray(rawCommands) ? rawCommands : [], 'probe', ctx);
     // D4：全局兜底热刷新广播——watcher 热刷新与启动探测共用此出口，暂态/空命令会话据此更新。
@@ -3619,18 +3749,28 @@ async function applyGlobalProbeCommands(
     // 回填（N7）：globalFallback 就绪后，对 activeSessions 中「命令仍为空」的会话补推兜底命令。不按 has(sid)
     // 判断——loading/degraded 已写入 snapshots 使 has 为 true，但命令可能仍空（probe 进行中/失败/兜底晚到）。
     // 按 commands 空判断：保留该会话当前 status（loading/degraded），用 setStatusPreservingCommands 补 cache 命令不清空。
-    const fallback = sdkCommandRegistry.getGlobalFallback();
-    if (fallback && fallback.commands.length > 0) {
-      for (const sid of activeSessions) {
-        const current = sdkCommandRegistry.get(sid);
-        if (current.commands.length > 0) continue; // 已有命令（per-session ready 或已回填 cache），跳过
-        const snap = sdkCommandRegistry.setStatusPreservingCommands(sid, current.status);
-        emitCommandChanged(sid, mainWindow, snap);
+    // P1-1：回填包独立 try/catch——回填失败只降级为日志，不翻转已完成的 setGlobalFallback+emit 成功判定。
+    try {
+      const fallback = sdkCommandRegistry.getGlobalFallback();
+      if (fallback && fallback.commands.length > 0) {
+        for (const sid of activeSessions) {
+          const current = sdkCommandRegistry.get(sid);
+          if (current.commands.length > 0) continue; // 已有命令（per-session ready 或已回填 cache），跳过
+          const snap = sdkCommandRegistry.setStatusPreservingCommands(sid, current.status);
+          emitCommandChanged(sid, mainWindow, snap);
+        }
       }
+    } catch (e) {
+      logger.warn(`[global-probe] 兜底命令回填失败（不影响本次探测成功判定）：${e instanceof Error ? e.message : String(e)}`);
     }
+    return { ok: true };
   } catch (e) {
-    globalProbeError = true; // hb10-CMD-07：第三失败路落终态
-    logger.warn(`[global-probe] supportedCommands 失败：${e instanceof Error ? e.message : String(e)}`);
+    // fix-r2 F1 语义保留：本函数不再落旗标——被接替旧探针的迟到失败由外层 finally 的
+    // !entry.superseded 守卫静默退出（supportedCommands 8s 定时器 reject / abort 致抛错是
+    // 旧探针被接替后的可达触发窗），此处仅记录并以 { ok:false, error } 交外层统一收口。
+    const msg = e instanceof Error ? e.message : String(e);
+    logger.warn(`[global-probe] supportedCommands 失败：${msg}`);
+    return { ok: false, error: msg };
   } finally {
     clearTimeout(timeoutTimer);
   }

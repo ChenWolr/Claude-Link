@@ -215,9 +215,13 @@ check('开关 aria-label「自动同步 Skill 变更」', configPage.includes('a
 check('hint 文案随开关分化（目录变化自动重新探测 / 已暂停自动同步需手动刷新）',
   configPage.includes('目录变化自动重新探测') &&
   configPage.includes('已暂停自动同步'));
-check('「立即刷新」按钮 data-testid="skill-refresh-button"（busy 禁用 + 调 commandStore.refreshGlobal()）',
+// UI13-P8 → P2a（2026-11-27 计划 §2.4）改钉：探测中解锁刷新钮（仅随 globalRefreshing 忙态禁用——
+// refreshGlobalCommands 现可中止卡死探针并重启），点击经 handleGlobalSkillRefresh 并发双刷。
+check('「立即刷新」按钮 data-testid="skill-refresh-button"（仅忙态禁用 + 点击接 handleGlobalSkillRefresh）',
   /data-testid="skill-refresh-button"/.test(configPage) &&
-  /:disabled="commandStore\.globalRefreshing \|\| skillProbePending"\s*@click="commandStore\.refreshGlobal\(\)"/.test(configPage));
+  /:disabled="commandStore\.globalRefreshing"\s*@click="handleGlobalSkillRefresh"/.test(configPage));
+check('handleGlobalSkillRefresh 并发双刷：handler 调 commandStore.refreshGlobal() + ensureProjectDirs({ bypassCache: true })',
+  /async function handleGlobalSkillRefresh\(\): Promise<void> \{\s*await Promise\.allSettled\(\[commandStore\.refreshGlobal\(\), ensureProjectDirs\(\{ bypassCache: true \}\)\]\);/.test(configPage));
 check('按钮文案随态切换（刷新中… / 立即刷新）',
   /commandStore\.globalRefreshing \? '刷新中…' : '立即刷新'/.test(configPage));
 check('自动同步关闭时按钮仍可用（手动通道独立，disabled 不含 skillAutoSync 条件）',

@@ -370,7 +370,9 @@ export interface ClaudeLinkAPI {
   // Task 8：命令来源 provenance 诊断（origin/availability 计数 + unknown/hidden 命令名，脱敏派生视图）。
   getCommandDiagnostics: (sessionId: string) => Promise<import('../shared/types/ipc').CommandProvenance>;
   // 项目级 Skill 管理左栏数据（最近工作区 ∪ 默认工作区 + 每目录项目 Skill 全集 + 会话计数）。
-  getSkillProjectDirs: () => Promise<SkillProjectDirsPayload>;
+  // P2a（2026-11-27 计划 §2.2.4）：opts 可选参向后兼容扩参——bypassCache 穿透坏目录负缓存、
+  // dir 定向重枚举（主进程白名单校验）；返回载荷附带 userSkillsDisk 磁盘直读兜底条目。
+  getSkillProjectDirs: (opts?: { bypassCache?: boolean; dir?: string }) => Promise<SkillProjectDirsPayload>;
   // MCP 管理（设置页 MCP Tab）：快照现查（只读无副作用）/ 管理库全量保存（主进程 saveConfig
   // 互斥链）/ 启停 override 单键翻转（返回最新全量，渲染层以此为准）/ 探活（single 恒单元素数组）。
   getMcpSnapshot: (opts?: { bypassCache?: boolean; dir?: string }) => Promise<McpSnapshot>;
@@ -618,8 +620,8 @@ export function createApi(): ClaudeLinkAPI {
       ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET_DIAGNOSTIC, cwd) as Promise<import('../shared/types/ipc').NativeSettingsDiagnostic>,
     getCommandDiagnostics: (sessionId) =>
       ipcRenderer.invoke(IPC_CHANNELS.COMMANDS_GET_DIAGNOSTIC, sessionId) as Promise<import('../shared/types/ipc').CommandProvenance>,
-    getSkillProjectDirs: () =>
-      ipcRenderer.invoke(IPC_CHANNELS.SKILL_PROJECT_DIRS_GET) as Promise<SkillProjectDirsPayload>,
+    getSkillProjectDirs: (opts) =>
+      ipcRenderer.invoke(IPC_CHANNELS.SKILL_PROJECT_DIRS_GET, opts) as Promise<SkillProjectDirsPayload>,
     // MCP 管理（设置页 MCP Tab）四通道（P4）；OVERRIDE_SET body 为单对象 { key, enabled }。
     getMcpSnapshot: (opts) => ipcRenderer.invoke(IPC_CHANNELS.MCP_SNAPSHOT_GET, opts) as Promise<McpSnapshot>,
     saveMcpManaged: (servers) => ipcRenderer.invoke(IPC_CHANNELS.MCP_MANAGED_SAVE, servers) as Promise<{ ok: true }>,

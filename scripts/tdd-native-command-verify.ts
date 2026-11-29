@@ -2130,7 +2130,7 @@ void (async () => {
     assert.ok(preload.includes('IPC_CHANNELS.COMMANDS_GLOBAL_CHANGED'), 'preload 应订阅该通道');
     const appVue = readFileSync(path.join('src', 'renderer', 'App.vue'), 'utf8');
     assert.ok(appVue.includes('onGlobalCommandsChanged'), 'App.vue 应注册全局广播消费');
-    assert.ok(appVue.includes('applyGlobalFallback'), 'App.vue 应调 commandStore.applyGlobalFallback');
+    assert.ok(appVue.includes('applyGlobalBroadcast'), 'App.vue 应调 commandStore.applyGlobalBroadcast（P2a §2.3 统一消费，fallback 内聚于 store）');
     const store = readFileSync(path.join('src', 'renderer', 'stores', 'command-store.ts'), 'utf8');
     assert.ok(store.includes('applyGlobalFallback'), 'command-store 应有 applyGlobalFallback action');
     const backend = readFileSync(path.join('src', 'main', 'modules', 'sdk-backend.ts'), 'utf8');

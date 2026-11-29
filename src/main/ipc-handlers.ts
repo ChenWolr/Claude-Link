@@ -33,7 +33,7 @@ import { listRecentAndSessionProjectDirs } from './modules/project-dir-set';
 import { listRoots, listDir, mkdir, statPath, isValidFolderName, renamePath } from './modules/fs-picker';
 import { previewFile } from './modules/fs-preview';
 import type { FsTrashFailure } from '../shared/types/fs-picker';
-import { badDirCacheClear, badDirCacheHas, badDirCacheMark, collectSkillProjectDirs, collectUserSkillDirNames } from './modules/project-skills';
+import { badDirCacheClear, badDirCacheHas, badDirCacheMark, collectSkillProjectDirs, collectUserSkillDirNames, collectUserSkillsDisk } from './modules/project-skills';
 import { effectiveUserHome } from './modules/sdk-backend';
 import { resolveDefaultModel } from '../shared/settings-parser';
 import { detectCli, getCachedCliStatus } from './modules/cli-detector';
@@ -532,29 +532,26 @@ export function registerIpcHandlers(mainWindowRef: BrowserWindow): void {
   // 磁盘上已删除的目录不再显示）+ 每目录直读 .claude\skills 的项目 Skill 全集 + 会话计数。
   // 只读、无副作用；全链 async + 每目录 3s 超时预算（R-1：不可达 UNC/断连映射盘不再同步
   // 占死主进程），每次进 Skill tab 现查。
-  regInvokeHandler(IPC_CHANNELS.SKILL_PROJECT_DIRS_GET, async () => {
-    // Y-1（2026-09-19 X-123 批评审 §2）：用户根映射先取（独立单槽共享）；null 哨兵=枚举超时——
-    // 载荷恒回对象 + 超时标记（渲染层据此不覆盖映射槽/不置就绪旗标），dirs 三源 await 内联不动。
-    // A10（D07-F2）：用户根与全链同口径（effectiveUserHome = 子进程实际生效 USERPROFILE/HOME，
-    // 与证据扫描/command-source-watcher 同源）——advancedJson.env 覆盖 home 时映射不再扫错根；
-    // 无覆盖时二者同值，行为不变。undefined 回退宿主 home（按函数语义核对）。
+  regInvokeHandler(IPC_CHANNELS.SKILL_PROJECT_DIRS_GET, async (_event, opts?: { bypassCache?: boolean; dir?: string }) => {
+    // A10 用户根=effectiveUserHome() ?? os.homedir()（undefined 回退宿主 home）；Y-1 单槽共享 null=超时哨兵；P2a rich 槽先起共享同轮枚举（零额外 IO）。
+    const userDiskInFlight = collectUserSkillsDisk(path.join(effectiveUserHome() ?? os.homedir(), '.claude', 'skills'));
     const userDirNames = await collectUserSkillDirNames(path.join(effectiveUserHome() ?? os.homedir(), '.claude', 'skills'));
-    // UI13-P8（契约 #3）：目录源扩为 最近工作区 ∪ 会话 distinct 工作目录 ∪ 默认目录（下方
-    // defaultDir）——总量封顶 20（会话内 agent 自建 skill 的目录必然进清单）。E4（2026-11-15
-    // eight-issues）：三源装配收口单一真相源 listRecentAndSessionProjectDirs（normalizeDirKey
-    // 去重、保序 recent 在前，见 project-dir-set.ts）；sessionCounts 仍为展示元数据（每目录会话计数）。
+    const userDiskRes = await userDiskInFlight;
+    // P2-1 fix-r1：未传 dir 整表清，传 dir 白名单内单键清（非法不升格）。
+    const bypass = opts?.bypassCache === true;
+    const requestedDir = typeof opts?.dir === 'string' && opts.dir.trim() ? opts.dir.trim() : undefined;
     const recentDirs = listRecentAndSessionProjectDirs(20);
+    const defaultDir = getConfig().workingDirectory ?? null;
+    const knownSet = new Set([...recentDirs, ...(defaultDir ? [defaultDir] : [])].map((d) => normalizeDirKey(d)));
+    const safeDir = requestedDir && knownSet.has(normalizeDirKey(requestedDir)) ? requestedDir : undefined;
+    if (bypass) { if (opts?.dir === undefined) badDirCacheClear(); else if (safeDir !== undefined) badDirCacheClear(safeDir); }
     return {
-      dirs: await collectSkillProjectDirs({
-        recentDirs,
-        defaultDir: getConfig().workingDirectory ?? null,
-        sessionCounts: sessionRepo.listWorkingDirCounts(),
-      }),
-      // R-1（2026-09-19）：全局作用域（~/.claude/skills）fm 名→目录名映射，与项目清单同拍现查
-      // （开关键=目录名口径的数据源）；rootDir 由本侧组装，collectUserSkillDirNames 参数化
-      // 不硬编码用户目录（契约以夹具直测）。
+      dirs: await collectSkillProjectDirs({ recentDirs, defaultDir, sessionCounts: sessionRepo.listWorkingDirCounts(), bypassInFlight: bypass }),
+      // R-1（2026-09-19）：fm 名→目录名映射（开关键=目录名口径的数据源，rootDir 本侧组装参数化）。
       userSkillDirNames: userDirNames ?? {},
       userSkillDirNamesTimedOut: userDirNames === null,
+      // P2a（§2.2.1）：磁盘直读兜底完整条目（超时 null → []）。
+      userSkillsDisk: userDiskRes?.skills ?? [],
     };
   });
 

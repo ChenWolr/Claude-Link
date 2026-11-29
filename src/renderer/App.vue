@@ -210,9 +210,10 @@ onMounted(async () => {
   // 避免 command-store ↔ session-store 的 store 间依赖；skillOverrides 亦由调用方传入，避免
   // command-store ↔ config-store 依赖）。不经 isSessionActive 守卫，暂态也能收到。
   // Skill 管理：globalSnapshot 存引擎全局探测的未过滤快照，供配置页「Skill 管理」页消费。
+  // P2a（2026-11-27 计划 §2.3）：改经 applyGlobalBroadcast 统一消费——后台重探失败的 error/degraded
+  // 空广播不再直接覆写 globalSnapshot（会把已有 ready 列表清空），且仅 ready|empty 才回填活跃会话。
   stopGlobalCommandChanges = window.claudeLink.onGlobalCommandsChanged((payload) => {
-    commandStore.globalSnapshot = payload.snapshot;
-    commandStore.applyGlobalFallback(payload.snapshot, sessionStore.activeSession, configStore.config.skillOverrides);
+    commandStore.applyGlobalBroadcast(payload.snapshot, sessionStore.activeSession, configStore.config.skillOverrides);
   });
   // 冷启动补拉（2026-09-15）：COMMANDS_GLOBAL_CHANGED 为一次性推送，早于本订阅注册即永久丢失；
   // 订阅就绪后主动拉一次全局兜底快照，覆盖「用户从不进 Skill 页」的全路由场景（暂态会话兜底

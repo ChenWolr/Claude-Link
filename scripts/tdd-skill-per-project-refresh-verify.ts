@@ -149,7 +149,8 @@ check('T8-B data-testid="skill-project-refresh" 按钮存在 + 项目作用域�
   assert.ok(/v-if="skillScope\.kind === 'project'"/.test(btnRegion) || /v-else-if="skillScope\.kind === 'project'"/.test(btnRegion),
     '按钮渲染条件应绑项目作用域（skillScope.kind === \'project\'）');
   assert.ok(btnRegion.includes(':disabled="projectDirsPending"'), '按钮应随 projectDirsPending 忙态禁用');
-  assert.ok(btnRegion.includes('@click="ensureProjectDirs()"'), '按钮应接线 @click="ensureProjectDirs()"（整表重拉=重新枚举）');
+  // P2a（2026-11-27 计划 §2.4）改钉：重新枚举穿透坏目录负缓存（bypassCache: true + dir 定向）。
+  assert.ok(btnRegion.includes('@click="ensureProjectDirs({ bypassCache: true'), '按钮应接线 @click="ensureProjectDirs({ bypassCache: true, ... })"（穿透坏目录缓存=重新枚举）');
   assert.ok(btnRegion.includes('重新枚举'), '按钮文案应为「重新枚举」');
   assert.ok(btnRegion.includes('title="重新枚举项目 Skill 清单"'), '按钮应有 title 说明');
 });
@@ -333,6 +334,7 @@ check('T8-H ConfigPage：onSkillsProjectDirsChanged 订阅注册于 onMounted + 
 });
 
 console.log('\n=== T8-I 网页端同广播（新推送通道落点） ===');
+// 2026-11-28（fix-r2-transui T1）：回收隔离态 SKIP 门控——ipc.ts / web-bridge.ts 无条件实测全强度。
 check('T8-I ipc 常量 skills:projectDirsChanged + preload 接口/实现 onSkillsProjectDirsChanged/removeSkillsProjectDirsListener + WEB_CHANNEL_TABLE 两键', () => {
   assert.ok(ipcTypesSrc.includes("SKILL_PROJECT_DIRS_CHANGED: 'skills:projectDirsChanged'"),
     "ipc.ts 缺 SKILL_PROJECT_DIRS_CHANGED: 'skills:projectDirsChanged' 常量");

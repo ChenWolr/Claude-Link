@@ -379,12 +379,13 @@ console.log('\n=== 组3 源形契约（regex 源码检查） ===');
     [verOk ? '' : 'CURRENT_SCHEMA_VERSION < 12（版本回退）', colOk ? '' : '缺 skill_overrides 补列语句（RED 预期）'].filter(Boolean).join('; '));
 }
 
-// ⑬ App.vue：globalSnapshot = payload.snapshot（或等价赋值）
+// ⑬ App.vue：广播快照写入 globalSnapshot（P2a 2026-11-27 §2.3 改经 applyGlobalBroadcast 统一消费——
+// 保护分支保留已有 ready 列表，仅 ready|empty 才回填活跃会话；写入语义由此路径承载）。
 {
   const src = readRel('src/renderer/App.vue');
-  check('⑬', 'App.vue 含 globalSnapshot = payload.snapshot（或等价赋值）',
-    /globalSnapshot\s*=\s*payload\.snapshot/.test(src),
-    '未找到 globalSnapshot 赋值（RED 预期）');
+  check('⑬', 'App.vue 广播消费写入 globalSnapshot（applyGlobalBroadcast(payload.snapshot, …) 统一入口）',
+    /commandStore\.applyGlobalBroadcast\(payload\.snapshot/.test(src),
+    '未找到广播快照消费入口（RED 预期）');
 }
 
 // ⑭ command-store.ts：暂态分支含 filterCommandsBySkillOverrides；回填分支不含
@@ -420,8 +421,9 @@ console.log('\n=== 组3 源形契约（regex 源码检查） ===');
 console.log('\n=== 组4 契约同步检查（运行验证而非源形） ===');
 
 // ⑯ regression-tests.ts 全量契约回归 exit 0。
-// 选择：实测 spawn 耗时 ~2s（远低于 60s 豁免线），无跨工作流硬依赖 → 按计划原文真实运行，
-// 不使用 SKIP 豁免。
+// 选择：实测 spawn 耗时 ~2s（远低于 60s 豁免线），无跨工作流硬依赖 → 按计划原文真实运行。
+// 2026-11-28（fix-r2-transui T1）：回收隔离态 SKIP 门控——恢复无条件实测（文件缺席=子链
+// MODULE_NOT_FOUND 应记 FAIL 而非 SKIP，杜绝契约盲洞）。
 {
   const r = spawnSync('npx', ['tsx', 'scripts/regression-tests.ts'], {
     cwd: repoRoot, encoding: 'utf8', shell: process.platform === 'win32',
@@ -516,14 +518,16 @@ console.log('\n=== S2 review P2 修复源形契约（load() 现值过滤 / 回�
   const pendingComputedOk = src.includes('const skillProbePending = computed')
     && /const skillProbePending = computed[\s\S]{0,200}?status === 'loading'/.test(src);
   const armOk = src.includes('v-if="skillProbePending"');
-  const statOk = src.includes('<div v-if="!skillProbePending" class="stat-grid">');
-  const emptyOk = src.includes('v-if="!skillProbePending && visibleSkills.length === 0"');
-  check('㉑', "ConfigPage 状态链含 loading（skillProbePending：null||loading 同占位）；统计三卡与空态网格排除「探测中」",
+  // P2a（2026-11-27 计划 §2.4）改钉：统计三卡与空态网格改由 !isActiveScopePending 门控——项目级
+  // 作用域永不被全局探针遮挡（skillProbePending 保留为全局探针自身状态表述 + 全局状态条检查）。
+  const statOk = src.includes('<div v-if="!isActiveScopePending" class="stat-grid">');
+  const emptyOk = src.includes('v-if="!isActiveScopePending && visibleSkills.length === 0"');
+  check('㉑', "ConfigPage 状态链含 loading（skillProbePending：null||loading 同占位）；统计三卡与空态网格排除「当前作用域等待中」（isActiveScopePending）",
     pendingComputedOk && armOk && statOk && emptyOk,
     [pendingComputedOk ? '' : "缺 skillProbePending computed（含 status === 'loading' 判定）",
      armOk ? '' : '状态条占位臂未改用 skillProbePending',
-     statOk ? '' : '统计三卡未排除「探测中」',
-     emptyOk ? '' : '空态网格未排除「探测中」'].filter(Boolean).join('; '));
+     statOk ? '' : '统计三卡未排除「作用域等待中」（isActiveScopePending）',
+     emptyOk ? '' : '空态网格未排除「作用域等待中」（isActiveScopePending）'].filter(Boolean).join('; '));
 }
 
 // ── 冷启动自愈正式化源形契约（组3 风格，㉒㉓㉔）─────────────────────────────

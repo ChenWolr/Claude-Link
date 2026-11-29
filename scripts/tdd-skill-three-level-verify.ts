@@ -17,9 +17,10 @@
 //              command-store refreshGlobal action 切片内零 skillAutoSync 引用；
 //            ② triggerGlobalProbe 的 skillAutoSync 守卫仅存在于 watcher 自动路径——引用
 //              tdd-skill-refresh-verify ② 既有钉（E5-1 spawn 门覆盖），本卷不重复出钉；
-//            ③ 项目级单目录粒度刷新未实现（规范 E5.4 明文不做，防顺手多做扩大影响面）：
-//              「重新枚举」钮零参调 ensureProjectDirs()（整表重拉）+ ensureProjectDirs 签名无目录
-//              参数 + preload/ipc 类型面无任何单目录刷新通道标识。
+//            ③ 项目级「重新枚举」钉（2026-11-28 编排器裁定孤儿契约钉同步：改钉到 P2a 已落地形态，
+//              非放松/删除断言）：钮传参调 ensureProjectDirs({ bypassCache: true, dir })
+//              （穿透坏目录负缓存 + 定向单目录）+ ensureProjectDirs 签名可选 opts 形态 +
+//              preload/ipc 类型面无任何**新增**单目录刷新通道标识（负向钉保留）。
 // RED 预期（未实现树）：E5-3b/c/d（契约句）先红；E5-1/E5-4 为回归/负向钉现状即绿。
 // 运行：npx tsx scripts/tdd-skill-three-level-verify.ts（登记 scripts/selftest-static-list.txt）。
 
@@ -119,8 +120,19 @@ console.log('=== E5-4 skillAutoSync 门控不变 + 手动钮不受门控 + 单�
 check('E5-4① 「立即刷新」按钮元素切片内零 skillAutoSync 引用（disabled 绑定不含门控条件——手动通道独立）', () => {
   const btn = buttonSlice(configPageSrc, 'data-testid="skill-refresh-button"');
   assert.ok(btn.includes(':disabled='), 'disabled 绑定缺失（忙态禁用被移除？）');
-  assert.ok(btn.includes('commandStore.refreshGlobal()'), '@click 接线缺失');
+  // P2a 已落地形态（2026-11-28 编排器裁定孤儿契约钉同步，改钉到实现实况、非放松断言）：
+  // @click 接 handleGlobalSkillRefresh 并发双刷包装层——原钉 commandStore.refreshGlobal() 上移至
+  // 包装层，引擎重探保护意图不变。
+  assert.ok(btn.includes('handleGlobalSkillRefresh'), '@click 接线缺失（应接 handleGlobalSkillRefresh 并发双刷包装层）');
   assert.ok(!btn.includes('skillAutoSync'), '按钮切片内出现 skillAutoSync（手动钮被挂进门控）');
+  // 并发双刷形态钉：包装层 allSettled 两路独立成败互不拖累（refreshGlobal + ensureProjectDirs({bypassCache:true})）。
+  const wIdx = configPageSrc.indexOf('async function handleGlobalSkillRefresh(): Promise<void> {');
+  assert.notEqual(wIdx, -1, 'handleGlobalSkillRefresh 包装层签名未找到（按钮接线目标被移除？）');
+  const wSlice = configPageSrc.slice(wIdx, wIdx + 300);
+  assert.ok(
+    wSlice.includes('Promise.allSettled([commandStore.refreshGlobal(), ensureProjectDirs({ bypassCache: true })])'),
+    '包装层缺并发双刷形态 allSettled([refreshGlobal(), ensureProjectDirs({ bypassCache: true })])',
+  );
 });
 
 check('E5-4① refreshGlobal action 切片内零 skillAutoSync 引用（action 不读门控，门控仅在 watcher 自动路径）', () => {
@@ -133,14 +145,16 @@ check('E5-4① refreshGlobal action 切片内零 skillAutoSync 引用（action �
   assert.ok(!actionSlice.includes('skillAutoSync'), 'refreshGlobal action 内出现 skillAutoSync');
 });
 
-check('E5-4③ 「重新枚举」钮零参调 ensureProjectDirs()（整表重拉，非单目录粒度刷新——规范 E5.4 明文不做）', () => {
+check('E5-4③ 「重新枚举」钮传参调 ensureProjectDirs({ bypassCache: true, dir })（P2a 已落地形态：穿透坏目录负缓存 + 定向单目录）', () => {
   const btn = buttonSlice(configPageSrc, 'data-testid="skill-project-refresh"');
-  assert.ok(btn.includes('@click="ensureProjectDirs()"'), '重新枚举钮未零参调 ensureProjectDirs()（被改成按目录传参？）');
+  assert.ok(btn.includes('@click="ensureProjectDirs({ bypassCache: true, dir: activeProjectDir?.path })"'), '重新枚举钮未按 P2a 形态传参 ensureProjectDirs({ bypassCache: true, dir })');
   assert.ok(!btn.includes('skillAutoSync'), '重新枚举钮切片内出现 skillAutoSync（手动钮被挂进门控）');
 });
 
-check('E5-4③ ensureProjectDirs 签名无目录参数（项目单目录刷新通道未新增）', () => {
-  assert.ok(configPageSrc.includes('async function ensureProjectDirs(): Promise<void>'), 'ensureProjectDirs 签名被改动（新增目录参数？）');
+check('E5-4③ ensureProjectDirs 签名可选 opts 形态（P2a 已落地：opts?: { bypassCache?: boolean; dir?: string }，未新增独立刷新通道）', () => {
+  // A-M1（fix-r2 round-002）：返回值由 Promise<void> 演进为 Promise<boolean>（false=载荷被代际
+  // 守卫丢弃）；opts 形态与「未新增独立刷新通道」意图不变，钉随签名同步。
+  assert.ok(configPageSrc.includes('async function ensureProjectDirs(opts?: { bypassCache?: boolean; dir?: string }): Promise<boolean> {'), 'ensureProjectDirs 签名不符 P2a 可选 opts 形态（A-M1 后返 Promise<boolean>）');
 });
 
 check('E5-4③ preload/api.ts + shared/types/ipc.ts 无任何单目录刷新通道标识（负向钉：防顺手多做新增 IPC）', () => {

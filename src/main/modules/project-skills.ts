@@ -12,7 +12,7 @@ import * as fs from 'node:fs/promises';
 import type { Dirent, Stats } from 'node:fs';
 import * as path from 'node:path';
 import { basenameOfDir, mergeProjectDirs, normalizeDirKey, parseSkillFrontmatter, sortProjectDirs } from '../../shared/project-skills';
-import type { ProjectDirEntry } from '../../shared/types/command';
+import type { ProjectDirEntry, ProjectDirSkill } from '../../shared/types/command';
 
 /**
  * R-1 超时预算 helper：Promise.race 竞速，超时归 null（finally 中 clearTimeout 清理定时器）。
@@ -181,30 +181,76 @@ type UserDirNamesInject = {
   timeoutMs?: number;
 };
 
+/**
+ * P2a（2026-11-27 计划 §2.2.2）：用户根（~/.claude/skills）磁盘直读完整结果——dirNames（fm 名→
+ * 目录名映射，collectUserSkillDirNames 既有语义）+ skills（同一轮 enumerateSkillsRoot 产出的完整
+ * 条目 name/dirName/description）。SKILL_PROJECT_DIRS_GET 载荷据此附带 userSkillsDisk，引擎未就绪
+ * （探测中/超时失败/CLI 缺失）时设置 → SKILL 秒开展示与降级兜底。超时（withTimeout 归 null）仍
+ * resolve null 哨兵（载荷层 userSkillDirNamesTimedOut 标记）；「skillsRoot 不存在/读失败」仍为
+ * 合法空 { dirNames:{}, skills:[] }。
+ */
+export interface UserSkillsDiskResult {
+  dirNames: Record<string, string>;
+  skills: ProjectDirSkill[];
+}
+
+// X-3/Y-1（2026-09-19）：并发调用共享独立单槽（rootDir 恒定无需键控）；dirNames 槽静态类型为窄
+// 视图（Promise<Record<string, string> | null>——tdd-skill-x123-verify ⑥ 源形钉零破坏）。P2a 起
+// 一次底层枚举产出 { dirNames, skills } 完整结果，以**成对双视图槽**同拍置位/清空：窄视图槽供
+// collectUserSkillDirNames 旧消费口（x123 ④「解析值同一对象」行为零破坏），rich 槽供
+// collectUserSkillsDisk 新消费口——并发 dirNames/disk 双调仍只做一次底层枚举（两槽恒成对置位，
+// 单槽占用期间无人重启枚举；rich 槽先于窄槽投影落定，清理在窄槽 finally 中成对收口）。
 let userDirNamesInFlight: Promise<Record<string, string> | null> | null = null;
+let userSkillsDiskInFlight: Promise<UserSkillsDiskResult | null> | null = null;
+
+// 唯一底层枚举（sync 起跑——async 函数体首个 await 前同步执行，保证调用方同拍占双槽）：Y-1
+// withTimeout 归 null → null 哨兵（超时与「合法空」在载荷层区分；旧 ?? [] 空映射回退已废）。
+async function enumerateUserSkills(
+  skillsRoot: string,
+  inject?: UserDirNamesInject,
+): Promise<UserSkillsDiskResult | null> {
+  const enumerate = inject?.enumerator ?? enumerateSkillsRoot;
+  const skills = await withTimeout(enumerate(skillsRoot), inject?.timeoutMs ?? 3000);
+  if (skills === null) return null;
+  const out = Object.create(null) as Record<string, string>;
+  for (const s of skills) out[s.name] = s.dirName;
+  return { dirNames: out, skills };
+}
 
 export async function collectUserSkillDirNames(
   skillsRoot: string,
   inject?: UserDirNamesInject,
 ): Promise<Record<string, string> | null> {
   if (userDirNamesInFlight) return userDirNamesInFlight;
-  const promise = collectUserSkillDirNamesUncached(skillsRoot, inject).finally(() => {
+  const rich = enumerateUserSkills(skillsRoot, inject);
+  const promise = rich.then((r) => (r ? r.dirNames : null)).finally(() => {
     if (userDirNamesInFlight === promise) userDirNamesInFlight = null;
+    userSkillsDiskInFlight = null; // P2a：双槽成对清空（rich 消费口同拍收口）
   });
   userDirNamesInFlight = promise;
+  userSkillsDiskInFlight = rich;
   return promise;
 }
 
-async function collectUserSkillDirNamesUncached(
+/**
+ * P2a（2026-11-27 计划 §2.2.2）：用户根磁盘直读完整结果。与 collectUserSkillDirNames 共享同一轮
+ * 底层枚举（成对双视图槽在飞去重，3000ms 超时预算同源）；超时哨兵 null 原样透传（载荷层
+ * userSkillDirNamesTimedOut 标记数据源）。
+ */
+export async function collectUserSkillsDisk(
   skillsRoot: string,
   inject?: UserDirNamesInject,
-): Promise<Record<string, string> | null> {
-  const enumerate = inject?.enumerator ?? enumerateSkillsRoot;
-  const skills = await withTimeout(enumerate(skillsRoot), inject?.timeoutMs ?? 3000);
-  if (skills === null) return null;
-  const out = Object.create(null) as Record<string, string>;
-  for (const s of skills) out[s.name] = s.dirName;
-  return out;
+): Promise<UserSkillsDiskResult | null> {
+  if (userSkillsDiskInFlight) return userSkillsDiskInFlight;
+  if (!userDirNamesInFlight) {
+    // 本拍首个消费者：启动唯一一次枚举（collectUserSkillDirNames 同步置位双槽）。
+    void collectUserSkillDirNames(skillsRoot, inject);
+  }
+  const rich = userSkillsDiskInFlight;
+  if (rich) return rich;
+  // 防御分支（双槽成对置位下理论不可达——rich 槽缺失时退化为仅 dirNames 视图，skills 空）。
+  const dirNames = await collectUserSkillDirNames(skillsRoot, inject);
+  return dirNames === null ? null : { dirNames, skills: [] };
 }
 
 // P2-4 in-flight 共享：SKILL_PROJECT_DIRS_GET 无去重时，快速反复进 tab 的并发查询各自全量
@@ -225,12 +271,18 @@ export async function collectSkillProjectDirs(input: {
   recentDirs: string[];
   defaultDir: string | null;
   sessionCounts: Map<string, number>;
+  /**
+   * P2-4（fix-r1 round-001）：true 绕过 collectInFlight 在飞去重——bypassCache 清负缓存后必须
+   * 真实重扫，不得复用清除前起跑的在飞 Promise（陈旧结果）。绕过跑不读不写在飞槽；finally 按
+   * collectInFlight === promise 条件清理（绕过 promise 不占槽，条件恒 false），不误清并发中的新 promise。
+   */
+  bypassInFlight?: boolean;
 }): Promise<ProjectDirEntry[]> {
-  if (collectInFlight) return collectInFlight;
+  if (!input.bypassInFlight && collectInFlight) return collectInFlight;
   const promise = collectSkillProjectDirsUncached(input).finally(() => {
     if (collectInFlight === promise) collectInFlight = null;
   });
-  collectInFlight = promise;
+  if (input.bypassInFlight !== true) collectInFlight = promise;
   return promise;
 }
 
