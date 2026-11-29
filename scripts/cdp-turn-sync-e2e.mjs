@@ -644,10 +644,9 @@ async function ensureQueueBusyWindow(page, sid, task0Id, label) {
 // （实例未起 → exit 2），环境靠人工预先准备——闸门环境无人备环境，必红（基线实测 exit 2/FATAL）。
 // 修复：裸跑时脚本自举隔离环境（构建新鲜度→隔离 seed→electron 9223（兼作桌面 attach 源）+
 // Chrome 9224→跑套件→按 PID 收口删目录）。隔离纪律：真实配置只读不改，一切写入落 ISO 目录。
-// CACHE_ROOT：env 覆盖惯例对齐 cdp-update-e2e.mjs；默认优先 D:\software\Cache（全局指令：临时
-// 文件一律放该目录），目录不存在回落 os.tmpdir()。
-const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT
-  ?? (fs.existsSync('D:/software/Cache') ? 'D:/software/Cache/claude-link-cache' : path.join(os.tmpdir(), 'claude-link-cache'));
+// CACHE_ROOT：env 覆盖惯例对齐 cdp-update-e2e.mjs；未设时缺省 = <系统临时目录>/claude-link-cache
+// （2026-11-28 脱敏（round-003 fix-r3-1）：去掉本机盘符探测分支）。
+const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache');
 const ISO_DIR = path.join(CACHE_ROOT, 'claude-link-turnsync-e2e-iso');
 const ISO_APP_DIR = path.join(ISO_DIR, 'app'); // electron --user-data-dir：配置随 userData 隔离（单实例锁按 userData）
 const ISO_CHROME_DIR = path.join(ISO_DIR, 'chrome');

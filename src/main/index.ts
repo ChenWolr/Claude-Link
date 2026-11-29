@@ -1,5 +1,6 @@
 import { app, BrowserWindow, Menu, Tray, nativeImage } from 'electron';
 import { join } from 'path';
+import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { electronApp, is, optimizer } from '@electron-toolkit/utils';
 import { closeConnection, getConnection } from './database/connection';
@@ -38,8 +39,8 @@ import { setNotificationFocusHook } from './modules/session-completion-notifier'
 import { cancelAllPendingInteractions, pendingInteractionCount, setInteractionCountChangedHook } from './modules/interaction-prompts';
 
 if (process.env.CLAUDE_LINK_EXPORT_SMOKE) {
-  // hb10-SHL-10：smoke userData 根可配置（CLAUDE_LINK_SMOKE_ROOT），换机可跑；缺省保留原根。
-  const smokeRoot = process.env.CLAUDE_LINK_SMOKE_ROOT || 'D:\\software\\Cache';
+  // hb10-SHL-10：smoke userData 根可配置（CLAUDE_LINK_SMOKE_ROOT），换机可跑；缺省=标准临时目录（CLAUDE_LINK_CACHE_ROOT ?? 系统临时目录）。
+  const smokeRoot = process.env.CLAUDE_LINK_SMOKE_ROOT || process.env.CLAUDE_LINK_CACHE_ROOT || join(tmpdir(), 'claude-link-cache');
   const smokeUserDataDir = join(smokeRoot, `claude-link-smoke-${process.pid}-${randomUUID()}`);
   app.setPath('userData', smokeUserDataDir);
 }

@@ -27,7 +27,7 @@
 //   退出码 0 = 所执行轮次全部通过（5/5）
 //   退出码 1 = 存在断言失败轮（含疑点 A 复现证据轮）
 //   退出码 2 = 环境前置不足（未设门控 env 时静默 exit 0——非「未实测失败」，是未请求）
-//   证据落盘：<CLAUDE_LINK_CACHE_ROOT ?? D:/software/Cache/claude-link>/interrupt-e2e/<runId>/
+//   证据落盘：<CLAUDE_LINK_CACHE_ROOT ?? <系统临时目录>/claude-link-cache>/interrupt-e2e/<runId>/
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,8 +35,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const ROUNDS = Number(process.env.INTERRUPT_E2E_ROUNDS ?? 5);
-// F6（2026-10-24 脱敏跟进）：缓存根可经 CLAUDE_LINK_CACHE_ROOT 覆盖；未设时默认值不变（行为零变化）。
-const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT ?? 'D:/software/Cache/claude-link';
+// F6（2026-10-24 脱敏跟进）+ 2026-11-28 脱敏（round-003 fix-r3-1）：缓存根可经 CLAUDE_LINK_CACHE_ROOT
+// 覆盖；未设时缺省 = <系统临时目录>/claude-link-cache（落点形状不变，仅缺省落点随缓存根解析）。
+const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache');
 const E2E_ROOT = `${CACHE_ROOT}/e2e`;
 const RUN_ID = `irq-${Date.now()}`;
 const FIXTURE_ROOT = path.join(E2E_ROOT, RUN_ID);

@@ -51,11 +51,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 const CDP_PORT = 9223;
-// R3（2026-11-11 脱敏收尾，对齐 aceadb3 先例）：缓存根可经 CLAUDE_LINK_CACHE_ROOT 覆盖；
-// 未设时优先 D:\software\Cache（全局指令：临时文件一律放该目录；t1clp 对齐 B 链 ISO 惯例），
-// 目录不存在回落 os.tmpdir() 子目录。
-const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT
-  ?? (fs.existsSync('D:/software/Cache') ? 'D:/software/Cache/claude-link-cache' : path.join(os.tmpdir(), 'claude-link-cache'));
+// R3（2026-11-11 脱敏收尾，对齐 aceadb3 先例）+ 2026-11-28 脱敏（round-003 fix-r3-1）：缓存根可经
+// CLAUDE_LINK_CACHE_ROOT 覆盖；未设时缺省 = <系统临时目录>/claude-link-cache（对齐 B 链 ISO 惯例）。
+const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache');
 const E2E_ROOT = path.join(CACHE_ROOT, 'e2e');
 const RUN_ID = `real-window-${Date.now()}`;
 const FIXTURE_ROOT = path.join(E2E_ROOT, RUN_ID);

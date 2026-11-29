@@ -736,10 +736,9 @@ function assertFreshInstances() {
 // 先例 = scripts/cdp-update-e2e.mjs 的 ISO_DIR 做法（仓库 AGENTS.md 认可）：自建 userData、按 PID 收口、
 // 用后 rmSync。隔离纪律（仓库 AGENTS.md）：真实配置只读不改，一切写入落 ISO 目录。
 const ISO_APP_CDP_PORT = 9223; // 套件不直连应用 CDP（只经 Chrome 9224→web 页面→WS 驱动），按惯例仍传给 electron 便于人工排查
-// CACHE_ROOT：env 覆盖惯例对齐 cdp-update-e2e.mjs；默认优先 D:\software\Cache（用户级临时文件约定，
-// 全局指令：临时文件一律放该目录），目录不存在回落 os.tmpdir()。
-const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT
-  ?? (fs.existsSync('D:/software/Cache') ? 'D:/software/Cache/claude-link-cache' : path.join(os.tmpdir(), 'claude-link-cache'));
+// CACHE_ROOT：env 覆盖惯例对齐 cdp-update-e2e.mjs；未设时缺省 = <系统临时目录>/claude-link-cache
+// （2026-11-28 脱敏（round-003 fix-r3-1）：去掉本机盘符探测分支）。
+const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache');
 const ISO_DIR = path.join(CACHE_ROOT, 'claude-link-web-e2e-iso');
 const ISO_APP_DIR = path.join(ISO_DIR, 'app'); // electron --user-data-dir：electron-store 配置随 userData 隔离（config-manager.ts name='claude-link-config'）
 const ISO_CHROME_DIR = path.join(ISO_DIR, 'chrome');

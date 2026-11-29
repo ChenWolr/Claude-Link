@@ -100,8 +100,8 @@ const log = (msg) => console.log(`[layout] ${msg}`);
 // 裸跑默认：构建新鲜度（src 比 out/renderer 新才 npm run build）→ spawn electron 9223
 // （--user-data-dir=<ISO>/app，用后 taskkill + rmSync；禁写用户真实配置）→ L1-L3 收口。
 // 9223 被外部实例占用 → 拒绝复用 exit 2（防跨轮 profile 污染）。
-const ISO_DIR = path.join(process.env.CLAUDE_LINK_CACHE_ROOT
-  ?? (existsSync('D:/software/Cache') ? 'D:/software/Cache/claude-link-cache' : path.join(os.tmpdir(), 'claude-link-cache')),
+// 2026-11-28 脱敏（round-003 fix-r3-1）：缓存根缺省统一 = <系统临时目录>/claude-link-cache（去掉盘符探测分支）。
+const ISO_DIR = path.join(process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache'),
   'claude-link-layout-e2e-iso');
 const ISO_APP_DIR = path.join(ISO_DIR, 'app');
 let isoProc = null;

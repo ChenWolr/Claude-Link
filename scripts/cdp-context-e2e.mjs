@@ -41,6 +41,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+// 仓库根经脚本位置推导（fix-r4 round-004 cdp-context-e2e 备忘：去真实仓路径字面，
+// 原为盘符绝对路径正则字面量，与 scripts/context-research-harness.mjs 同款）。
+const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// 脱敏覆盖正/反斜杠两种形态；正则元字符转义（REPO_DIR 含 \ 与可能的 . 等）。
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const REPO_DIR_RE_SOURCE = [REPO_DIR, REPO_DIR.split('\\').join('/')].map(escapeRegExp).join('|');
 
 // CDP_PORT 在「CDP 基础」区块定义（支持 CDP_PORT 环境变量覆盖）。
 // R3（2026-11-11 脱敏收尾，对齐 aceadb3 先例）：缓存根可经 CLAUDE_LINK_CACHE_ROOT 覆盖；
@@ -65,7 +73,7 @@ const SCRUB_STRING_RULES = [
   [/Authorization[=:]\s*[^\s"',}]+/gi, '<redacted-authorization>'],
   [/ANTHROPIC_API_KEY[=:]\s*[^\s"',}]+/gi, 'ANTHROPIC_API_KEY=<redacted>'],
   [/C:\\Users\\[A-Za-z0-9_.-]+/g, '<USER_DIR>'],
-  [/D:\\software\\code\\claude-link/g, '<REPO>'],
+  [new RegExp(REPO_DIR_RE_SOURCE, 'g'), '<REPO>'],
 ];
 function scrubString(s) {
   let out = s;
@@ -121,7 +129,7 @@ function dumpEvidence(exitReason) {
       'utf8',
     );
     // 落盘后脱敏自扫描（占位符不算泄漏；只扫我们写的四个文件）。
-    const patterns = [/sk-[A-Za-z0-9_-]{6,}/, /C:\\Users\\/, /D:\\software\\code\\claude-link/, /ANTHROPIC_API_KEY[=:] *(?!<redacted>)[^\s<]/];
+    const patterns = [/sk-[A-Za-z0-9_-]{6,}/, /C:\\Users\\/, new RegExp(REPO_DIR_RE_SOURCE), /ANTHROPIC_API_KEY[=:] *(?!<redacted>)[^\s<]/];
     const leaks = [];
     for (const f of ['context-payloads.json', 'assertions.json', 'scenarios.json']) {
       const text = fs.readFileSync(path.join(EVIDENCE_DIR, f), 'utf8');

@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 const CDP_PORT = 9223;
 // R5（2026-11-11 脱敏收尾，对齐 F16/F19/aceadb3 先例）：证据根可经 CLAUDE_LINK_CACHE_ROOT 覆盖；
@@ -30,11 +31,15 @@ const HOME_DIRS = [process.env.USERPROFILE, process.env.HOME, os.homedir()]
   .filter((d, i, a) => a.indexOf(d) === i)
   .sort((a, b) => b.length - a.length);
 
+// 仓库根经 import.meta.url 推导（fix-r3 round-003 C-备-2：去盘符字面，原为盘符绝对路径字面量）；
+// 映射逻辑保持：正/反斜杠两种形态都折成 <REPO_DIR>。
+const REPO_DIR = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
+
 function scrub(text) {
   let out = String(text ?? '');
   for (const home of HOME_DIRS) out = out.split(home).join('<USER_DIR>');
-  out = out.split('D:\\software\\code\\claude-link').join('<REPO_DIR>');
-  out = out.split('D:/software/code/claude-link').join('<REPO_DIR>');
+  out = out.split(REPO_DIR).join('<REPO_DIR>');
+  out = out.split(REPO_DIR.split('\\').join('/')).join('<REPO_DIR>');
   out = out.replace(/sk-[a-zA-Z0-9_-]{16,}/g, '<redacted>');
   out = out.replace(/(ANTHROPIC_(?:API_KEY|AUTH_TOKEN)\s*[=:]\s*)\S+/gi, '$1<redacted>');
   out = out.replace(/(Authorization\s*[:=]\s*)(Bearer\s+)?\S+/gi, '$1<redacted>');

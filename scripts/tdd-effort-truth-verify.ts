@@ -28,7 +28,7 @@ function readRel(p: string): string {
 }
 
 console.log('\n=== 1) effort-truth 纯函数：真实 JSONL 样本提取 ===');
-// 真实样本：2026-09-04 排查留存的本机会话 JSONL（D:\software\code\claude-link 工作目录）。
+// 真实样本：2026-09-04 排查留存的本机会话 JSONL（本机仓工作目录）。
 // 样本 A：全局默认期全部 max → 用户改选 xhigh 后末尾 xhigh；样本 B：全程 max。
 // 样本不存在（他机/清理）时跳过真实文件断言，内嵌行样本兜底。
 {
@@ -71,7 +71,9 @@ console.log('\n=== 1) effort-truth 纯函数：真实 JSONL 样本提取 ===');
     check('非 assistant 事件的 effort 不采纳', extractLastEffortFromJsonl('{"type":"system","effort":"low"}') === null);
     check('从后向前取最后一条（非第一条）', extractLastEffortFromJsonl('{"type":"assistant","effort":"low"}\n{"type":"assistant","effort":"max"}') === 'max');
 
-    check('mungeProjectDirName(claude-link) = D--software-code-claude-link', mungeProjectDirName('D:\\software\\code\\claude-link') === 'D--software-code-claude-link');
+    // 夹具去盘符字面（fix-r4 round-004 P3-1，原为实仓绝对路径反斜杠转义字面量）：合成路径，
+    // munge 语义断言不变（非字母数字一律替换为 -，不折叠）。
+    check('mungeProjectDirName(X:\\repo\\claude-link) = X--repo-claude-link', mungeProjectDirName('X:\\repo\\claude-link') === 'X--repo-claude-link');
     check('mungeProjectDirName 非字母数字一律替换（冒号/斜杠）', mungeProjectDirName('C:/aB9') === 'C--aB9');
   }
 }

@@ -22,6 +22,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const USER = 'ClaudeLinkROE2E';
 const PASS = 'ClaudeLink!RO2026';
@@ -29,7 +30,9 @@ const PASS = 'ClaudeLink!RO2026';
 // 缺省 = <系统临时目录>/claude-link-cache（ACL 夹具落点形状不变，仅落点随缓存根解析）。
 const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache');
 const RO_ROOT = path.join(CACHE_ROOT, 'claude-link', 'readonly-e2e');
-const REPO = 'D:/software/code/claude-link';
+// 2026-11-28 脱敏（round-003 fix-r3-1）：仓库根由脚本自身位置推导（scripts/ 上一级），不再硬编码
+// 本机绝对路径；构建 cwd 与信任标记 key 值与原值等价。
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // R5 脱敏：CLI 指针可经 CLAUDE_CODE_BIN 覆盖；缺省为缓存根下 npm-global 布局（脱敏后通常不存在，
 // 属预期）——消费侧下方 existsSync 前置校验即「缺省清晰报错」承担者（「前置条件不满足：CLI 不存在」→ exit 2）。
 const CLI_EXE = process.env.CLAUDE_CODE_BIN ?? path.join(CACHE_ROOT, 'npm-global', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
@@ -40,7 +43,10 @@ const KEEP_APP = process.argv.includes('--keep-app');
 const RUN_ID = `ro-${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}`;
 const FIXTURE = path.join(RO_ROOT, RUN_ID);
 const RO_CWD = path.join(FIXTURE, 'cwd');
-const USER_HOME = `C:/Users/${USER}`;
+// 2026-11-28 脱敏（round-003 fix-r3-1）：E2E 账户主目录 = 当前用户主目录的父目录 + E2E 账户名
+// （Windows profile 布局 <盘>:/Users/<账户>），语义与原硬编码等价——USER_HOME 仍是 E2E 账户
+// （非当前运行账户）的家目录，既有 path.join 消费侧落点不变。
+const USER_HOME = path.join(path.dirname(os.homedir()), USER);
 
 const log = (m) => console.log(`[${new Date().toISOString()}] ${m}`);
 function ps(script) {
@@ -101,7 +107,7 @@ async function main() {
     if (!/write-code=(EPERM|EACCES)/.test(precheckOut)) fail(`同账户 Node 写入预检未返回 EPERM/EACCES：${precheckOut}`);
 
     // ── 4. 受控 bootstrap：env 块 + 工作区信任（该账户自己的 profile，不复制加密 store）──
-    const adminSettings = JSON.parse(fs.readFileSync('C:/Users/Administrator/.claude/settings.json', 'utf8'));
+    const adminSettings = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8'));
     fs.mkdirSync(path.join(USER_HOME, '.claude'), { recursive: true });
     fs.writeFileSync(path.join(USER_HOME, '.claude', 'settings.json'), JSON.stringify({ env: adminSettings.env }, null, 2), 'utf8');
     const claudeJsonPath = path.join(USER_HOME, '.claude.json');

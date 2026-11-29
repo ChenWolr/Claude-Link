@@ -2,6 +2,8 @@
 // 会话侧栏「项目分组」纯函数契约：projectLabel + groupSessionsByProject（曾属会话管理页，后随分组入口移入 AppSidebar 侧栏）。
 // 运行：npx tsx scripts/tdd-group-sessions-verify.ts
 import { strict as assert } from 'node:assert';
+import * as nodePath from 'node:path';
+import { tmpdir } from 'node:os';
 import { projectLabel, groupSessionsByProject } from '../src/renderer/utils/group-sessions';
 import type { Session } from '../src/shared/types/session';
 
@@ -37,11 +39,16 @@ function session(id: string, workingDir: string | null, pinnedAt: number | null 
 }
 
 check('projectLabel 取末段目录名（正斜杠）', () => {
-  assert.equal(projectLabel('/d/software/code/claude-link'), 'claude-link');
+  // 夹具去盘符字面（fix-r4 round-004 备忘-3，原为实仓 MSYS 形路径字面量）：os.tmpdir() 推导后
+  // split(path.sep).join('/') 正斜杠形（与同文件既有 tmpdir 夹具同款），取末段语义不变。
+  const fixtureDir = nodePath.join(tmpdir(), 'claude-link-tdd-group-fixture');
+  assert.equal(projectLabel(fixtureDir.split(nodePath.sep).join('/')), 'claude-link-tdd-group-fixture');
 });
 
 check('projectLabel 兼容 Windows 反斜杠路径', () => {
-  assert.equal(projectLabel('D:\\software\\code\\claude-link'), 'claude-link');
+  // 夹具去盘符字面（fix-r3 round-003 C-备-2，原为实仓绝对路径反斜杠转义字面量）：os.tmpdir() 推导
+  // 反斜杠形态（win32 nodePath.join 产出），projectLabel 取末段语义不变。
+  assert.equal(projectLabel(nodePath.join(tmpdir(), 'claude-link-tdd-group-fixture')), 'claude-link-tdd-group-fixture');
 });
 
 check('projectLabel 对只有根斜杠/空段不抛错且回落原文', () => {
@@ -72,8 +79,11 @@ check('无工作空间的会话归入「未选择工作空间」', () => {
 });
 
 check('同路径不同分隔符归一（正斜杠与反斜杠视为同一项目）', () => {
-  const a = session('a', 'D:/software/code/claude-link');
-  const b = session('b', 'D:\\software\\code\\claude-link');
+  // 夹具去盘符字面（fix-r3 round-003 C-备-2，原为实仓绝对路径字面量）：os.tmpdir() 推导
+  // 同一路径的正/反斜杠两形态；归一为纯字符串折叠（group-sessions.ts replace(/\\/g,'/')），不触 fs。
+  const fixtureDir = nodePath.join(tmpdir(), 'claude-link-tdd-group-fixture');
+  const a = session('a', fixtureDir.split(nodePath.sep).join('/'));
+  const b = session('b', fixtureDir);
   const groups = groupSessionsByProject([a, b]);
   assert.equal(groups.length, 1);
   assert.equal(groups[0].sessions.length, 2);

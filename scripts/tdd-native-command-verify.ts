@@ -404,7 +404,8 @@ check('分类上下文缺省时单参数调用仍可用（默认空 ctx）', () 
 console.log('=== 7c) Task 2 / review-v1 F7：provenance 证据扫描支持隔离 userHome ===');
 // 证据扫描不得依赖宿主真实 homedir（不同机器用户目录存在不同 Skill 时，同一会话命令会得到不同
 // provenance）。注入 userHome 后必须只扫该隔离目录；未注入时不把隔离目录当用户来源。
-const ORIGIN_TMP_ROOT = 'D:/software/Cache/temp';
+// 临时根同源解析（P2-8 脱敏口径）：CLAUDE_LINK_CACHE_ROOT ?? 系统临时目录/claude-link-cache。
+const ORIGIN_TMP_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache');
 const UNIQUE_SKILL = 'zzz-isolated-skill-test';
 check('注入 userHome 后，隔离目录 skill 被分类为 user-skill（不读真实 homedir）', () => {
   mkdirSync(ORIGIN_TMP_ROOT, { recursive: true });
