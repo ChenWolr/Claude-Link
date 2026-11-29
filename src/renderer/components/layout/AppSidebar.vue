@@ -5,9 +5,16 @@ import { useSessionStore } from '../../stores/session-store';
 import { useInteractionStore } from '../../stores/interaction-store';
 import { useUpdateStore } from '../../stores/update-store';
 import { sessionDisplayStatusMeta, type SessionDisplayStatus } from '../../../shared/session-display-status';
-import { groupSessionsByProject, projectLabel, type SessionGroup } from '../../utils/group-sessions';
+import { groupSessionsByProject, type SessionGroup } from '../../utils/group-sessions';
 import { groupSessionsByDate } from '../../utils/group-sessions-by-date';
 import { formatSessionTime } from '../../utils/format-session-time';
+import {
+  isProjectGroupCollapsed,
+  readCollapsedProjectKeys,
+  summarizeGroupStatus,
+  toggleCollapsedProjectKey,
+  writeCollapsedProjectKeys,
+} from '../../utils/sidebar-group-collapse';
 import { useHoldAction } from '../../composables/use-hold-action';
 import { useChat } from '../../composables/use-chat';
 
@@ -23,15 +30,19 @@ function displayStatus(sessionId: string): SessionDisplayStatus {
 }
 function statusLabel(sessionId: string): string {
   const label = sessionDisplayStatusMeta(displayStatus(sessionId)).label;
-  // idle 元数据 label 为空串；卡片化后 idle 也渲染灰状态块（效果图 A），补可访问文案。
+  // idle 元数据 label 为空串；P1（方案 C）后 idle 会话不渲染状态点（v-if 门控），此兜底仅
+  // 防御性保留（万一门控外泄仍有无障碍文案可读，不只依赖颜色）。
   return label || '空闲';
 }
 
 // ── UI13-P3：侧栏中断（委托式长按，条目 12 + 契约 #3）──
 // v-for 内不能每行各持一个 useHoldAction 实例——单一 hold 状态 + holdTargetId 单槽位委托：
-// @pointerdown 先把目标会话 id 写入槽位再启动计时，完成回调按槽位触发中断（canInterrupt 复查
-// 防幽灵 abort：长按进行中回合自然结束、按钮 v-if 卸载后 rAF 仍在跑，最迟 1s 迟发——复查
-// 终态已翻 false 即 no-op）。活动会话走 useChat().abort()（乐观清流式/复位 sending 全套，
+// 槽位写入收敛到两个守卫函数（R2-P2-2 round-002：@focusin 移除，焦点不再参与写槽——焦点写槽会
+// 在持按中途劫持目标、并使键盘持有误中断上一指针目标）：onInterruptPointerDown 仅左键且未持按
+// 写槽；onInterruptKeydown 仅 Space/Enter 且 !repeat 且未持按写槽（键盘长按目标随真实按键落位）。
+// 模板绑定顺序 = 先守卫写槽再委托计时启动（onPointerDown/onKeydown）。完成回调按槽位触发中断
+// （canInterrupt 复查防幽灵 abort：长按进行中回合自然结束、按钮 v-if 卸载后 rAF 仍在跑，最迟 1s
+// 迟发——复查终态已翻 false 即 no-op）。活动会话走 useChat().abort()（乐观清流式/复位 sending 全套，
 // 与聊天区 SessionToolbar 同链路）；后台会话直调 abortChat IPC，终态由主进程 aborted 事件
 // 收口（后台事件按 sessionId 停表投影），侧栏不乐观改态。
 const holdTargetId = ref<string | null>(null);
@@ -48,6 +59,15 @@ const { holdProgress: interruptHoldProgress, holding: interruptHolding } = inter
 function canInterrupt(sessionId: string): boolean {
   const s = displayStatus(sessionId);
   return s === 'running' || s === 'retrying';
+}
+// R2-P2-2（round-002 review）：写槽守卫——条件不满足（非左键/非空格回车/repeat/持按中）一律不写，
+// 防跨会话劫持（@focusin 移除后焦点不再参与写槽）。守卫必须先于 interruptHold.onPointerDown /
+// onKeydown 执行（模板绑定顺序），槽位在计时启动前落位。
+function onInterruptPointerDown(sessionId: string, e: PointerEvent): void {
+  if (e.button === 0 && !interruptHolding.value) holdTargetId.value = sessionId;
+}
+function onInterruptKeydown(sessionId: string, e: KeyboardEvent): void {
+  if (!e.repeat && (e.key === ' ' || e.key === 'Enter') && !interruptHolding.value) holdTargetId.value = sessionId;
 }
 const searchQuery = ref('');
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -69,17 +89,98 @@ const renderGroups = computed<SessionGroup[]>(() =>
   groupByProject.value ? viewGroups.value : dateGroups.value.map((g) => ({ key: g.key, label: g.label, dir: null, sessions: g.sessions })),
 );
 
+// ── P2-1（R1 round-2 审查）：批量「全选」只作用于当前可见行 ──
+// 折叠组内的行因折叠门控不渲染（复选框不可见、也无法取消勾选）；若按全量 displayedSessions
+// 灌选，用户会在确认框只披露数量的情况下永久删除从未展示的会话。visibleIds 按
+// renderGroups × 折叠门控投影「当前可见会话 id」：按日期视图/搜索态/置顶区在纯函数层
+// isProjectGroupCollapsed 恒 false（即全量），仅按项目视图的折叠组被剔除。
+const visibleIds = computed(() =>
+  renderGroups.value.flatMap((g) => (isGroupCollapsed(g.key) ? [] : g.sessions.map((s) => s.id))),
+);
+
+// ── P1（2026-11-27 方案 C 批次）：按项目分组折叠 ──
+// 折叠集合持久化唯一经 sidebar-group-collapse 纯函数层（读写全量 try/catch：隐私模式/损坏 JSON
+// 回退空集合＝全展开，写失败静默降级为会话内存态）。搜索期间 isProjectGroupCollapsed 在计算层
+// 临时展开命中分组、绝不改写持久化集合——清空搜索词后原折叠态自然恢复（P1-C1/N7）。
+// localStorage 属性访问本身在隐私模式可抛错，经 safeStorage 收敛为 null（纯函数层对 null 静默）。
+function safeStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+const collapsedProjectKeys = ref<ReadonlySet<string>>(readCollapsedProjectKeys(safeStorage()));
+
+function isGroupCollapsed(groupKey: string): boolean {
+  return isProjectGroupCollapsed(groupKey, groupByProject.value, collapsedProjectKeys.value, store.searchQuery);
+}
+
+function onToggleProjectGroup(groupKey: string): void {
+  // S1（R1 round-2 审查）：搜索态一律忽略折叠头点击——纯计算层（isProjectGroupCollapsed）在
+  // 搜索期间把命中分组临时展开（界面恒展开态），若此处仍改写集合会零可见反馈地污染用户
+  // 折叠偏好（清空搜索后折叠态与点击前相反）。守卫口径与纯函数层一致：trim 非空即拦截。
+  if (store.searchQuery.trim().length > 0) return;
+  const next = toggleCollapsedProjectKey(collapsedProjectKeys.value, groupKey);
+  collapsedProjectKeys.value = next;
+  writeCollapsedProjectKeys(safeStorage(), next);
+}
+
+// 方案 C pod 判定：仅「按项目」视图的非置顶分组升级为圆角微容器（置顶区与日期组保持平铺普通头）。
+function isProjectPod(group: SessionGroup): boolean {
+  return groupByProject.value && group.key !== '__pinned__';
+}
+
+// 折叠态项目头聚合指示（urgentStatus 色点 / hasActive 轻高亮 / pendingCount ⏳）：
+// 按组预聚合一次，避免模板内每渲染帧重复遍历组内会话（日期组无聚合指示，缺省全空）。
+const groupSummaries = computed(() => {
+  const map = new Map<string, ReturnType<typeof summarizeGroupStatus>>();
+  for (const g of viewGroups.value) {
+    map.set(
+      g.key,
+      summarizeGroupStatus(
+        g.sessions,
+        (id) => displayStatus(id),
+        (id) => interactionStore.pendingRemoteCountBySession[id] ?? 0,
+        store.activeSession?.id ?? null,
+      ),
+    );
+  }
+  return map;
+});
+function groupSummary(groupKey: string): ReturnType<typeof summarizeGroupStatus> {
+  return groupSummaries.value.get(groupKey) ?? { hasActive: false, urgentStatus: null, pendingCount: 0 };
+}
+
+// 单行轻盈化后，完整标题 + 项目路径 + 相对时间改走原生 title 悬停提示（P1-N1，回归 v0.4.16）。
+function sessionRowTitle(session: { name: string; workingDir: string | null; updatedAt: string }): string {
+  return [session.name, session.workingDir, formatSessionTime(session.updatedAt)]
+    .filter((part): part is string => typeof part === 'string' && part.length > 0)
+    .join('\n');
+}
+
+// P3-6（R1 round-1 审查）：项目首字母章取字——英文取首两字符并大写、中文（Han）取单字
+//（1:1 对齐效果图 pod-ico 样例 CL / A2 / 未）；码位切分用扩展运算防 UTF-16 代理对截断，
+// 空 label 回空串（空章不渲染字符）。非拉丁非 Han 首字符（数字/符号）按原样大写透传。
+function groupInitial(label: string): string {
+  const chars = [...label.trim()];
+  const first = chars[0] ?? '';
+  if (!first) return '';
+  if (/\p{Script=Han}/u.test(first)) return first;
+  return chars.slice(0, 2).join('').toUpperCase();
+}
+
 // 批量删除模式：开启后会话显示复选框、点击切换选中（不再跳转会话），
 // 底部批量操作条提供全选/删除所选。删除走 store.deleteSessions → 单个删除同一条
 // 物理删除 IPC 链（停 query/队列 → DELETE 级联删库 → 清理附件物理文件）。
 const batchMode = ref(false);
 const selectedIds = ref(new Set<string>());
 
-const allSelected = computed(
-  () =>
-    store.displayedSessions.length > 0 &&
-    store.displayedSessions.every((s) => selectedIds.value.has(s.id)),
-);
+// P2-1：全选态判定与灌选同源（visibleIds），折叠组隐藏行不计入——否则「全选」勾选框在
+// 存在折叠组时恒不可达 checked，且隐藏行可被静默删库。
+const allSelected = computed(() => {
+  return visibleIds.value.length > 0 && visibleIds.value.every((id) => selectedIds.value.has(id));
+});
 
 function toggleBatchMode() {
   batchMode.value = !batchMode.value;
@@ -94,10 +195,23 @@ function toggleSelected(id: string) {
 }
 
 function toggleSelectAll() {
+  // P2-1：灌/清均按可见集合（全选=选中所有可见行，再点=清空；折叠组内隐藏行不受影响）。
   selectedIds.value = allSelected.value
     ? new Set()
-    : new Set(store.displayedSessions.map((s) => s.id));
+    : new Set(visibleIds.value);
 }
+
+// P2-6（R1 round-1 审查）：批量模式下可见集合收缩时，把已勾选集合收缩为可见交集——
+// 「先勾选后折叠」残留的隐藏勾选不再进入 confirmBatchDelete 的删除集合（折叠行不渲染、
+// 复选框不可见也无法取消勾选，删除确认框只披露可见勾选数，却按全量勾选集删库）。
+// batchMode 关闭时不越权（退出批量由 toggleBatchMode 统一清空）；已选全部可见时不重建
+// 集合，避免无谓响应式抖动。搜索态过滤同样按此收缩：删除范围恒 ⊆ 当前可见行。
+watch(visibleIds, (ids) => {
+  if (!batchMode.value) return;
+  const visible = new Set(ids);
+  if ([...selectedIds.value].every((id) => visible.has(id))) return;
+  selectedIds.value = new Set([...selectedIds.value].filter((id) => visible.has(id)));
+});
 
 async function confirmBatchDelete() {
   const count = selectedIds.value.size;
@@ -131,6 +245,20 @@ async function openSession(session: { id: string }) {
     await store.switchSession(found);
     router.push('/');
   }
+}
+
+// S3（R1 round-2 审查）：会话行键盘可达性——行容器 role="button" + tabindex="0"，Enter/Space
+// 与 @click 同一动作（批量=勾选切换，否则打开会话）。preventDefault 放在守卫之后而非模板
+// .prevent 修饰符：修饰符会在处理器之前无条件 preventDefault，焦点落在行内原生控件（中断/
+// 置顶/删除按钮、批量复选框）时会把它们的原生 Enter/Space 激活一并吞掉（如焦点在删除钮上
+// 回车既不再确认删除还误开会话）；守卫先豁免行内 BUTTON/INPUT/可编辑目标，行级再拦截
+// 默认行为（Space 在可滚动列表上的滚动泄漏）。
+function onRowKeydown(e: KeyboardEvent, session: { id: string }): void {
+  const t = e.target;
+  if (t instanceof HTMLElement && (t.tagName === 'BUTTON' || t.tagName === 'INPUT' || t.isContentEditable)) return;
+  e.preventDefault();
+  if (batchMode.value) toggleSelected(session.id);
+  else void openSession(session);
 }
 
 // 侧栏搜索与 SessionsPage 行为对齐：250ms 防抖 → store.searchSessions
@@ -297,111 +425,148 @@ async function confirmDelete(session: { id: string; name: string }) {
     </div>
 
     <nav class="sidebar__sessions" :class="{ batching: batchMode }">
-      <!-- UI13-P3：双视图收敛——日期/项目两视图统一走 renderGroups，单一卡片模板（变体 A 两行卡）。
+      <!-- UI13-P3：双视图收敛——日期/项目两视图统一走 renderGroups，单一行模板。
+           P1（2026-11-27 方案 C 批次）：按项目视图的普通项目组升级为圆角微容器
+           （.sidebar__pod，1:1 对齐效果图 style-c-soft-studio.html 侧栏 proj-pod），
+           项目头为可折叠 button（aria-expanded + data-group-key，折叠态聚合指示），
+           折叠态不渲染行集合（v-if 门控，键盘 Tab 天然跳过）；
+           按日期分组与 __pinned__ 置顶区保持普通不可点击 div 平铺。
            卡片点击：批量模式 checkbox 接管（toggleSelected），否则打开会话。 -->
       <template v-for="group in renderGroups" :key="group.key">
-        <div class="sidebar__group" :title="group.dir ?? undefined">
-          <span class="sidebar__group__label">{{ group.label }}</span>
-          <span class="sidebar__group__count">{{ group.sessions.length }}</span>
-        </div>
-        <div
-          v-for="session in group.sessions"
-          :key="session.id"
-          :class="['session-card', {
-            active: store.activeSession?.id === session.id,
-            'session-card--selected': batchMode && selectedIds.has(session.id),
-            'session-card--running': displayStatus(session.id) === 'running',
-            'session-card--retrying': displayStatus(session.id) === 'retrying',
-            'session-card--completed': displayStatus(session.id) === 'completed',
-            'session-card--network-interrupted': displayStatus(session.id) === 'network_interrupted',
-          }]"
-          @click="batchMode ? toggleSelected(session.id) : openSession(session)"
-        >
-          <div class="session-card__row1">
-            <input
-              v-if="batchMode"
-              class="session-card__check"
-              type="checkbox"
-              :checked="selectedIds.has(session.id)"
-              @click.stop="toggleSelected(session.id)"
-            />
-            <!-- 状态点（7px 圆点，变体 A）：四态经 --session-status-color 变量着色（idle 槽位保留
-                 不可见，running/retrying 呼吸）；role="img" + aria/title 供辅助技术读取（不只依赖颜色）。 -->
+        <div :class="isProjectPod(group) ? 'sidebar__pod' : 'sidebar__group-block'">
+          <button
+            v-if="isProjectPod(group)"
+            type="button"
+            class="sidebar__group sidebar__group--collapsible"
+            :class="{ 'sidebar__group--contains-active': groupSummary(group.key).hasActive }"
+            :aria-expanded="!isGroupCollapsed(group.key)"
+            :data-group-key="group.key"
+            :title="group.dir ?? undefined"
+            @click="onToggleProjectGroup(group.key)"
+          >
+            <span class="sidebar__group__ico" aria-hidden="true">{{ groupInitial(group.label) }}</span>
+            <span class="sidebar__group__name">{{ group.label }}</span>
+            <!-- 折叠态聚合指示：组内最高优先级告警色点（retrying/network_interrupted/running）。 -->
             <span
-              class="session-card__status"
-              :class="[`session-card__status--${displayStatus(session.id)}`]"
-              role="img"
-              :aria-label="statusLabel(session.id)"
-              :title="statusLabel(session.id)"
+              v-if="groupSummary(group.key).urgentStatus"
+              class="sidebar__group__dot"
+              :class="`sidebar__group__dot--${groupSummary(group.key).urgentStatus}`"
+              aria-hidden="true"
             ></span>
-            <!-- UI13-P3：置顶标识 pin 图标常驻标题左侧（accent 填充，非 hover 显隐）。 -->
-            <svg class="session-card__pin-mark" v-if="session.pinnedAt != null" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z" />
-            </svg>
-            <span class="session-card__name">{{ session.name }}</span>
-            <!-- hb10-PERM-05：后台会话 pending 弹窗可见性 badge（⏳ 字面量为契约钉死，勿改图标） -->
+            <!-- 折叠态待确认弹窗角标（组内 pendingCount 累加 > 0）。 -->
             <span
-              v-if="interactionStore.pendingRemoteCountBySession[session.id]"
-              class="session-card__pending"
-              title="该会话有待确认的弹窗"
+              v-if="groupSummary(group.key).pendingCount > 0"
+              class="sidebar__group__pending"
+              title="该分组有待确认的弹窗"
             >⏳</span>
-            <!-- 右上角操作组：hover / focus-within 显隐（opacity 键盘可达）；批量模式整组隐藏
-                 （中断钮批量不可达防误杀）。中断钮仅 running/retrying，长按 1 秒防误触；
-                 @click.stop 阻短按 click 冒泡（.prevent 不拦 click 派发，冒泡到卡片 @click 会误开会话——P2-B）。 -->
-            <div v-if="!batchMode" class="session-card__ops">
-              <button
-                v-if="canInterrupt(session.id)"
-                type="button"
-                class="session-card__interrupt"
-                :class="{ 'session-card__interrupt--holding': interruptHolding && holdTargetId === session.id }"
-                title="长按 1 秒中断"
-                :aria-label="'中断会话 ' + session.name"
-                @pointerdown.prevent="holdTargetId = session.id; interruptHold.onPointerDown($event)"
-                @pointermove="interruptHold.onPointerMove($event)"
-                @pointerup="interruptHold.onPointerUp($event)"
-                @pointerleave="interruptHold.onPointerLeave()"
-                @pointercancel="interruptHold.onPointerCancel()"
-                @click.stop
-                @keydown="interruptHold.onKeydown($event)"
-                @keyup="interruptHold.onKeyup($event)"
-                @blur="interruptHold.onBlur()"
-              >
-                <span class="session-card__interrupt-fill" :style="{ width: interruptHolding && holdTargetId === session.id ? `${interruptHoldProgress}%` : '0%' }" aria-hidden="true"></span>
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <rect x="6" y="6" width="12" height="12" rx="1.5" />
-                </svg>
-              </button>
-              <!-- P2 会话置顶（点 S4）语义沿用：暂态（未落库）隐藏；title/aria 随态切换。 -->
-              <button
-                v-if="!session.transient"
-                type="button"
-                class="session-card__pinbtn"
-                :title="session.pinnedAt != null ? '取消置顶' : '置顶会话'"
-                :aria-label="(session.pinnedAt != null ? '取消置顶 ' : '置顶会话 ') + session.name"
-                @click.stop="store.togglePin(session.id)"
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                class="session-card__delete"
-                title="删除会话"
-                @click.stop="confirmDelete(session)"
-              >
-                ×
-              </button>
-            </div>
+            <span class="sidebar__group__count">{{ group.sessions.length }}</span>
+            <svg class="sidebar__group__chev" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" />
+            </svg>
+          </button>
+          <div v-else class="sidebar__group" :title="group.dir ?? undefined">
+            <span class="sidebar__group__label">{{ group.label }}</span>
+            <span class="sidebar__group__count">{{ group.sessions.length }}</span>
           </div>
-          <div class="session-card__row2">
-            <!-- 项目徽章 pill：workingDir 经 projectLabel（末段目录名）；null 不渲染。 -->
-            <span
-              v-if="session.workingDir"
-              class="session-card__proj"
-              :title="session.workingDir"
-            >{{ projectLabel(session.workingDir) }}</span>
-            <span class="session-card__time">{{ formatSessionTime(session.updatedAt) }}</span>
+          <!-- 折叠态不渲染不可见行（折叠门控全模板恰一处）：批量模式勾选接管、否则打开会话。 -->
+          <div v-if="!isGroupCollapsed(group.key)" :class="{ 'sidebar__pod-items': isProjectPod(group) }">
+            <div
+              v-for="session in group.sessions"
+              :key="session.id"
+              role="button"
+              tabindex="0"
+              :class="['session-card', {
+                active: store.activeSession?.id === session.id,
+                'session-card--selected': batchMode && selectedIds.has(session.id),
+                'session-card--running': displayStatus(session.id) === 'running',
+                'session-card--retrying': displayStatus(session.id) === 'retrying',
+                'session-card--completed': displayStatus(session.id) === 'completed',
+                'session-card--network-interrupted': displayStatus(session.id) === 'network_interrupted',
+              }]"
+              :title="sessionRowTitle(session)"
+              @click="batchMode ? toggleSelected(session.id) : openSession(session)"
+              @keydown.enter="onRowKeydown($event, session)"
+              @keydown.space="onRowKeydown($event, session)"
+            >
+              <input
+                v-if="batchMode"
+                class="session-card__check"
+                type="checkbox"
+                :checked="selectedIds.has(session.id)"
+                @click.stop="toggleSelected(session.id)"
+              />
+              <!-- 状态点（7px 圆点，v0.4.16 轻盈单行）：idle 不渲染（空闲会话不占圆点位）；
+                   四态经 --session-status-color 变量着色；role="img" + aria/title 供辅助技术读取
+                   （不只依赖颜色）。 -->
+              <span
+                v-if="displayStatus(session.id) !== 'idle'"
+                class="session-card__status"
+                :class="[`session-card__status--${displayStatus(session.id)}`]"
+                role="img"
+                :aria-label="statusLabel(session.id)"
+                :title="statusLabel(session.id)"
+              ></span>
+              <!-- UI13-P3：置顶标识 pin 图标常驻标题左侧（accent 填充，非 hover 显隐）。 -->
+              <svg class="session-card__pin-mark" v-if="session.pinnedAt != null" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z" />
+              </svg>
+              <span class="session-card__name">{{ session.name }}</span>
+              <!-- hb10-PERM-05：后台会话 pending 弹窗可见性 badge（⏳ 字面量为契约钉死，勿改图标） -->
+              <span
+                v-if="interactionStore.pendingRemoteCountBySession[session.id]"
+                class="session-card__pending"
+                title="该会话有待确认的弹窗"
+              >⏳</span>
+              <!-- 右侧操作组（中断/置顶/删除同排）：hover / focus-within 显隐（opacity 键盘可达，
+                   零布局跳动）；批量模式整组隐藏（中断钮批量不可达防误杀）。中断钮仅
+                   running/retrying，长按 1 秒防误触；@click.stop 阻短按 click 冒泡（.prevent 不拦
+                   click 派发，冒泡到卡片 @click 会误开会话——P2-B）。 -->
+              <div v-if="!batchMode" class="session-card__ops">
+                <button
+                  v-if="canInterrupt(session.id)"
+                  type="button"
+                  class="session-card__interrupt"
+                  :class="{ 'session-card__interrupt--holding': interruptHolding && holdTargetId === session.id }"
+                  title="长按 1 秒中断"
+                  :aria-label="'中断会话 ' + session.name"
+                  @pointerdown.prevent="onInterruptPointerDown(session.id, $event); interruptHold.onPointerDown($event)"
+                  @pointermove="interruptHold.onPointerMove($event)"
+                  @pointerup="interruptHold.onPointerUp($event)"
+                  @pointerleave="interruptHold.onPointerLeave()"
+                  @pointercancel="interruptHold.onPointerCancel()"
+                  @click.stop
+                  @keydown="onInterruptKeydown(session.id, $event); interruptHold.onKeydown($event)"
+                  @keyup="interruptHold.onKeyup($event)"
+                  @blur="interruptHold.onBlur()"
+                >
+                  <span class="session-card__interrupt-fill" :style="{ width: interruptHolding && holdTargetId === session.id ? `${interruptHoldProgress}%` : '0%' }" aria-hidden="true"></span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="6" y="6" width="12" height="12" rx="1.5" />
+                  </svg>
+                </button>
+                <!-- P2 会话置顶（点 S4）语义沿用：暂态（未落库）隐藏；title/aria 随态切换。 -->
+                <button
+                  v-if="!session.transient"
+                  type="button"
+                  class="session-card__pinbtn"
+                  :title="session.pinnedAt != null ? '取消置顶' : '置顶会话'"
+                  :aria-label="(session.pinnedAt != null ? '取消置顶 ' : '置顶会话 ') + session.name"
+                  @click.stop="store.togglePin(session.id)"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="session-card__delete"
+                  title="删除会话"
+                  @click.stop="confirmDelete(session)"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </template>
@@ -494,7 +659,10 @@ async function confirmDelete(session: { id: string; name: string }) {
   min-width: var(--sidebar-width);
   flex-direction: column;
   border-right: 1px solid var(--color-border-strong);
-  background: var(--color-panel);
+  /* S2（R1 round-2 审查）：壳底改 --color-bg——pod（--color-panel）靠 bg/panel 底色对比浮出
+     （方案 C 基准 style-c-soft-studio.html：.sidebar=bg / .proj-pod=panel）；panel-on-panel
+     时 pod 仅剩 1px 浅边可辨，深浅主题下对比皆不足。 */
+  background: var(--color-bg);
   padding: 14px 12px 12px;
 }
 
@@ -736,7 +904,7 @@ async function confirmDelete(session: { id: string; name: string }) {
   stroke-linejoin: round;
 }
 
-/* 分组头：组名 + 计数（日期分组与项目分组共用）。 */
+/* 分组头：组名 + 计数（日期平铺头与方案 C 项目折叠头共用基座）。 */
 .sidebar__group {
   display: flex;
   align-items: baseline;
@@ -744,7 +912,8 @@ async function confirmDelete(session: { id: string; name: string }) {
   padding: 14px 6px 5px;
 }
 
-.sidebar__group:first-child {
+/* 日期视图平铺块：首个组头贴紧页签行（原 .sidebar__group:first-child 规则随 pod 包装平移）。 */
+.sidebar__group-block:first-child .sidebar__group {
   padding-top: 6px;
 }
 
@@ -768,6 +937,142 @@ async function confirmDelete(session: { id: string; name: string }) {
   font-variant-numeric: tabular-nums;
 }
 
+/* ── P1（2026-11-27 方案 C 批次）：按项目圆角微容器 ──
+   仅按项目视图普通项目组升级 pod（isProjectPod 门控）；置顶区/日期组平铺。
+   颜色全走语义变量（零硬编码色值），双主题与 prefers-reduced-motion 自适应；
+   1:1 对齐效果图 style-c-soft-studio.html 侧栏 proj-pod（12px 圆角 / panel 底 / border 80% 浅边 / 8px 间距）。 */
+.sidebar__pod {
+  margin-top: 8px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--color-panel);
+  border: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
+  transition: box-shadow var(--duration-fast) var(--ease-out);
+}
+
+/* 效果图 proj-pod:hover 柔和环境影（mockup 0 2px 8px 4% 黑——以语义 --elevation-1 等价落地，零裸色值）。 */
+.sidebar__pod:hover {
+  box-shadow: var(--elevation-1);
+}
+
+/* 侧M2（R1 round-2 审查）：首个 pod 贴紧页签行——列表容器 margin-top 8px 即基准间距，
+   pod 自身 margin-top 不再叠加（原首距 16px）；对齐日期视图首组 first-child 收紧先例
+   （.sidebar__group-block:first-child .sidebar__group）。非首位 pod 间距 8px 不变。 */
+.sidebar__pod:first-child {
+  margin-top: 0;
+}
+
+.sidebar__pod-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 3px;
+  /* 效果图 pod-items 顶部淡分隔线（border 55% 混色 + 3px 呼吸距，1:1 对齐）。 */
+  padding-top: 3px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 55%, transparent);
+}
+
+/* 可折叠项目头（button 形态，后声明覆盖基座 baseline/内边距）。 */
+.sidebar__group--collapsible {
+  width: 100%;
+  align-items: center;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font-size: 0.78125rem;
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+
+/* 活跃会话位于折叠组内：项目头轻高亮（accent 柔底 + 左缘条），告知当前上下文所在分组。
+   P3-6（R1 round-1 审查）：本规则声明于 :hover 之前——同元素双命中（contains-active +
+   悬停）时悬停反馈不被活跃高亮顶掉（:hover 特异性 0-2-0 恒高于本规则 0-1-0，声明顺序
+   把「悬停反馈优先」显式化，防后续给本规则升特异性时压掉悬停）。 */
+.sidebar__group--contains-active {
+  background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+
+.sidebar__group--collapsible:hover {
+  background: var(--color-panel-soft);
+}
+
+.sidebar__group--collapsible:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+/* 首字母软底章（22×22 圆角 7px，accent 12% 混底 + accent-strong 字色，效果图 pod-ico 同值）。 */
+.sidebar__group__ico {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  color: var(--color-accent-strong);
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
+.sidebar__group__name {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 折叠态聚合指示：组内最高优先级告警色点（retrying/network_interrupted 红、running 黄）。 */
+.sidebar__group__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.sidebar__group__dot--running {
+  background: var(--color-warn);
+}
+
+.sidebar__group__dot--retrying,
+.sidebar__group__dot--network_interrupted {
+  background: var(--color-danger);
+}
+
+/* 折叠态待确认弹窗角标（组内 pendingCount 累加 > 0）。 */
+.sidebar__group__pending {
+  flex: none;
+  font-size: 0.6875rem;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-warn) 16%, transparent);
+}
+
+/* 平滑旋转箭头（展开 ▾ / 折叠 ▸ 旋转 -90°）；prefers-reduced-motion 降级见文件尾媒体查询。 */
+.sidebar__group__chev {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: var(--color-text-muted);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.sidebar__group--collapsible[aria-expanded='false'] .sidebar__group__chev {
+  transform: rotate(-90deg);
+}
+
 .sidebar__sessions {
   display: flex;
   min-height: 0;
@@ -781,10 +1086,13 @@ async function confirmDelete(session: { id: string; name: string }) {
   overflow-y: auto;
 }
 
-/* ── UI13-P3 会话卡片化（变体 A：两行卡 ~52px，结构 1:1 对齐 prototypes/sidebar-card-variant-a.html）── */
+/* ── UI13-P3 会话卡 → P1（2026-11-27 方案 C 批次）回归 v0.4.16 单行轻盈：静默态无框/无底/
+   无投影，min-height 30px（28–32 规格区间）；完整标题/项目路径/相对时间改原生 title 悬停。
+   类名兼容策略：保留 .session-card 及 --running/__status/__pinbtn/__pin-mark/__ops 基础类，
+   仅移除两行卡结构（row1/row2/proj/time）与空闲态厚重描边。 ── */
 
 /* 列表 stagger 入场（签名动效）：前 8 项 35ms 阶梯淡入上移，超出无延迟。
-   尊重 prefers-reduced-motion（variables.css 已把动效时长压到 1ms，此处再显式关掉位移）。 */
+   尊重 prefers-reduced-motion（variables.css 已把动效时长压到 1ms，文件尾媒体查询再显式关停）。 */
 .session-card {
   animation: session-enter var(--duration-base) var(--ease-out) both;
 }
@@ -801,45 +1109,44 @@ async function confirmDelete(session: { id: string; name: string }) {
   to { opacity: 1; transform: none; }
 }
 
-/* 会话卡基座：圆角 + panelSoft 底 + border 描边 + ring/elevation 浮起（效果图 A 卡片语言）。
-   2026-11-19 五点批次 P2（R1 裁决 panelSoft 方案）：静止卡=panelSoft 底+border 描边，与
-   SessionsPage/TaskItem 卡片语言对齐；终端板暗板可见性由 P1 的终端板 border 提亮承接
-   （提亮定值见 constants.ts terminal-pro）。 */
+/* 会话单行基座：静默 transparent 无框无投影（悬浮/选中态才落柔底），圆角 8px 对齐效果图 pod-row。 */
 .session-card {
   position: relative;
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
-  background: var(--color-panel-soft);
-  box-shadow: var(--ring-light), var(--elevation-1);
-  border: 1px solid var(--color-border);
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
   color: var(--color-text);
   cursor: pointer;
   font-size: 0.8125rem;
-  transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+  transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
 }
 
 .session-card:hover {
-  background: color-mix(in srgb, var(--color-text) 4%, var(--color-panel-soft));
+  background: var(--color-panel-soft);
 }
 
-/* 活动卡：accent 8% 混色（Quiet Console 配色语言延续）+ accent 45% 描边（效果图 A）。 */
+/* S3（R1 round-2 审查）：行容器（role=button + tabindex=0）键盘聚焦可见性——与折叠头钮
+   （.sidebar__group--collapsible:focus-visible）同一 focus-visible 语言（accent 55% 混色
+   2px + 1px offset），鼠标点击不触发（仅键盘焦点呈现）。 */
+.session-card:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+/* 活动行：accent 11% × panel-soft 柔蓝混底（效果图 pod-row.active 同配方）+ accent-strong 加粗标题。 */
 .session-card.active {
-  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-panel-soft));
-  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 11%, var(--color-panel-soft));
 }
 
 .session-card.active .session-card__name {
+  color: var(--color-accent-strong);
   font-weight: 600;
-}
-
-.session-card__row1 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
 }
 
 .session-card__name {
@@ -853,7 +1160,8 @@ async function confirmDelete(session: { id: string; name: string }) {
 
 .session-card__status {
   /* 状态点（2026-11-23 B1，变体 A）：7px 圆点，位置不变。running / retrying = 呼吸点 + 柔和光环；
-     completed / network_interrupted = 实心点；idle = 槽位保留但不可见（静态态经修饰类显式关停）。 */
+     completed / network_interrupted = 实心点；idle = 不渲染（P1 方案 C 起模板 v-if 门控整节点
+     卸载、无 7px 槽位；--idle 修饰类关停规则降级为门控外泄兜底）。 */
   flex: none;
   width: 7px;
   height: 7px;
@@ -865,9 +1173,10 @@ async function confirmDelete(session: { id: string; name: string }) {
 
 /* 状态点四态着色（颜色经 --session-status-color 继承，圆点底/pulse 光环共用变量）：
    running = 黄呼吸；retrying = 红呼吸（同一条 pulse keyframes）；completed = 静态绿；
-   network_interrupted = 静态红；idle 槽位保留不可见（--idle 显式关停）。
-   completed/network_interrupted/idle 三静态态均经状态点修饰类显式关停；--idle 由模板
-   :class 动态修饰类恒生成（评审 P2-A：关停规则缺位即运行态样式泄漏到静态态）。
+   network_interrupted = 静态红；idle 整节点不渲染（P1 方案 C 起 v-if 门控，无 7px 槽位）。
+   completed/network_interrupted 两静态态经状态点修饰类显式关停；模板动态修饰类插值仍含
+   idle 形态（T3-H13 契约钉保留插值与 .session-card__status--idle 兜底关停规则——常态下
+   v-if 先行卸载不命中，仅门控外泄时防运行态样式泄漏到静态态）。
    颜色不只依赖颜色本身——状态点带 role="img" + aria-label/title 供辅助技术读取
   （reduced-motion 下呼吸会停，文案不可省）。 */
 .session-card--running {
@@ -885,9 +1194,9 @@ async function confirmDelete(session: { id: string; name: string }) {
   box-shadow: none;
   animation: none;
 }
-/* idle 静态化（评审 P2-A；B1 起槽位保留不可见）：模板动态修饰类对 idle 恒生成 --idle，缺关停
-   规则则继承基础呼吸动画 + box-shadow fallback（--color-warn）呈永久黄光环——运行态样式泄漏
-   到静态态。background: transparent 是「不显示」的落点，7px 槽位保留、名称左缘各卡对齐。 */
+/* idle 兜底关停（评审 P2-A 规则保留；P1 方案 C 起 idle 由模板 v-if 门控整节点不渲染——常态
+   不命中）：仅当门控外泄（v-if 被误改/他处复用）时兜底——无呼吸动画、无光环、transparent
+   防继承底色，防运行态样式泄漏到静态态。T3-H13 契约钉保留本规则。 */
 .session-card__status--idle {
   background: transparent;
   box-shadow: none;
@@ -905,13 +1214,17 @@ async function confirmDelete(session: { id: string; name: string }) {
 }
 
 /* F4：reduced-motion 块必须位于状态点基础动画声明与 keyframes 之后——媒体查询与基础规则
-   同特异性时后声明的规则胜出，放前面会让 pulse 动画覆盖 animation: none，降级失效。 */
+   同特异性时后声明的规则胜出，放前面会让 pulse 动画覆盖 animation: none，降级失效。
+   P1 扩：折叠箭头平滑旋转一并降级（transition: none 即时切换到位）。 */
 @media (prefers-reduced-motion: reduce) {
   .session-card {
     animation: none;
   }
   .session-card__status {
     animation: none;
+  }
+  .sidebar__group__chev {
+    transition: none;
   }
 }
 
@@ -997,37 +1310,6 @@ async function confirmDelete(session: { id: string; name: string }) {
   bottom: 0;
   background: color-mix(in srgb, var(--color-danger) 30%, transparent);
   pointer-events: none;
-}
-
-.session-card__row2 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-/* 项目徽章 pill：panel-soft 底 + border 描边（workingDir null 不渲染，模板层 v-if）。 */
-.session-card__proj {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.6875rem;
-  line-height: 1.6;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--color-panel-soft);
-  border: 1px solid var(--color-border);
-  color: var(--color-text-muted);
-}
-
-.session-card__time {
-  margin-left: auto;
-  flex: none;
-  font-size: 0.6875rem;
-  color: var(--color-text-muted);
-  font-variant-numeric: tabular-nums;
 }
 
 /* 批量删除：复选框 + 选中态高亮（accent 虚线描边，区别于活动卡混色）。 */

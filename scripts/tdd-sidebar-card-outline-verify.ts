@@ -1,17 +1,17 @@
 // tdd-sidebar-card-outline-verify.ts
 // 2026-11-19 UI 五点批次 P2「会话卡片轮廓可见但浅」源码契约脚本（03 §3 R1 裁决 panelSoft 方案）。
-// 对应 docs/plans/2026-11-19-ui-five-points-batch/02-测试用例清单.md P2 组（T3 以 03 §3 R2 修正后的语义钉口径执行）：
-//   P2-T1 正常向：.session-card 基座描边不再是 transparent——`border: 1px solid var(--color-border)`；
-//                底色声明为 `var(--color-panel-soft)`（R1 panelSoft 方案）；描边仍为 1px 宽度（几何零变化）。
+// 2026-11-27 P1（方案 C 批次）最小口径同步：侧栏回归 v0.4.16 单行轻盈无框——空闲态无厚重描边/
+//   底色/投影（transparent + box-shadow: none，min-height 30px），悬浮/选中态一律语义 CSS 变量
+//   （零 #hex / 裸 rgb()）；T1-3（1px 描边宽度保留几何零变化）与 T3-2（hover 不改描边）原样保留。
+// 对应 docs/plans/2026-11-27-ui-skill-translation-composer/01-实现细节.md §1（P1-N1/N2 口径）：
+//   P2-T1 正常向：.session-card 基座静默态 `border: 1px solid transparent;` + `background: transparent;`
+//                + `box-shadow: none;`（悬浮/选中才落柔底）；描边仍为 1px 宽度（几何零变化）。
 //   P2-T3 回归钉：
-//     ① hover 底色微调规则语义保留（R2 修正口径：由「逐字面」改「语义」）——text 4% 混色配方在、
-//        混色底与基座底同家族（同为 panel-soft 系）、hover 规则不改描边；
-//     ② .session-card.active 的 accent 45% 描边 + accent 8% 底逐字面保留（active 钉仍逐字面）。
-//   P2-T6 回归门：内联 spawn 两既有侧栏契约脚本（tdd-sidebar-card-pin-verify.ts 含 T3-I2 零硬编码钉——
-//     新描边色走 token 即绿 / tdd-sidebar-structure-verify.ts），退出码均 0。
-// RED 预期（未实现树）：T1-1/T1-2/T3-1 红（border transparent / bg panel / hover 混色底仍 panel），
-//   退出码 1；T1-3（1px 本就在）、T3-2（hover 本不改描边）、T3-3（active 未触碰）、T6 两 spawn 门现状绿
-//   （回归钉，实现后仍须保持绿）。
+//     ① hover 底色微调规则语义保留——底色为语义变量 var(--color-panel-soft)、hover 规则不改描边；
+//     ② .session-card.active 的 accent 11% × panel-soft 混色底逐字面保留 + accent-strong 加粗标题，
+//        无厚重描边补偿（border-color 不覆写）。
+//   P2-T6 回归门：内联 spawn 两既有侧栏契约脚本（tdd-sidebar-card-pin-verify.ts 含 T3-I2 零硬编码钉 /
+//     tdd-sidebar-structure-verify.ts），退出码均 0。
 // spawn 门稳态化沿用 5272e6e 先例：仅非零退出重跑（≤2 次重试）吸收 npx/tsx 冷启动抖动，
 //   exit 0 唯一通过判定不变，真回归在重试耗尽后照常红。
 // 运行：npx tsx scripts/tdd-sidebar-card-outline-verify.ts（登记 scripts/selftest-static-list.txt 尾部）。
@@ -67,44 +67,44 @@ function baseCardBlock(src: string): string {
 
 const base = baseCardBlock(sidebar);
 
-console.log('\n=== P2-T1 · 基座描边与底色（R1 panelSoft 方案） ===');
+console.log('\n=== P2-T1 · 基座描边与底色（P1 方案 C：v0.4.16 单行轻盈无框） ===');
 
-check('T1-1 描边声明不再是 transparent：border: 1px solid var(--color-border)', () => {
-  assert.match(base, /border:\s*1px solid var\(--color-border\);/, '基座描边未换成 var(--color-border)');
-  assert.doesNotMatch(base, /border:[^;]*transparent/, '描边不得回退 transparent（本点主缺陷原样）');
+check('T1-1 静默态描边为透明占位：border: 1px solid transparent（无厚重实体描边）', () => {
+  assert.match(base, /border:\s*1px solid transparent;/, '基座静默描边应为 1px transparent 占位（P1 主契约）');
+  assert.doesNotMatch(base, /border:[^;]*var\(--color-border\)/, '基座静默态不得恢复实体 var(--color-border) 描边（双行厚卡回潮）');
 });
-check('T1-2 底色声明为 var(--color-panel-soft)（R1：panelSoft 方案，对齐全应用卡片语言）', () => {
-  assert.match(base, /background:\s*var\(--color-panel-soft\);/, '基座底未换成 var(--color-panel-soft)');
+check('T1-2 静默态底色透明且零投影：background: transparent + box-shadow: none（v0.4.16 无框轻感）', () => {
+  assert.match(base, /background:\s*transparent;/, '基座静默底应为 transparent（P1）');
+  assert.match(base, /box-shadow:\s*none;/, '基座静默态应无卡片投影');
 });
 check('T1-3 描边仍为 1px 宽度（1px 占位原本就在，几何零变化）', () => {
   assert.match(base, /border:\s*1px\b/, '描边宽度不是 1px（加宽/补偿会引发卡片列表跳动）');
 });
 
-console.log('\n=== P2-T3 · 回归钉（R2 修正后的语义钉口径） ===');
+console.log('\n=== P2-T3 · 回归钉（P1 语义钉口径：悬浮/选中走语义变量，零 #hex / 裸 rgb()） ===');
 
-check('T3-1 hover 底色微调规则语义保留：text 4% 混色配方在、混色底与基座底同家族（同为 panel-soft 系）', () => {
+check('T3-1 hover 底色微调规则语义保留：底色为语义变量 var(--color-panel-soft)（柔底反馈）', () => {
   const hover = ruleBlock(sidebar, '.session-card:hover {');
-  const m = /background:\s*color-mix\(in srgb,\s*var\(--color-text\)\s*4%,\s*(.+?)\)\s*;/.exec(hover);
-  assert.ok(m, 'hover 规则缺 text 4% 混色底色微调配方（悬停反馈行为丢失）');
-  const baseBg = /background:\s*([^;]+);/.exec(base);
-  assert.ok(baseBg, '基座块缺 background 声明');
-  assert.equal(baseBg[1].trim(), 'var(--color-panel-soft)', '基座底应为 panel-soft（R1），实际 ' + baseBg[1].trim());
-  assert.equal(m[1].trim(), 'var(--color-panel-soft)', 'hover 混色底应与基座底同家族（同为 panel-soft 系），实际 ' + m[1].trim());
+  assert.match(hover, /background:\s*var\(--color-panel-soft\);/, 'hover 规则底色应落 panel-soft 语义变量（悬停反馈行为丢失）');
+  assert.doesNotMatch(hover, /#[0-9a-fA-F]{3,8}\b|\brgba?\(/, 'hover 规则出现硬编码色值');
 });
 check('T3-2 hover 规则不改描边（描边仍由基座声明承担）', () => {
   const hover = ruleBlock(sidebar, '.session-card:hover {');
   assert.doesNotMatch(hover, /border/, 'hover 规则不得改描边');
 });
-check('T3-3 .session-card.active accent 45% 描边 + accent 8% 底逐字面保留', () => {
+check('T3-3 .session-card.active accent 11% × panel-soft 混色底逐字面保留 + accent-strong 加粗标题（无描边补偿）', () => {
   const active = ruleBlock(sidebar, '.session-card.active {');
   assert.ok(
-    active.includes('background: color-mix(in srgb, var(--color-accent) 8%, var(--color-panel-soft));'),
-    'active 底色 accent 8% 混色逐字面钉失效',
+    active.includes('background: color-mix(in srgb, var(--color-accent) 11%, var(--color-panel-soft));'),
+    'active 底色 accent 11% × panel-soft 混色逐字面钉失效',
   );
-  assert.ok(
-    active.includes('border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);'),
-    'active 描边 accent 45% 混色逐字面钉失效',
-  );
+  assert.doesNotMatch(active, /border/, 'active 不得恢复厚重描边（P1 无框单行契约）');
+  const nameIdx = sidebar.indexOf('.session-card.active .session-card__name {');
+  assert.ok(nameIdx > -1, '缺活跃标题加粗规则');
+  const nameBlock = blockFrom(sidebar, nameIdx);
+  assert.ok(nameBlock.includes('color: var(--color-accent-strong);'), '活跃标题色未落 accent-strong 语义变量');
+  const fw = /font-weight:\s*(\d+)/.exec(nameBlock);
+  assert.ok(fw && Number(fw[1]) >= 600, '活跃标题字重 < 600');
 });
 
 console.log('\n=== P2-T6 · 既有侧栏契约链内联回归门（spawn） ===');

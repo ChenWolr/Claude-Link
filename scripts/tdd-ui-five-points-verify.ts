@@ -14,8 +14,9 @@
 //   ② 终端板 colors.border === '#30363D' 字面（P1/H1 暗板提亮定值，设计笔记 §1 修正记录）。
 //   ③ apply-theme.ts 正式链 --color-border-strong isDark 分流回退字面（#3D444D / rgba(0,0,0,0.12)）。
 //   ④ ConfigPage.vue 副本 14 变量键集断言（含 borderStrong/textSub/btnInk/onBtnInk 四个 A1 新增键）。
-//   ⑤ .session-card 描边 var(--color-border) + 底 var(--color-panel-soft)（R1 panelSoft 方案）
-//     + hover 换底 panel-soft + active 两行字面。
+//   ⑤ .session-card 静默态 border: 1px solid transparent + background: transparent（P1 2026-11-27
+//     方案 C 批次回归 v0.4.16 单行轻盈无框，原 R1 panelSoft 描边/底色口径随点同步）+ hover 换底
+//     panel-soft + active accent 11% × panel-soft 混色（无描边补偿）。
 //   ⑥ .bubble--user / .bubble--assistant max-width 均 100% 双声明（P3；2026-11-23 A2：85% → 100%）。
 //   ⑦ ChatInput.vue max-height calc `* 8` 与注释算式一致（P4）。
 // 形态对齐 scripts/tdd-chatinput-autosize-verify.ts：check() 计数、失败 exit 1。
@@ -128,7 +129,7 @@ check('副本键集与 apply-theme.ts 正式链 14 键逐一对应', () => {
   assert.deepStrictEqual([...copy].sort(), [...FOURTEEN_KEYS].sort(), '键集 ≠ 14 变量注释清单');
 });
 
-console.log('\n=== ⑤ .session-card 描边/底/hover/active 声明字面（R1 panelSoft 方案） ===');
+console.log('\n=== ⑤ .session-card 静默无框/底 + hover/active 声明字面（P1 方案 C：v0.4.16 单行轻盈） ===');
 const sidebarSrc = readRel('src/renderer/components/layout/AppSidebar.vue');
 // .session-card 基座块（顶层两个 .session-card {：入场动画块/基座块——以含 background 辨认，
 // tdd-sidebar-card-outline-verify baseCardBlock 同口径）。
@@ -153,34 +154,38 @@ function baseCardBlock(src: string): string {
   }
 }
 const base = baseCardBlock(sidebarSrc);
-check('.session-card 描边 = border: 1px solid var(--color-border)', () => {
-  assert.ok(base.includes('border: 1px solid var(--color-border);'), '基座描边字面漂移（透明描边 = P2 主缺陷复活）');
-  assert.ok(!/border:[^;]*transparent/.test(base), '描边回退 transparent');
+check('.session-card 静默态描边 = border: 1px solid transparent（P1 单行轻盈无框）', () => {
+  assert.ok(base.includes('border: 1px solid transparent;'), '静默态描边字面漂移（实体描边 = 双行厚卡回潮）');
+  assert.ok(!/border:[^;]*var\(--color-border\)/.test(base), '静默态不得恢复 var(--color-border) 实体描边');
 });
-check('.session-card 底色 = background: var(--color-panel-soft)', () => {
-  assert.ok(base.includes('background: var(--color-panel-soft);'), '基座底色字面漂移（panel 同底 = 轮廓不可见）');
+check('.session-card 静默态底色透明零投影 = background: transparent + box-shadow: none', () => {
+  assert.ok(base.includes('background: transparent;'), '静默态底色字面漂移（实体底 = 双行厚卡回潮）');
+  assert.ok(base.includes('box-shadow: none;'), '静默态应无卡片投影');
 });
-check('.session-card:hover 换底 = text 4% 混色 × panel-soft（hover 换底 panel-soft 家族）', () => {
+check('.session-card:hover 换底 = var(--color-panel-soft)（语义变量柔底）', () => {
   const idx = sidebarSrc.indexOf('.session-card:hover {');
   assert.ok(idx > -1, 'hover 规则缺失');
   const hover = blockFrom(sidebarSrc, idx);
   assert.ok(
-    hover.includes('background: color-mix(in srgb, var(--color-text) 4%, var(--color-panel-soft));'),
-    'hover 换底未落在 panel-soft 家族（R1 终版公式漂移）',
+    hover.includes('background: var(--color-panel-soft);'),
+    'hover 换底未落在 panel-soft 语义变量（悬停柔底反馈漂移）',
   );
 });
-check('.session-card.active 两行字面：accent 8% 混色底 + accent 45% 混色描边', () => {
+check('.session-card.active 字面：accent 11% × panel-soft 混色底（无描边补偿）+ accent-strong 加粗标题', () => {
   const idx = sidebarSrc.indexOf('.session-card.active {');
   assert.ok(idx > -1, 'active 规则缺失');
   const active = blockFrom(sidebarSrc, idx);
   assert.ok(
-    active.includes('background: color-mix(in srgb, var(--color-accent) 8%, var(--color-panel-soft));'),
-    'active 底色字面漂移',
+    active.includes('background: color-mix(in srgb, var(--color-accent) 11%, var(--color-panel-soft));'),
+    'active 底色字面漂移（方案 C accent 11% 混色）',
   );
-  assert.ok(
-    active.includes('border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);'),
-    'active 描边字面漂移',
-  );
+  assert.ok(!/border/.test(active), 'active 不得恢复描边补偿（P1 无框单行契约）');
+  const nameIdx = sidebarSrc.indexOf('.session-card.active .session-card__name {');
+  assert.ok(nameIdx > -1, '缺活跃标题规则');
+  const name = blockFrom(sidebarSrc, nameIdx);
+  assert.ok(name.includes('color: var(--color-accent-strong);'), '活跃标题色未落 accent-strong');
+  const fw = name.match(/font-weight:\s*(\d+)/);
+  assert.ok(fw && Number(fw[1]) >= 600, '活跃标题字重 < 600');
 });
 
 console.log('\n=== ⑥ .bubble--user / .bubble--assistant max-width 均 100%（P3 双声明；2026-11-23 A2 放开） ===');

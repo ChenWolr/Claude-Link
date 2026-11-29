@@ -29,6 +29,8 @@ const template = sidebar.slice(tplStart, tplEnd);
 console.log('\n=== R1 · §3 钉死字面量全量复查 ===');
 // UI13-P3 改钉记录：侧栏卡片化后类名前缀 session-link → session-card（R1.1/R1.2/R2.9 随契约
 // 结构同步改钉，语义不变）；R2.12 双视图分支收敛为 renderGroups 单模板归一。
+// 2026-11-27 P1（方案 C 批次）最小口径同步：R2.9 活动卡混色底 accent 8% → 11% × panel-soft
+//（其余 R1/R2 结构、状态点与滚动条不变量零改动）。
 
 check('R1.1 状态四态修饰类保留（running/retrying/completed/network-interrupted）', () => {
   assert.ok(sidebar.includes("'session-card--running'"));
@@ -111,8 +113,8 @@ check('R2.8 页脚配置入口 to="/config" 且无引擎 LED（「引擎已连�
   assert.match(template, /to="\/config"/);
   assert.ok(!sidebar.includes('引擎已连接'), '页脚不得出现引擎 LED 文案（计划 §6 偏差 1）');
 });
-check('R2.9 活动卡 = accent 8% 混色（无左缘 border-left 条）', () => {
-  assert.match(sidebar, /color-mix\(in srgb, var\(--color-accent\) 8%, var\(--color-panel-soft\)\)/);
+check('R2.9 活动卡 = accent 11% × panel-soft 混色（P1 2026-11-27 方案 C 同步；无左缘 border-left 条）', () => {
+  assert.match(sidebar, /color-mix\(in srgb, var\(--color-accent\) 11%, var\(--color-panel-soft\)\)/);
   const activeIdx = sidebar.indexOf('.session-card.active {');
   assert.ok(activeIdx > -1, '未找到 .session-card.active 样式块（UI13-P3 改钉锚点）');
   const block = sidebar.slice(activeIdx, activeIdx + 200);

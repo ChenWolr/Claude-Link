@@ -31,18 +31,21 @@
 //   B1-7 空列表态分组头不渲染且批量钮可用（empty v-if 二分 + 五桶空入空出 filter + 多选钮无 v-if/
 //        列表长度判定）；
 //   B1-8 搜索无结果态（未找到匹配的会话/暂无会话二分逐字，均挂在 empty 块内）；
-//   B1-9 项目分组相关代码恰在两文件（src/ 全树正向钉：四标识符恰 AppSidebar.vue + group-sessions.ts；
-//        ConfigPage.vue 仍零命中）；
+//   B1-9 项目分组相关代码恰在三文件（src/ 全树正向钉：四标识符恰 AppSidebar.vue + group-sessions.ts +
+//        sidebar-group-collapse.ts（方案 C 折叠纯函数层）；ConfigPage.vue 仍零命中）；
 //   B1-10 ConfigPage 零涉（模板切片无「分组」文案、全文件无 groupBy 绑定）。
 //
 // 覆盖（B2，类名家族一字不改：session-link + 全部 __ 子类 + 四态修饰类保全，仅新增 __r1/__r2/__chip）：
-//   B2-1 双行卡 r1/r2 结构与次序钉（R2 迁位后 r1=状态灯→置顶钮→标题、r2=chip→⏳→时间→删除，时间不留首行）；
+//   B2-1 单卡结构与次序钉（R3-2 对齐方案 C：row1/row2 双行容器随单卡化移除——容器钉债务化（B2-1a）、
+//        次序钉迁单卡切片：状态灯→置顶标识→标题（B2-1b）、row2 元信息行钉债务化（B2-1c））；
 //   B2-2 状态灯四态语义与 aria 逐字迁移保全（idle 无灯守卫/role=img/statusLabel 接线/容器四态修饰类/
 //        session-display-status.ts 四文案权威逐字）；
-//   B2-3 ⏳ 字面量契约钉（恰 1 处于 r2 内 + pendingRemoteCountBySession 判定 + title 契约文案）；
+//   B2-3 ⏳ 字面量契约钉（会话级角标恰 1 处于单卡内 + pendingRemoteCountBySession 判定 + title 契约文案；
+//        组级角标 sidebar__group__pending 为方案 C 新增、独立锚在岗）；
 //   B2-4 hover 交换（CDP→结构钉）：hover 时时间 display:none、置顶钮显现三件套、删除钮 display:grid；
 //   B2-5 :focus-within 同等交换（裁决 B-C3：与 hover 分支并存规则组）；
-//   B2-6 批量态（CDP→结构钉）：操作钮 v-if 守卫不渲染、checkbox 在 r1、批量时间恢复含 focus-within 豁免；
+//   B2-6 批量态（CDP→结构钉）：操作钮 v-if 守卫不渲染、checkbox 挂单卡首子位、批量时间恢复含 focus-within
+//        豁免（时间恢复半债务化，B2-6c 既有 SKIP）；
 //   B2-7 激活卡描边强调 + hover 加深（B-C6 圆角 --radius-sm(8)；负向：旧 accent 8% 混色移除、无左缘条）；
 //   B2-8 普通态键盘形态（role=button + tabindex=0 + aria-label=会话名）；
 //   B2-9 批量态键盘形态（role=checkbox + aria-checked 随选联动）；
@@ -52,7 +55,8 @@
 //   B2-13 reduced-motion 降级保留（顺序钉：media 块位于 pulse 声明/两 keyframes 之后，块内显式关动画）；
 //   B2-14 超长会话名 ellipsis（__name 三件套 + min-width:0）；
 //   B2-15 暂态守卫迁移（置顶钮 v-if 含 !session.transient、R2 --pinned 双态类绑定 pinnedAt != null）；
-//   B2-16 项目 chip（script 接线 chipLabel 消费 projectLabel + 模板接线 + projectLabel 纯函数行为组）；
+//   B2-16 项目徽章（16a chipLabel SKIP 既有；16b 卡片级徽章随方案 C 单卡化债务化——项目归属经分组头
+//        label/dir title + 卡片 title 提示承载；16c projectLabel 纯函数行为组不变）；
 //   B2-17 chip 互斥与无则不渲染（IM 判定键=bridgePlatform 裁决、只读文案钉、空值返回 null）；
 //   B2-18 搜索∩批量∩激活三态叠加（--selected 规则在 .active 之后叠加可辨 + inset ring + 五桶/批量条前置钉）。
 //
@@ -85,13 +89,15 @@
 //     属从未落盘的 slate/UI13 债，留独立任务：
 //     · B1-4a/B1-4b/B1-4c/B1-4d/B1-4e/B1-5c：sidebar__search-row 行容器+批量钮迁搜索行+32×32+list-checks
 //       图标——全史零命中（git log -S 'sidebar__search-row'/'m3 17 2 2 4-4' 零提交）；
-//     · B2-4a/B2-6c：hover/批量时间列隐藏与恢复——现行卡时间列恒显（row2），该 CSS 面从未落盘；
+//     · B2-4a/B2-6c/B2-5b(时间隐藏半)：hover/批量时间列隐藏与恢复——时间列随方案 C 单卡化移除（title
+//       提示承载，B2-1b 负向钉覆盖），本钉原语义无现形态对应物（R4 改述留痕，round-003 复审裁定）；
 //     · B2-7a/B2-7b/B2-7c：描边卡强调语言（基础描边+active accent 描边+hover accent-strong+8% 混色移除）
 //       ——现行卡=透明描边+ring/elevation+active 8% 混色（UI13 效果图 A 定稿），描边卡形态从未落盘；
 //     · B2-8/B2-9(aria-checked 半)/B2-10a/B2-10b/B2-11：卡片键盘可达面（role/tabindex/aria-label 三件套、
 //       aria-checked、nav @keydown 委托、onListKeydown、五类原生排除）——git log -S 全史零命中；
-//     · B2-2a(idle 无灯半)：现行= idle 灰状态块恒渲染（UI13 效果图 A + 评审 P2-A --idle 静态化），无灯守卫
-//       形态从未落盘；B2-16a/B2-17a/B2-17b/B2-17c：chipLabel/IM 互斥 chip——chipLabel 全史零命中，现行=
+//     · B2-2a(idle 无灯半)：原 SKIP（现行描述「灰状态块恒渲染」）——债已由方案 C idle 无灯守卫清偿
+//       （AppSidebar.vue:491 容器整节点 v-if 门控），R4 翻回 check（round-003 复审裁定）；
+//     · B2-16a/B2-17a/B2-17b/B2-17c：chipLabel/IM 互斥 chip——chipLabel 全史零命中，现行=
 //       __proj 徽章 pill（B2-16b 已修锚至现形态）；
 //     · B4-1a(≤800 半)/B4-1c(mqSidebar 半)/B4-6c/B4-7a/B4-7b/B4-8/B4-9/B4-10a(侧栏手柄 v-show 半)/
 //       B6-1/B6-2a/B6-2b/B6-2c/B6-6(aria 半)/B6-7a/B6-7b/B6-8：≤800 侧栏 overlay 断点状态机 + 手柄
@@ -102,6 +108,22 @@
 //   断言语义纪律：本轮只做「修锚至现形态」与「申报跳过」，无放宽/删除语义（混合钉拆为「已落盘半照钉 +
 //   未落盘半申报跳过」两行，两半语义均保全）。slate 债清偿落盘时：SKIP(slate-debt) 各条改回 check 并按
 //   当时的落盘形态修锚；本头注清单即处置索引。〕
+//
+// 〔R3-2 改卷总注记（2026-11-28，round-003 修复点 R-B-1；出处=round-002 审查发现 R-B-1「本卷整落后于方案 C
+//   演进」）：round-0 方案 C 改版（工作区态，b574649 后；HEAD 仍为双行卡形态——git show HEAD:AppSidebar.vue
+//   含 session-card__row1×2/session-card__proj×2，工作区单卡态零命中）——会话卡单卡化（row1/row2 双行容器、
+//   卡片级项目徽章 __proj、时间列 __time 移除：时间入 title 提示 sessionRowTitle、项目归属经分组头
+//   label/dir title 承载）、分组折叠纯函数层 sidebar-group-collapse.ts 落盘、批量全选改 visibleIds 可见行源
+//   （P2-1，折叠组隐藏行不计入）。本卷 14 条失败钉逐条处置：
+//   · 改卷对齐现形态（断言现真实结构，旁注「对齐方案 C 现形态（round-0 演进）」）：B1-9（分组代码面两文件→
+//     三文件）/B2-1b/B2-2a/B2-3/B2-4b/B2-4c/B2-5b/B2-6b/B2-9/B2-15（切片基座 r1/r2→单卡 card）/B5-4d
+//     （allSelected 源→visibleIds，P2-1 有意改源）；
+//   · 债务化（SKIP(slate-debt)，被钉元素全文件零残留且属有意移除，注明演进批次）：B2-1a（双行容器本身）/
+//     B2-1c（row2 元信息行：proj pill+时间列）/B2-16b（卡片级项目徽章 pill）。
+//   断言语义纪律同 R2-H：无放宽/删除语义；既有 SKIP 的「现行=」描述若与方案 C 后形态不符（如 B2-2a idle 半
+//   「灰状态块恒渲染」、B2-4a/5b/6c「时间列恒显」），属既有申报文本滞后，不在本轮 14 条处置圈内，留审查岗
+//   裁定（R4 已裁定并处置：B2-2a idle 半翻回 check、B2-4a/B2-5b 时间半/B2-6c 理由改述留痕——round-003
+//   复审裁定，留痕见各断言/SKIP 旁注）。〕
 
 import { strict as assert } from 'node:assert';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -333,9 +355,13 @@ check('B1-8 空态块内二分文案齐备（未找到匹配的会话 / 暂无�
   assert.ok(emptyBlock.includes('未找到匹配的会话') && emptyBlock.includes('暂无会话'), '二分文案未同挂 empty 块');
 });
 
-console.log('\n=== B1-9 · 项目分组相关代码恰在两文件（R1 恢复正向钉） ===');
+console.log('\n=== B1-9 · 项目分组相关代码恰在三文件（R1 恢复正向钉；方案 C 落盘折叠纯函数层后扩圈） ===');
 
-check('B1-9 src/ 全树正向钉：groupSessionsByProject/viewGroups/\\bSessionGroup\\b/groupByProject 四标识符恰出现在 AppSidebar.vue + utils/group-sessions.ts 两文件（ConfigPage.vue 仍零命中）', () => {
+// 〔R3-2 修锚至现形态（对齐方案 C 现形态（round-0 演进））：方案 C 新增分组折叠纯函数层
+//   src/renderer/utils/sidebar-group-collapse.ts（isProjectGroupCollapsed 参数名 groupByProject 接线命中，
+//   AppSidebar.vue :105 直连消费）——分组相关代码面从「AppSidebar.vue + group-sessions.ts」两文件扩为三文件；
+//   ConfigPage.vue 零命中负向钉不变（接线不外溢配置页语义不变）。〕
+check('B1-9 src/ 全树正向钉（对齐方案 C 现形态（round-0 演进）：三文件）：groupSessionsByProject/viewGroups/\\bSessionGroup\\b/groupByProject 四标识符恰出现在 AppSidebar.vue + utils/group-sessions.ts + utils/sidebar-group-collapse.ts（ConfigPage.vue 仍零命中）', () => {
   const exts = ['.ts', '.tsx', '.mts', '.vue'];
   const patterns: Array<[string, RegExp]> = [
     ['groupSessionsByProject 调用形态', /\bgroupSessionsByProject\s*\(/],
@@ -364,7 +390,8 @@ check('B1-9 src/ 全树正向钉：groupSessionsByProject/viewGroups/\\bSessionG
   assert.deepEqual(hits, [
     'src/renderer/components/layout/AppSidebar.vue',
     'src/renderer/utils/group-sessions.ts',
-  ], `四标识符应恰出现在 AppSidebar.vue + group-sessions.ts 两文件，实际命中：\n  ${hits.join('\n  ')}`);
+    'src/renderer/utils/sidebar-group-collapse.ts',
+  ], `四标识符应恰出现在 AppSidebar.vue + group-sessions.ts + sidebar-group-collapse.ts 三文件，实际命中：\n  ${hits.join('\n  ')}`);
   const cfg = read('src/renderer/pages/ConfigPage.vue');
   for (const [label, re] of patterns) {
     assert.ok(!re.test(cfg), `ConfigPage.vue 命中 ${label}（R1 接线不应外溢到配置页）`);
@@ -396,65 +423,69 @@ check('B1-10 ConfigPage 模板无「分组」设置文案、全文件无 groupBy
 //   家族两行卡（__row1/__row2，结构 1:1 对齐 prototypes/sidebar-card-variant-a.html）。切片基座改锚
 //   session-card__row1/__row2（变量名 r1/r2 保留=行位次语义不变，下游切片断言零改动）；
 //   逐检查点处置留痕见各断言体旁注；从未落盘的子面（idle 无灯守卫/时间列 hover 隐藏/键盘三件套/委托激活/
-//   chipLabel/描边卡语言）以 SKIP(slate-debt) 申报，清单见头注。〕
+//   chipLabel/描边卡语言）以 SKIP(slate-debt) 申报，清单见头注（R4 更新（round-003 复审裁定）：idle 无灯
+//   守卫已由方案 C 清偿、翻回 check；时间列 hover 隐藏随方案 C 时间列移除、SKIP 理由改述留痕）。〕
 
-// r1/r2 行容器切片：r1 = 「class="session-card__row1"」起至 r2 起；r2 = r2 起至空态块起
-// （卡片容器内子元素标识符在模板中各恰 1 处，切片到空态块即可覆盖整卡，B2-1a 先钉两容器在场）。
-const r1Idx = template.indexOf('class="session-card__row1"');
-const r2Idx = template.indexOf('class="session-card__row2"');
+// 〔R3-2 切片基座改锚（对齐方案 C 现形态（round-0 演进））：row1/row2 双行容器随单卡化移除（B2-1a 债务化），
+//   切片基座由 row1/row2 双切片改锚单卡容器 :class 数组——card 切片 = 卡片容器锚起至空态块止（v-for 单卡
+//   模板区域，卡片内子元素标识符各恰 1 处）；单卡容器锚若缺失 card=''，下游卡内断言全红（不弱化区域语义）。〕
+const cardIdx = template.indexOf(":class=\"['session-card', {");
 const emptyIdx = template.indexOf('class="sidebar__empty"');
-const r1 = r1Idx > -1 && r2Idx > r1Idx ? template.slice(r1Idx, r2Idx) : '';
-const r2 = r2Idx > -1 && emptyIdx > r2Idx ? template.slice(r2Idx, emptyIdx) : '';
+const card = cardIdx > -1 && emptyIdx > cardIdx ? template.slice(cardIdx, emptyIdx) : '';
 
-console.log('\n=== B2-1 · 双行卡 r1/r2 结构与次序钉（基座=session-card__row1/row2 现形态） ===');
+console.log('\n=== B2-1 · 单卡结构与次序钉（基座=session-card 单卡容器，方案 C 现形态） ===');
 
-check('B2-1a 双行行容器在场：row1/row2 各恰 1 处、row1 先于 row2、均在卡片容器之内', () => {
-  assert.equal(countOccurrences(template, 'class="session-card__row1"'), 1,
-    `row1 行容器应恰 1 处，实际 ${countOccurrences(template, 'class="session-card__row1"')}`);
-  assert.equal(countOccurrences(template, 'class="session-card__row2"'), 1,
-    `row2 行容器应恰 1 处，实际 ${countOccurrences(template, 'class="session-card__row2"')}`);
-  // 卡片容器锚由 role 绑定（未落盘，B2-8 SKIP）改为现行 :class 数组锚——「两行在卡片容器内」语义不变。
-  const cardIdx = template.indexOf(":class=\"['session-card', {");
-  assert.ok(cardIdx > -1, '卡片容器缺 :class 数组锚');
-  assert.ok(r1Idx > cardIdx && r2Idx > r1Idx, 'row1/row2 应在卡片容器内且 row1 先于 row2');
-});
-// 〔R2-H 修锚至现形态（类别 b）：置顶钮→pin-mark 常驻标识（UI13-P3：置顶态 accent pin 图标常驻标题左侧，
-//   非 hover 显隐；.session-card__pin-mark CSS 在岗）。「状态灯→置顶→标题」次序语义不变。〕
-check('B2-1b row1 内次序钉：状态灯 → 置顶标识(pin-mark) → 标题（负向：row1 无静态 __pinned 标识 / 无时间列=假双行）', () => {
-  const st = r1.indexOf('class="session-card__status"');
-  const pin = r1.indexOf('class="session-card__pin-mark"');
-  const name = r1.indexOf('class="session-card__name"');
+// 〔R3-2 债务化（对齐方案 C 现形态（round-0 演进））：被钉的 row1/row2 双行容器本身随方案 C 单卡化有意移除
+//   （HEAD 仍含 session-card__row1×2、工作区单卡态 grep 零命中——移除=改版本体，非未落盘债）；容器钉留痕
+//   债务化，单卡承载语义由 B2-1b 次序钉（单卡切片）承接。〕
+skipSlate('B2-1a 双行行容器在场：row1/row2 各恰 1 处、row1 先于 row2、均在卡片容器之内',
+  'row1/row2 双行容器随方案 C 单卡化有意移除（round-0 演进批次；git show HEAD 含 row1×2、工作区零命中）——容器钉债务化，次序语义由 B2-1b 单卡切片钉承接');
+// 〔R3-2 修锚至现形态（对齐方案 C 现形态（round-0 演进））：row1 行容器移除后，「状态灯→置顶标识→标题」
+//   次序语义迁单卡切片（AppSidebar.vue 现模板 :492/:499/:502 同序在岗）；置顶钮→pin-mark 常驻标识
+//   （UI13-P3，R2-H 既有修锚）语义不变。〕
+check('B2-1b 单卡内次序钉：状态灯 → 置顶标识(pin-mark) → 标题（负向：无静态 __pinned 标识 / 无时间列残留）', () => {
+  const st = card.indexOf('class="session-card__status"');
+  const pin = card.indexOf('class="session-card__pin-mark"');
+  const name = card.indexOf('class="session-card__name"');
   assert.ok(st > -1 && pin > st && name > pin,
-    `row1 次序应为 状态灯→置顶标识→名称（status=${st}, pin-mark=${pin}, name=${name}）`);
-  assert.ok(!r1.includes('session-link__pinned'), 'row1 仍含静态 __pinned 标识（同位双 pin）');
-  assert.ok(!r1.includes('session-card__time'), '时间列仍在 row1（假双行）');
+    `单卡次序应为 状态灯→置顶标识→名称（status=${st}, pin-mark=${pin}, name=${name}）`);
+  assert.ok(!card.includes('session-link__pinned'), '单卡仍含静态 __pinned 标识（同位双 pin）');
+  assert.ok(!card.includes('session-card__time'), '时间列出现在卡内（方案 C 时间入 title 提示，单卡不含时间列）');
 });
-// 〔R2-H 修钉至现形态（类别 b）：原钉 r2=chip→⏳→时间→删除（R2 迁位形态）从未落盘——现行 row2=项目徽章
-//   pill→更新时间两件（⏳ 在 row1、删除/置顶钮在 row1 __ops 组，分别由 B2-3/B2-6a 现形态钉在岗）。
-//   「row2=元信息行、标题不入 row2」语义不变。〕
-check('B2-1c row2 内次序钉：项目徽章 pill → 更新时间，标题不得掉进 row2', () => {
-  const proj = r2.indexOf('class="session-card__proj"');
-  const time = r2.indexOf('session-card__time');
-  assert.ok(proj > -1 && time > proj, `row2 次序应为 项目徽章→时间（proj=${proj}, time=${time}）`);
-  assert.ok(!r2.includes('session-link__pinbtn'), 'row2 含旧 session-link 家族残留');
-  assert.ok(!r2.includes('session-card__name'), '标题掉进 row2');
-});
+// 〔R3-2 债务化（对齐方案 C 现形态（round-0 演进））：被钉的 row2 元信息行（项目徽章 pill→更新时间）随方案 C
+//   单卡化有意移除——session-card__proj/session-card__time 对工作区 AppSidebar.vue grep 零命中；项目归属现经
+//   分组头 label/dir title（B1-1c/B1-2d 现形态钉在岗）+ 卡片 title 提示（sessionRowTitle 含 workingDir）
+//   承载，时间入 title 提示。〕
+skipSlate('B2-1c row2 内次序钉：项目徽章 pill → 更新时间，标题不得掉进 row2',
+  'row2 元信息行随方案 C 单卡化有意移除（round-0 演进批次；__proj/__time 工作区零命中）——项目归属经分组头+卡片 title 承载、时间入 title 提示，row2 钉债务化');
 
 console.log('\n=== B2-2 · 状态灯四态语义与 aria 逐字迁移保全 ===');
 
 const displayStatusSrc = read('src/shared/session-display-status.ts');
-// 〔R2-H 处置（混合钉拆两半）：已落盘半修锚至现形态（类别 b，状态块接线五件在 row1）；idle 无灯守卫半
-//   申报跳过（类别 c）——现行= idle 灰状态块恒渲染（UI13 效果图 A：statusLabel 空串补「空闲」文案 +
-//   CSS --idle 静态化显式关停），无灯 v-if 形态从未落盘（git log -S ':role' 之外亦无 idle 守卫历史）。〕
-check('B2-2a 新卡 row1 接线保全（现形态）：状态灯 class/动态修饰/role=img/aria-label=statusLabel/title', () => {
-  assert.ok(r1.includes('class="session-card__status"'), '状态灯静态 class 丢失');
-  assert.ok(r1.includes('session-card__status--${displayStatus(session.id)}'), '四态动态修饰类绑定丢失');
-  assert.ok(r1.includes('role="img"'), 'role=img 丢失');
-  assert.ok(r1.includes(':aria-label="statusLabel(session.id)"'), 'aria-label 接线丢失');
-  assert.ok(r1.includes(':title="statusLabel(session.id)"'), 'title 提示丢失');
+// 〔R2-H 处置（混合钉拆两半）→ R4 翻回：已落盘半修锚至现形态（类别 b，状态块接线五件在单卡）；idle 无灯
+//   守卫半原 SKIP(slate-debt) 翻回 check——R4 翻回：债已由方案 C idle 无灯守卫清偿（round-003 复审裁定），
+//   现形态= 状态灯容器整节点 v-if 门控（AppSidebar.vue:490-497，idle 会话不渲染灰状态块）；statusLabel
+//   空串补「空闲」文案防御兜底在岗（AppSidebar.vue:33-35）。〕
+check('B2-2a 新卡接线保全（对齐方案 C 现形态（round-0 演进）：单卡切片）：状态灯 class/动态修饰/role=img/aria-label=statusLabel/title', () => {
+  assert.ok(card.includes('class="session-card__status"'), '状态灯静态 class 丢失');
+  assert.ok(card.includes('session-card__status--${displayStatus(session.id)}'), '四态动态修饰类绑定丢失');
+  assert.ok(card.includes('role="img"'), 'role=img 丢失');
+  assert.ok(card.includes(':aria-label="statusLabel(session.id)"'), 'aria-label 接线丢失');
+  assert.ok(card.includes(':title="statusLabel(session.id)"'), 'title 提示丢失');
 });
-skipSlate('B2-2a(idle 无灯守卫半) v-if="displayStatus(session.id) !== \'idle\'"',
-  'idle 无灯形态从未落盘——现行= idle 灰状态块恒渲染（UI13 效果图 A + 评审 P2-A --idle 静态化关停），留独立任务（slate 债）');
+// 〔R4 翻回：债已由方案 C idle 无灯守卫清偿（round-003 复审裁定）。断言现形态：守卫字面全卡恰 1 处，
+//   且挂在状态灯容器元素开标签内（整节点 v-if 门控）——idle 时灰状态块整体卸载、不渲染（非仅修饰类切换）。〕
+check('B2-2a(idle 无灯守卫半) 状态灯容器 v-if="displayStatus(session.id) !== \'idle\'" 守卫：idle 时不渲染灰状态块', () => {
+  const guard = 'v-if="displayStatus(session.id) !== \'idle\'"';
+  assert.equal(countOccurrences(card, guard), 1, 'idle 无灯守卫字面应恰 1 处于单卡内（恒渲染回潮或守卫漂移）');
+  const guardIdx = card.indexOf(guard);
+  // 守卫须挂在状态灯容器元素上：自守卫回溯最近开标签「<」，该元素标签须含 class="session-card__status"。
+  const tagOpen = card.lastIndexOf('<', guardIdx);
+  const tagEnd = card.indexOf('>', guardIdx);
+  assert.ok(tagOpen > -1 && tagEnd > guardIdx, '守卫附近未找到完整开标签（模板形态异常）');
+  const tag = card.slice(tagOpen, tagEnd + 1);
+  assert.ok(tag.includes('class="session-card__status"'), '守卫未挂在状态灯容器元素上（idle 不渲染灰状态块形态漂移）');
+});
 // 〔R2-H 修锚至现形态（类别 b）：容器四态修饰类 session-link--* → session-card--*（现行模板 :class 数组
 //   在岗，CSS 变量机制 --session-status-color 同源）。四态语义不变。〕
 check('B2-2b 容器四态修饰类绑定保全（running/retrying/completed/network-interrupted）', () => {
@@ -470,38 +501,43 @@ check('B2-2c 文案权威逐字（session-display-status.ts 四 label：执行�
   assert.ok(displayStatusSrc.includes("'网络异常，已中断'"), '缺「网络异常，已中断」');
 });
 
-console.log('\n=== B2-3 · ⏳ 字面量契约钉（r2 位置） ===');
+console.log('\n=== B2-3 · ⏳ 字面量契约钉（会话级角标·单卡内） ===');
 
-// 〔R2-H 修锚至现形态（类别 b）：⏳ badge 现行位次=row1（hb10-PERM-05 常驻标题行，非 r2）；元素出现恰 1
-//   处的口径改钉元素形态 `>⏳</span>`（模板内 ⏳ 字符 2 处=1 元素 + 1 契约注释，字符级计数会误红）。
-//   「⏳ 恰一处 + 判定键 + title 契约」语义不变。〕
-check('B2-3 ⏳ 元素恰 1 处且在 row1 内 + pendingRemoteCountBySession 判定 + title 契约文案', () => {
-  assert.equal(countOccurrences(template, '>⏳</span>'), 1,
-    `⏳ 元素应恰 1 处，实际 ${countOccurrences(template, '>⏳</span>')}`);
-  assert.ok(r1.includes('⏳'), '⏳ 不在 row1 内');
-  assert.ok(r1.includes('pendingRemoteCountBySession[session.id]'), '判定键丢失');
-  assert.ok(r1.includes('title="该会话有待确认的弹窗"'), 'title 契约文案丢失');
+// 〔R3-2 修锚至现形态（对齐方案 C 现形态（round-0 演进））：方案 C 折叠头新增组级 ⏳ 角标
+//   （sidebar__group__pending，判定键=组内 pendingCount 聚合）——文件级 `>⏳</span>` 恰 2 处（组级 1 +
+//   会话级 1）；会话级角标（hb10-PERM-05，pendingRemoteCountBySession 判定）恰 1 处于单卡内。
+//   「会话级 ⏳ 恰一处 + 判定键 + title 契约」语义不变，组级独立锚补全文件级计数账目。〕
+check('B2-3 ⏳ 会话级角标恰 1 处于单卡内 + pendingRemoteCountBySession 判定 + title 契约文案（组级角标方案 C 新增，独立锚在岗）', () => {
+  assert.equal(countOccurrences(template, '>⏳</span>'), 2,
+    `⏳ 元素应恰 2 处（组级 1 + 会话级 1），实际 ${countOccurrences(template, '>⏳</span>')}`);
+  assert.equal(countOccurrences(card, '>⏳</span>'), 1, '⏳ 会话级角标应恰 1 处于单卡内');
+  assert.ok(card.includes('pendingRemoteCountBySession[session.id]'), '判定键丢失');
+  assert.ok(card.includes('title="该会话有待确认的弹窗"'), 'title 契约文案丢失');
+  // 组级角标独立锚（方案 C）：判定键=组聚合 pendingCount + 组级 title 契约文案（与会话级 title 相异）。
+  assert.ok(template.includes('class="sidebar__group__pending"'), '组级 ⏳ 角标锚丢失');
+  assert.ok(template.includes('title="该分组有待确认的弹窗"'), '组级 title 契约文案丢失');
 });
 
-console.log('\n=== B2-4 · hover 交换：操作组显现（现行形态=ops 组整组 opacity；时间列恒显） ===');
-// 〔R2-H 处置（2026-11-17）：现行形态=右上操作组 __ops（中断/置顶/删除三钮整组）hover/focus-within
-//   opacity 显隐（0→1），置顶钮/删除钮经 ops 组显现；逐钮 display/width 三件套形态与 hover 时间列隐藏
-//   均从未落盘（现行时间列 row2 恒显）。「hover 显现操作钮」语义按 ops 组现形态照钉（类别 b），
-//   时间列隐藏面 SKIP(slate-debt)（类别 c）。〕
+console.log('\n=== B2-4 · hover 交换：操作组显现（现行形态=ops 组整组 opacity；时间列随方案 C 单卡化移除） ===');
+// 〔R2-H 处置（2026-11-17）→ R4 改述（round-003 复审裁定）：现行形态=右上操作组 __ops（中断/置顶/删除
+//   三钮整组）hover/focus-within opacity 显隐（0→1），置顶钮/删除钮经 ops 组显现；逐钮 display/width
+//   三件套形态从未落盘；时间列随方案 C 单卡化移除（title 提示承载），hover 时间列隐藏原语义无现形态
+//   对应物。「hover 显现操作钮」语义按 ops 组现形态照钉（类别 b），时间列隐藏面 SKIP(slate-debt) 改述
+//   留痕（类别 c）。〕
 
 skipSlate('B2-4a hover 时时间列 display:none',
-  'hover 时间列隐藏从未落盘——现行卡时间列 row2 恒显（UI13 效果图 A 形态），留独立任务（slate 债）');
-check('B2-4b hover 时操作钮显现（现形态：.session-card:hover .session-card__ops opacity 0→1，置顶钮在组内）', () => {
+  'R4 改述（round-003 复审裁定）：时间列随方案 C 单卡化移除，更新时间经卡片 title 提示承载（B2-1b 负向钉覆盖「无时间列残留」）；本钉原语义（hover 时时间列 display:none）无现形态对应物，留痕（slate 债）');
+check('B2-4b hover 时操作钮显现（对齐方案 C 现形态（round-0 演进）：.session-card:hover .session-card__ops opacity 0→1，置顶钮在单卡 ops 组内）', () => {
   const idx = style.indexOf('.session-card:hover .session-card__ops');
   assert.ok(idx > -1, '缺 hover 显现 ops 组规则');
   const blk = style.slice(idx, style.indexOf('}', idx));
   assert.ok(blk.includes('opacity: 1'), 'ops 组 hover 未显现（opacity:1 缺失）');
-  assert.ok(r1.includes('class="session-card__pinbtn"'), '置顶钮不在 row1 ops 组内');
+  assert.ok(card.includes('class="session-card__pinbtn"'), '置顶钮不在单卡 ops 组内');
 });
-check('B2-4c hover 时删除钮显现（现形态：删除钮在 ops 组内，随组 hover 显现）', () => {
+check('B2-4c hover 时删除钮显现（对齐方案 C 现形态（round-0 演进）：删除钮在单卡 ops 组内，随组 hover 显现）', () => {
   const idx = style.indexOf('.session-card:hover .session-card__ops');
   assert.ok(idx > -1, '缺 hover 显现 ops 组规则');
-  assert.ok(r1.includes('class="session-card__delete"'), '删除钮不在 row1 ops 组内');
+  assert.ok(card.includes('class="session-card__delete"'), '删除钮不在单卡 ops 组内');
 });
 
 console.log('\n=== B2-5 · :focus-within 同等交换（键盘路径，裁决 B-C3；现行=ops 组同规则组分支） ===');
@@ -509,15 +545,16 @@ console.log('\n=== B2-5 · :focus-within 同等交换（键盘路径，裁决 B-
 check('B2-5a :focus-within 分支与 hover 并存于 ops 组显现规则组', () => {
   assert.ok(style.includes('.session-card:focus-within .session-card__ops'), '缺 :focus-within ops 组分支');
 });
-// 〔R2-H 处置：删除钮 focus-within 显现半=ops 组分支在岗（修锚至现形态）；时间隐藏并入半=该 CSS 面从未
-//   落盘（B2-4a 同源），SKIP(slate-debt)。〕
-check('B2-5b :focus-within 分支覆盖删除钮显现（现形态：ops 组 focus-within 分支，删除钮在组内）', () => {
+// 〔R2-H 处置 → R4 改述（round-003 复审裁定）：删除钮 focus-within 显现半=ops 组分支在岗（修锚至现形态）；
+//   时间隐藏并入半=该 CSS 面从未落盘（B2-4a 同源），且时间列随方案 C 单卡化移除——SKIP(slate-debt) 理由
+//   改述留痕。〕
+check('B2-5b :focus-within 分支覆盖删除钮显现（对齐方案 C 现形态（round-0 演进）：ops 组 focus-within 分支，删除钮在单卡组内）', () => {
   const idx = style.indexOf('.session-card:focus-within .session-card__ops');
   assert.ok(idx > -1, '缺 :focus-within ops 组分支');
-  assert.ok(r1.includes('class="session-card__delete"'), '删除钮不在 row1 ops 组内');
+  assert.ok(card.includes('class="session-card__delete"'), '删除钮不在单卡 ops 组内');
 });
 skipSlate('B2-5b(时间隐藏半) :focus-within 并入时间隐藏规则组',
-  'hover/:focus-within 时间列隐藏从未落盘（B2-4a 同源，现行时间列恒显）——留独立任务（slate 债）');
+  'R4 改述（round-003 复审裁定）：时间列随方案 C 单卡化移除，title 提示承载（B2-1b 负向钉覆盖；B2-4a 同源）——本钉原语义（:focus-within 并入时间隐藏规则组）无现形态对应物，留痕（slate 债）');
 
 console.log('\n=== B2-6 · 批量态：时间恢复、操作钮不渲染、checkbox 在场 ===');
 
@@ -528,12 +565,16 @@ check('B2-6a 操作钮 v-if 守卫（现形态：ops 组 !batchMode 整组守卫
   assert.equal(countOccurrences(template, 'v-if="!batchMode"'), 1, 'ops 组批量守卫形态漂移');
   assert.equal(countOccurrences(template, 'v-if="!session.transient"'), 1, '置顶钮暂态守卫形态漂移');
 });
-check('B2-6b checkbox 位于 row1 且 checked 接线保留', () => {
-  assert.ok(r1.includes('class="session-card__check"'), 'checkbox 不在 row1 内');
-  assert.ok(r1.includes(':checked="selectedIds.has(session.id)"'), 'checked 绑定丢失');
+check('B2-6b checkbox 挂载点=单卡首子位且 checked 接线保留（对齐方案 C 现形态（round-0 演进））', () => {
+  const chkIdx = card.indexOf('class="session-card__check"');
+  assert.ok(chkIdx > -1, 'checkbox 不在单卡内');
+  // 现挂载点：checkbox 为卡片首子元素（批量模式 v-if 门控），先于状态灯（次序锚=现模板 :480/:492）。
+  const stIdx = card.indexOf('class="session-card__status"');
+  assert.ok(stIdx > chkIdx, `checkbox 应先于状态灯（卡片首子位，chk=${chkIdx}, status=${stIdx}）`);
+  assert.ok(card.includes(':checked="selectedIds.has(session.id)"'), 'checked 绑定丢失');
 });
 skipSlate('B2-6c 批量豁免：hover/:focus-within 隐藏时间后恢复显示（batching 规则组含 focus-within 分支）',
-  '时间列 hover 隐藏面从未落盘（B2-4a 同源），批量恢复规则随之不存在；nav batching 类绑定在岗、无 CSS 消费——留独立任务（slate 债）');
+  'R4 改述（round-003 复审裁定）：时间列随方案 C 单卡化移除，title 提示承载（B2-1b 负向钉覆盖；B2-4a 同源）——批量恢复规则随之无现形态对应物，留痕（slate 债；nav batching 类绑定在岗、无 CSS 消费）');
 
 console.log('\n=== B2-7 · 激活卡强调语言（全组 SKIP(slate-debt)：描边卡语言未落盘，现行=UI13 效果图 A 卡片语言） ===');
 // 〔R2-H 申报跳过（类别 c，2026-11-17）：本组三钉的断言面=描边卡强调语言（基础卡 1px border+radius-sm、
@@ -557,8 +598,8 @@ skipSlate('B2-8 容器三件套绑定（role 三元 / tabindex 0 / aria-label �
 
 // 〔R2-H 处置（混合钉拆两半）：checkbox 点击切换接线半已落盘（修锚至现形态，r1 基座=B2 小节头注）；
 //   aria-checked 随选联动半全史零命中（B2-8 同源），SKIP(slate-debt)。〕
-check('B2-9 checkbox 点击切换接线（现形态：@click.stop toggleSelected 在 row1）', () => {
-  assert.ok(r1.includes('@click.stop="toggleSelected(session.id)"'), 'checkbox 点击切换丢失');
+check('B2-9 checkbox 点击切换接线（对齐方案 C 现形态（round-0 演进）：@click.stop toggleSelected 在单卡内）', () => {
+  assert.ok(card.includes('@click.stop="toggleSelected(session.id)"'), 'checkbox 点击切换丢失');
 });
 skipSlate('B2-9(aria-checked 半) :aria-checked="batchMode ? selectedIds.has(session.id) : undefined"',
   'aria-checked 随选联动全史零命中（git log -S \'aria-checked\' 对 AppSidebar.vue 零提交）——可访问性补齐留独立任务（slate/UI13 债）');
@@ -639,9 +680,9 @@ console.log('\n=== B2-15 · 暂态会话无置顶钮（守卫迁移） ===');
 // 〔R2-H 修钉至现形态（类别 b）：暂态守卫现行=B2-6a 同款拆分形态（置顶钮 v-if="!session.transient"）；
 //   「已置顶恒显」现行载体=pin-mark 常驻标识 v-if="session.pinnedAt != null"（--pinned 双态类修饰形态
 //   未落盘）；旧 session-link 家族 __pinned 静态标识零残留负向钉保留（现形态下恒真，防旧类回潮）。〕
-check('B2-15 置顶钮守卫含 !session.transient（暂态不出现置顶钮）+ 置顶标识随 pinnedAt 双态在场（pin-mark v-if）+ 全文件静态 __pinned 零残留', () => {
+check('B2-15 置顶钮守卫含 !session.transient（暂态不出现置顶钮）+ 置顶标识随 pinnedAt 双态在场（pin-mark v-if，对齐方案 C 现形态（round-0 演进）：单卡切片）+ 全文件静态 __pinned 零残留', () => {
   assert.ok(template.includes('v-if="!session.transient"'), '暂态守卫丢失');
-  assert.ok(r1.includes('class="session-card__pin-mark" v-if="session.pinnedAt != null"'),
+  assert.ok(card.includes('class="session-card__pin-mark" v-if="session.pinnedAt != null"'),
     '置顶标识随 pinnedAt 双态绑定丢失（已置顶恒显前提）');
   assert.equal(countOccurrences(sidebar, 'session-link__pinned'), 0,
     '静态 __pinned 标识仍有残留（同位双 pin）');
@@ -659,20 +700,20 @@ check('B2-19 置顶标识 CSS 现形态：.session-card__pin-mark 块在场且 f
   assert.ok(blk.includes('fill: var(--color-accent)'), 'pin-mark 缺 accent 填充（置顶态语义色）');
 });
 
-console.log('\n=== B2-16 · 项目 chip 渲染（r2） ===');
+console.log('\n=== B2-16 · 项目徽章（16b 债务化；16c 纯函数在岗） ===');
 
 // 〔R2-H 处置（混合钉拆两半，2026-11-17）：chipLabel 函数（含 IM 互斥）全史零命中（git log -S
 //   'chipLabel' 对 AppSidebar.vue 零提交）→ 16a SKIP(slate-debt)；项目徽章面已按现行 __proj pill 落盘
 //   （v-if=workingDir / title=workingDir / 文本=projectLabel(workingDir)）→ 16b 修钉至现形态；
-//   projectLabel import 接线与纯函数行为组（16c）原样在岗。「workingDir 有值出徽章、空值不渲染」语义不变。〕
+//   projectLabel import 接线与纯函数行为组（16c）原样在岗。「workingDir 有值出徽章、空值不渲染」语义不变。
+//   〔R3-2 债务化（对齐方案 C 现形态（round-0 演进））：16b 所钉的卡片级项目徽章 pill 随方案 C 单卡化有意
+//   移除（session-card__proj/projectLabel 对工作区 AppSidebar.vue grep 零命中）——项目归属现经分组头
+//   label/dir title（B1-1c/B1-2d 现形态钉在岗）+ 卡片 title 提示（sessionRowTitle 含 workingDir）承载；
+//   projectLabel 消费转 SessionsPage（B3-3a/3b 现形态钉在岗），纯函数行为组 16c 不变。〕〕
 skipSlate('B2-16a script 接线：chipLabel 存在且消费 projectLabel（workingDir 末段目录名）',
-  'chipLabel 全史零命中（git log -S 零提交），现行模板直连 projectLabel（B2-16b 现形态钉在岗）——IM 互斥 chip 设计留独立任务（slate 债）');
-check('B2-16b 模板项目徽章 pill 接线（现形态：v-if=workingDir / __proj class / title=workingDir / 文本=projectLabel）', () => {
-  assert.ok(r2.includes('v-if="session.workingDir"'), '徽章 v-if 丢失（空值不渲染契约）');
-  assert.ok(r2.includes('class="session-card__proj"'), '徽章 class 丢失');
-  assert.ok(r2.includes(':title="session.workingDir"'), '徽章 title 接线丢失');
-  assert.ok(r2.includes('{{ projectLabel(session.workingDir) }}'), '徽章文本接线丢失');
-});
+  'chipLabel 全史零命中（git log -S 零提交），卡片级 projectLabel 徽章随方案 C 单卡化移除（B2-16b 债务化在案）——IM 互斥 chip 设计留独立任务（slate 债）');
+skipSlate('B2-16b 模板项目徽章 pill 接线（v-if=workingDir / __proj class / title=workingDir / 文本=projectLabel）',
+  '卡片级项目徽章 pill 随方案 C 单卡化有意移除（round-0 演进批次；session-card__proj/projectLabel 对工作区 AppSidebar.vue 零命中）——项目归属经分组头 label/dir title + sessionRowTitle（workingDir 入 title）承载，projectLabel 消费转 SessionsPage（B3-3 在岗），16b 债务化');
 check('B2-16c 行为组：projectLabel 纯函数（正/反斜杠末段 + 空值回退）', () => {
   assert.equal(projectLabel('D:\\work\\proj'), 'proj');
   assert.equal(projectLabel('/home/u/claude-link'), 'claude-link');
@@ -685,11 +726,11 @@ console.log('\n=== B2-17 · chip 互斥与无则不渲染（SKIP(slate-debt)：c
 //   （v-if=workingDir 即「无则不渲染」的现行承载，B2-16b 在岗）。IM chip 落盘时整组改回 check。〕
 
 skipSlate('B2-17a 互斥结构：chip 元素模板恰 1 处（互斥由 chipLabel 单函数 if/return 承载，无双 chip 同现）',
-  'session-link__chip 元素全史零命中（现行徽章=session-card__proj 单源 pill）——互斥结构随 chipLabel 一并留独立任务（slate 债）');
+  'session-link__chip 元素全史零命中（卡片级徽章已随方案 C 单卡化移除，B2-16b 债务化在案）——互斥结构随 chipLabel 一并留独立任务（slate 债）');
 skipSlate('B2-17b IM 判定键=bridgePlatform：wechat→「微信 · 只读」、其余→「飞书 · 只读」，且优先于项目 chip',
   'IM 只读 chip 设计未落盘（模板/script 均无 bridgePlatform 消费）——留独立任务（slate 债）');
 skipSlate('B2-17c 无则不渲染：两源皆空 chipLabel 返回 null（v-if 不渲染空壳）',
-  'chipLabel 不存在（B2-16a 同源）；「无则不渲染」由现行 __proj pill v-if=workingDir 承载（B2-16b 在岗）——null 归一形态留独立任务（slate 债）');
+  'chipLabel 不存在（B2-16a 同源）；卡片级「无则不渲染」承载随方案 C 单卡化移除（B2-16b 债务化在案）——null 归一形态留独立任务（slate 债）');
 
 console.log('\n=== B2-18 · 搜索∩批量∩激活三态叠加（结构钉） ===');
 
@@ -1314,8 +1355,14 @@ check('B5-4c 结构钉（SessionsPage 半，已落盘）：watch 接线齐全—
 });
 skipSlate('B5-4c(AppSidebar 半) watch 选中集自动修剪接线',
   'AppSidebar 选中集自动修剪未落盘（watch getter/守卫/写回四件零出现；SessionsPage 半已落盘 UI13 c4e0ede）——补齐留独立任务（UI 债）');
-check('B5-4d allSelected 判定源不改：仍按 displayedSessions 求值（修剪联动由 selectedIds 写回触发）', () => {
-  assert.ok(sidebar.includes('store.displayedSessions.every((s) => selectedIds.value.has(s.id))'), 'AppSidebar allSelected 判定源漂移');
+// 〔R3-2 修锚至现形态（对齐方案 C 现形态（round-0 演进），P2-1 有意改源）：AppSidebar 批量「全选」只作用
+//   当前可见行——allSelected 判定源 displayedSessions→visibleIds（折叠组隐藏行不计入：不存在时全选框不可达
+//   checked、隐藏行不被静默灌选删库；AppSidebar.vue :170-172 在岗）；SessionsPage 无折叠面，保持
+//   displayedSessions 源不变（原钉语义：修剪联动由 selectedIds 写回触发——该半不改）。「外部删除后选中集
+//   合自动修剪一致」上下文不变，AppSidebar 修剪 watch 缺失仍由 B5-4c(AppSidebar 半) SKIP 申报。〕
+check('B5-4d allSelected 判定源（对齐方案 C 现形态（round-0 演进）：AppSidebar=visibleIds 可见行源（P2-1，含空可见集守卫）；SessionsPage=displayedSessions 源不变）', () => {
+  assert.ok(sidebar.includes('visibleIds.value.length > 0 && visibleIds.value.every((id) => selectedIds.value.has(id))'),
+    'AppSidebar allSelected 应按 visibleIds 可见行求值且含空可见集守卫（P2-1 现形态）');
   assert.ok(sessionsPage.includes('store.displayedSessions.every((s) => selectedIds.value.has(s.id))'), 'SessionsPage allSelected 判定源漂移');
 });
 
