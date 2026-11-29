@@ -157,6 +157,13 @@ function handleSearchClear(evt: Event) {
   // 值非空即 Enter 确认，直接 return 保持过滤；点原生 X / 按 Esc 清除时浏览器已把值置空，
   // 守卫放行走清空逻辑恢复全量列表。
   if ((evt.target as HTMLInputElement).value !== '') return;
+  // P2-7（R1 round-1 审查）：置空前先掐灭挂起的防抖回调——<250ms 内「快输并清空」时，
+  // 过期定时器到期会以旧词 store.searchSessions(q) 把旧搜索态写回 store（searchQuery watch
+  // 再回写本地输入框），清空动作被吞。掐灭后落 null，与卸载清理（onUnmounted）同形态。
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
   searchQuery.value = '';
   store.searchSessions('');
 }
