@@ -117,14 +117,20 @@ function onTranslationRetry(): void {
 }
 
 // 译文独立节流显示（工厂 = use-stream makeThrottle，50ms；与正文各自实例化——互不串流）。
-const { blocks: translatedBlocks } = useTranslationDisplay(computed(() => translationEntry.value?.translationId));
+// T-F2/T-F5（round-002 fix）：translatedCount/shimmerVisible 从 composable 取——translatedCount=
+// completedCount 计划口径（segments.length 会把乱序未回填槽计入，off-by-one）；shimmerVisible
+// 与 TranslationViewport 同公式（status==='translating' && (totalSegments===0 || 前缀未到尾部)，
+// 流未切段时保持占位防跳变）。
+const {
+  blocks: translatedBlocks,
+  translatedCount,
+  shimmerVisible,
+} = useTranslationDisplay(computed(() => translationEntry.value?.translationId));
 function renderTranslatedBlock(block: TranslationDisplayBlock): string {
   return renderMarkdown(block.text, 'static');
 }
-const translatedCount = computed(() => translationEntry.value?.segments.length ?? 0);
 const totalSegments = computed(() => translationEntry.value?.totalSegments ?? 0);
 const remainingSegments = computed(() => Math.max(0, totalSegments.value - translatedCount.value));
-const shimmerVisible = computed(() => translateState.value === 'translating' && remainingSegments.value > 0);
 const shimmerWidth = computed(() => (totalSegments.value === 0 || remainingSegments.value > 1 ? '86%' : '52%'));
 
 // —— 内滚动窗口状态（方案 A）：展开态封顶内滚 + 流式贴底跟随 ——
@@ -226,6 +232,8 @@ watch(open, async (v) => {
         <TranslationChrome
           :state="translateState"
           :showing-translation="showThinkingTranslation"
+          :translated-count="translatedCount"
+          :total-segments="totalSegments"
           @toggle="onTranslationToggle"
           @retry="onTranslationRetry"
         />

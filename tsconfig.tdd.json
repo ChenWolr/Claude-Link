@@ -48,6 +48,8 @@
     "scripts/tdd-chat-ui-parity-structure-verify.ts",
     "scripts/tdd-sidebar-collapse-lightweight-verify.ts",
     "scripts/tdd-skill-probe-recovery-verify.ts",
+    "scripts/tdd-translation-order-throttle-verify.ts",
+    "scripts/tdd-translation-display-instance-verify.ts",
     "src/renderer/env.d.ts"
   ]
 }

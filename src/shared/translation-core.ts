@@ -451,3 +451,67 @@ export function isValidTranslationTarget(value: unknown): value is TranslationTa
   }
   return t.kind === 'stream' || t.kind === 'thinking-stream';
 }
+
+// ── 纯函数：严格连续前缀释放（2026-11-27 P3；渲染层 use-translation-display 消费，契约卷直跑单测）──
+// 解决并发切段乱序返回（concurrency=2 下段 1 先于段 0 完成）与免译段（中文/代码块 T=0 即译完）
+// 在译文底部「空洞拼接 / 中文原段压底」的错位感：translating 态严格只交付 0..k 连续前缀，
+// 第 k+1 段到达时与后方缓冲段按序一次释放；done/error/stopped 全量释放（error 不吞已译段）。
+
+/** 段级译文条目（TranslationStateView.segments 元素同形；独立导出供选择函数签名引用）。 */
+export interface TranslatedSegment {
+  index: number;
+  translated: string | null;
+}
+
+export interface ContiguousSelectionResult {
+  /** 允许交付渲染的有序段落列表。 */
+  released: TranslatedSegment[];
+  /** 严格从 0 开始连续就绪的段数（0..k 共 k+1 段）。 */
+  contiguousCount: number;
+  /** 已完成翻译的总段数（含尚未释放的后方缓冲段，用于进度显示 X/Y）。 */
+  completedCount: number;
+  /** 是否存在因为前方段未就绪而被暂缓显示的后方已译段。 */
+  hasBufferedTail: boolean;
+}
+
+/** 空选择结果（无 entry / 空段快照共用，零分配常量）。 */
+export const EMPTY_CONTIGUOUS_SELECTION: ContiguousSelectionResult = {
+  released: [],
+  contiguousCount: 0,
+  completedCount: 0,
+  hasBufferedTail: false,
+};
+
+/**
+ * 严格连续前缀选择（01 §3.1.1 精确算法）：
+ * 1. byIndex 仅收录 translated.length > 0 的段；completedCount = byIndex.size；
+ * 2. 从 i=0 递增收集严格连续前缀直到第一个缺口（上限 totalSegments>0 ? totalSegments : Infinity）；
+ * 3. released 按 status 分支——translating：released = prefix（绝不跳号提前展示后方段）；
+ *    done / error / stopped：按 index 升序释放全部有效段（error/stopped 不静默吞掉已译段落）；
+ * 4. hasBufferedTail = completedCount > contiguousCount。
+ * 纯函数零副作用（零 Vue/Node 依赖，tsx 直跑单测）；输入段数组顺序无关（内部按 index 归位）。
+ */
+export function selectContiguousPrefixSegments(
+  segments: readonly TranslatedSegment[],
+  status: TranslationStatus,
+  totalSegments: number,
+): ContiguousSelectionResult {
+  const byIndex = new Map<number, TranslatedSegment>();
+  for (const seg of segments) {
+    if (typeof seg?.translated === 'string' && seg.translated.length > 0) byIndex.set(seg.index, seg);
+  }
+  const completedCount = byIndex.size;
+  const limit = totalSegments > 0 ? totalSegments : Infinity;
+  const prefix: TranslatedSegment[] = [];
+  for (let i = 0; i < limit; i++) {
+    const seg = byIndex.get(i);
+    if (!seg) break;
+    prefix.push(seg);
+  }
+  const contiguousCount = prefix.length;
+  const released =
+    status === 'translating'
+      ? prefix
+      : [...byIndex.values()].sort((a, b) => a.index - b.index);
+  return { released, contiguousCount, completedCount, hasBufferedTail: completedCount > contiguousCount };
+}

@@ -154,6 +154,13 @@ export const useTranslationStore = defineStore('translation', () => {
     try {
       const res = await window.claudeLink.translateStart(sessionId, target, sourceText);
       if (!res.ok) {
+        // R2-P2-3（2026-11-28 review round2）：同 key 旧占位在场且未 stopped → 保留其
+        // showingTranslation——确定性拒绝重复发生（流式追译重发/用户重试）不得把用户已切回的
+        // 原文视图闪回译文；旧占位已 stopped → 视为显式重开，回落缺省（opts ?? true）。
+        const oldRejected = byId.value[`rejected:${key}`];
+        const showing = oldRejected && oldRejected.status !== 'stopped'
+          ? oldRejected.showingTranslation
+          : (opts?.showingTranslation ?? true);
         upsertEntry({
           translationId: `rejected:${key}`,
           sessionId,
@@ -162,7 +169,7 @@ export const useTranslationStore = defineStore('translation', () => {
           segments: [],
           totalSegments: 0,
           error: res.error,
-          showingTranslation: opts?.showingTranslation ?? true,
+          showingTranslation: showing,
           lastSource: sourceText,
         });
         return;
@@ -187,6 +194,11 @@ export const useTranslationStore = defineStore('translation', () => {
       writeShowingPersisted(sessionId, res.translationId, opts?.showingTranslation ?? true);
     } catch (err) {
       // invoke 失败（网页桥未连接等）：error 态可重试（01 §5.7「刷新/重连」行）。
+      // R2-P2-3：旧占位 showingTranslation 保留口径同上（res.ok=false 分支注）。
+      const oldRejected = byId.value[`rejected:${key}`];
+      const showing = oldRejected && oldRejected.status !== 'stopped'
+        ? oldRejected.showingTranslation
+        : (opts?.showingTranslation ?? true);
       upsertEntry({
         translationId: `rejected:${key}`,
         sessionId,
@@ -195,22 +207,41 @@ export const useTranslationStore = defineStore('translation', () => {
         segments: [],
         totalSegments: 0,
         error: err instanceof Error ? err.message : '翻译请求失败',
-        showingTranslation: opts?.showingTranslation ?? true,
+        showingTranslation: showing,
         lastSource: sourceText,
       });
     }
   }
 
-  /** STOP：中止 + 回落原文（唯一「中止」路径；缓存与已译段保留）。swap pill 绝不走这里。 */
+  /** STOP：中止 + 回落原文（唯一「中止」路径；缓存与已译段保留）。swap pill 绝不走这里。
+   *  R2-P2-3（2026-11-28 review round2）：rejected:* 占位直接本地收口（主进程查无此 id，IPC 必返
+   *  false——不发无意义调用）；普通条目 translateStop 返回 false（主进程查无此 id，终态事件永不到
+   *  达）或 invoke 抛错（桥断同理）时本地兜底收口 stopped，不停留占位态等 1.3s 追译复活。 */
   async function stop(translationId: string): Promise<void> {
+    if (translationId.startsWith('rejected:')) {
+      const rejectedEntry = byId.value[translationId];
+      if (rejectedEntry) {
+        upsertEntry({ ...rejectedEntry, status: 'stopped', showingTranslation: false });
+      }
+      return;
+    }
     const entry = byId.value[translationId];
     if (entry) {
       upsertEntry({ ...entry, showingTranslation: false });
     }
+    let stopped = false;
     try {
-      await window.claudeLink.translateStop(translationId);
+      stopped = await window.claudeLink.translateStop(translationId);
     } catch {
-      // 中止失败不阻塞 UI：视图已回落原文；主进程终态事件到达后 status 跟随。
+      // invoke 失败（网页桥断开等）与返回 false 同口径：主进程无从收口、终态事件不会到达。
+      stopped = false;
+    }
+    if (!stopped && entry) {
+      // 收口前重读当前条目（IPC 往返窗口内可能有事件写入段数据，避免整对象覆盖回退）。
+      const current = byId.value[translationId];
+      if (current) {
+        upsertEntry({ ...current, status: 'stopped', showingTranslation: false });
+      }
     }
   }
 
@@ -324,7 +355,13 @@ export const useTranslationStore = defineStore('translation', () => {
    */
   async function finalizeStreamTranslation(sessionId: string, messageId: string, finalText: string): Promise<void> {
     const streamEntry = forTarget.value(sessionId, { kind: 'stream' });
-    if (!streamEntry) return;
+    // P2-9（2026-11-27 review round1）：stopped 的流式 entry 不允许被 finalize 复活——回合边界
+    // stop() 只置 stopped 并保留 targetIndex，缺此守卫会在落库迁移时以落库全文重建 message target
+    // entry（外部翻译复活 + showingTranslation 翻回 true 劫持切入译文）。
+    // R3-F3/M-B-1（2026-11-29 round-002 review）：rejected:* 确定性拒绝占位（error 态）同样跳过
+    // 迁移——空文本/超长/无凭据的等价重试大概率再拒，回合结束带落库全文 START 一次零收益；
+    // 重试收敛到用户「重新翻译」，finalize 不自动重试。
+    if (!streamEntry || streamEntry.status === 'stopped' || streamEntry.translationId.startsWith('rejected:')) return;
     const inherited = streamEntry.showingTranslation;
     await start(sessionId, { kind: 'message', messageId }, finalText, { showingTranslation: inherited });
     void restore(sessionId);
@@ -333,7 +370,9 @@ export const useTranslationStore = defineStore('translation', () => {
   /** 思考迁移（thinking-stream → thinking，同法）。 */
   async function finalizeThinkingStreamTranslation(sessionId: string, messageId: string, finalText: string): Promise<void> {
     const streamEntry = forTarget.value(sessionId, { kind: 'thinking-stream' });
-    if (!streamEntry) return;
+    // P2-9（2026-11-27 review round1）：stopped 守卫同形（见 finalizeStreamTranslation 注）。
+    // R3-F3/M-B-1：rejected:* 占位跳过迁移同形（理由见上，确定性拒绝零收益）。
+    if (!streamEntry || streamEntry.status === 'stopped' || streamEntry.translationId.startsWith('rejected:')) return;
     const inherited = streamEntry.showingTranslation;
     await start(sessionId, { kind: 'thinking', messageId }, finalText, { showingTranslation: inherited });
     void restore(sessionId);

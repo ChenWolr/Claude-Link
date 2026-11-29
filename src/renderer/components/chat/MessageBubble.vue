@@ -7,10 +7,12 @@ import { useFileLinkMenuStore } from '../../stores/file-link-menu-store';
 import { enrichMarkdown as vEnrich } from '../../directives/enrich-markdown';
 import { formatDurationClock, formatEndedAt, formatEndedAtMinute, formatSentAt } from '../../../shared/format-duration';
 import { isReasoningReplayApiError } from '../../../shared/upstream-errors';
+import { selectContiguousPrefixSegments } from '../../../shared/translation-core';
 import MessageAttachments from './MessageAttachments.vue';
 import TranslationChrome from './TranslationChrome.vue';
 import TranslationViewport from './TranslationViewport.vue';
 import { useTranslationStore } from '../../stores/translation-store';
+import { useTranslationDisplay } from '../../composables/use-translation-display';
 
 const props = defineProps<{ message: RenderableMessage; exportMode?: boolean; interrupted?: boolean }>();
 
@@ -65,6 +67,29 @@ function onTranslationRetry(): void {
   if (e) void translationStore.retry(e.translationId);
 }
 
+// 进度计数经 use-translation-display 取 translatedCount（直连 entry 不经节流）；复制译文
+// 取值源见下方 finalTranslationText 注（P3-8 终态直拼零节流窗）。
+// T-F2（round-002 fix）：进度计数同源取 composable 的 translatedCount（=completedCount 计划
+// 口径，直连 entry 不经节流；segments.length 会把乱序未回填槽计入，理论 off-by-one）。
+const { translatedCount } = useTranslationDisplay(
+  computed(() => translationEntry.value?.translationId),
+);
+
+// P3-8（2026-11-27 review round1）：done 态终态全文直取 entry 段拼接——displayTranslation 是
+// 50ms 节流投影，done 刚到达的 <50ms 窗口内可能仍缺末段（trailing 尾拍未落），此时点复制会漏段；
+// done 是终态（段集不再变化），直接按 selectContiguousPrefixSegments（终态全量释放口径）同步
+// 拼接零节流窗。translating/error 态不走此源（复制判定只放行 done；error 态视口可见已译段但
+// 复制语义维持 R2「仅 done 复制译文」）。copyTitle 与 copyMessage 同源，防 <50ms 窗内
+// title「复制消息」与实际复制译文分叉。
+const finalTranslationText = computed(() => {
+  const e = translationEntry.value;
+  if (!e || e.status !== 'done') return null;
+  return selectContiguousPrefixSegments(e.segments, e.status, e.totalSegments).released
+    .map((s) => s.translated ?? '')
+    .filter((t) => t !== '')
+    .join('\n\n');
+});
+
 // reasoning_replay（DeepSeek thinking 回传 400）错误气泡：附行动建议。
 // 结构化标记优先（落库路径打标）；老消息无标记时用共享谓词兜底，兼容历史数据。
 const reasoningReplayAdviceVisible = computed(() => {
@@ -118,6 +143,17 @@ function onContentContextMenu(e: MouseEvent): void {
 const copied = ref(false);
 // hb12-CHR-04：复制失败态（复用 copied 的限时反馈机制）。
 const copyFailed = ref(false);
+// P3（2026-11-27 R2）：复制钮 title 三态——失败 > 已复制（.bubble__copy[title='已复制'] 选择器
+// 契约字面保留）> 按当前视图区分「复制译文」（译文视图且 done 且已有可见译文） / 「复制消息」。
+// P3-8（2026-11-27 review round1）：译文非空判定与 copyMessage 同源取 finalTranslationText
+//（终态直取零节流窗），防 <50ms 节流窗内 title 与复制内容分叉。
+const copyTitle = computed(() => {
+  if (copyFailed.value) return '复制失败';
+  if (copied.value) return '已复制';
+  const translatedView =
+    showTranslation.value && translateState.value === 'done' && (finalTranslationText.value ?? '').trim().length > 0;
+  return translatedView ? '复制译文' : '复制消息';
+});
 // UI13-P11（条目 9）：复制反馈 1.2s 计时器句柄组件级收敛——重复点击先清旧 timer（反馈窗口
 // 不叠加），卸载清除（长会话滚动中气泡销毁后 timer 不再触达 reactive 状态）。
 let copyFeedbackTimer: number | null = null;
@@ -135,16 +171,23 @@ onBeforeUnmount(() => {
   }
 });
 async function copyMessage(): Promise<void> {
-  const text = props.message.content;
+  // P3（2026-11-27 R2，01 §3.3.3）：所见即所得——仅「译文视图 + 翻译 done + 译文非空」时复制
+  // 当前所见译文；原文视图 / 译文尚未产出任何段落（translating 前沿未到 / error 无已译段）一律
+  // 回退复制原文 props.message.content（不含 undefined / shimmer 占位 / 半截空洞脏串）。
+  // P3-8（2026-11-27 review round1）：done 态改取 finalTranslationText（entry 段直拼零节流窗）
+  // ——原取 displayTranslation（50ms 节流投影）在 done 刚到达的 <50ms 窗口内漏末段。
+  const activeTranslated =
+    showTranslation.value && translateState.value === 'done' ? (finalTranslationText.value ?? '').trim() : '';
+  const bodyText = activeTranslated || props.message.content;
   const names = attachments.value.map((a) => a.filename);
   const parts: string[] = [];
-  if (text.trim()) parts.push(text);
+  if (bodyText.trim()) parts.push(bodyText);
   if (names.length > 0) parts.push(`[附件] ${names.join('、')}`);
   const out = parts.join('\n');
   if (!out.trim()) return;
   // hb12-CHR-04：复制失败置错误态，不再静默。（SA-2：改走 copyTextToClipboard 统一回退——
   // 网页端非安全上下文 clipboard 为 undefined 时降级 execCommand，仍失败返回 false 进此分支，
-  // 不再是 ?. 链静默无操作。）
+  // 不再是 ?. 链静默无操作。X-E1：绝不裸调浏览器剪贴板 API 直写。）
   const ok = await copyTextToClipboard(out);
   if (!ok) {
     copyFailed.value = true;
@@ -181,6 +224,8 @@ async function copyMessage(): Promise<void> {
           v-if="!exportMode && message.role === 'assistant' && hasContent"
           :state="translateState"
           :showing-translation="showTranslation"
+          :translated-count="translatedCount"
+          :total-segments="translationEntry?.totalSegments ?? 0"
           @toggle="onTranslationToggle"
           @retry="onTranslationRetry"
         />
@@ -226,7 +271,7 @@ async function copyMessage(): Promise<void> {
           v-if="!exportMode && (message.role === 'user' || message.role === 'assistant')"
           type="button"
           class="bubble__copy"
-          :title="copyFailed ? '复制失败' : copied ? '已复制' : '复制消息'"
+          :title="copyTitle"
           @click="copyMessage"
         >
           <svg v-if="!copied" viewBox="0 0 24 24" aria-hidden="true">
@@ -254,7 +299,7 @@ async function copyMessage(): Promise<void> {
           v-if="!exportMode && (message.role === 'user' || message.role === 'assistant')"
           type="button"
           class="bubble__copy"
-          :title="copyFailed ? '复制失败' : copied ? '已复制' : '复制消息'"
+          :title="copyTitle"
           @click="copyMessage"
         >
           <svg v-if="!copied" viewBox="0 0 24 24" aria-hidden="true">
@@ -277,7 +322,7 @@ async function copyMessage(): Promise<void> {
           v-if="!exportMode && (message.role === 'user' || message.role === 'assistant')"
           type="button"
           class="bubble__copy"
-          :title="copyFailed ? '复制失败' : copied ? '已复制' : '复制消息'"
+          :title="copyTitle"
           @click="copyMessage"
         >
           <svg v-if="!copied" viewBox="0 0 24 24" aria-hidden="true">
@@ -293,7 +338,7 @@ async function copyMessage(): Promise<void> {
         <button
           type="button"
           class="bubble__copy"
-          :title="copyFailed ? '复制失败' : copied ? '已复制' : '复制消息'"
+          :title="copyTitle"
           @click="copyMessage"
         >
           <svg v-if="!copied" viewBox="0 0 24 24" aria-hidden="true">

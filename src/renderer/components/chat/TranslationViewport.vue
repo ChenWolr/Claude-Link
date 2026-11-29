@@ -9,10 +9,12 @@
 //    单位：段按 index 独立成块，新块挂载即动画，已译段就地更新文本不重放）；未译余量 shimmer
 //    占位（.tr-shimmer 0.875rem 高圆角条 + 240% 渐变 1.3s 流动，宽度按剩余段数 86%/52%，
 //    原型 :210-211；reduced-motion 停止动画只留静态浅条）。
-//  - 视口约束（契约 P5.5）：max-height 240px（指令收口值；原型 280px，差异已在 01 修订记录
-//    留痕）+ overflow-y auto + 内部滚动 nearBottom<80px 钉底（镜像 MessageList OPT-6）；
-//    挂载即 rAF 钉到最新进度（swap pill 切回译文重挂载场景，原型 :569 同款）；min-height
-//    120px 防原文/译文二选一切换塌陷。
+//  - 视口约束（契约 P5.5；M3 修正 2026-11-28：P3 2026-11-27 拆分后 240px 限高仅 translating
+//    --live 态承载，原「max-height 240px + overflow-y auto」无条件口径已滞后）：--live 态
+//    max-height 240px（指令收口值；原型 280px，差异已在 01 修订记录留痕）+ overflow-y auto +
+//    内部滚动 nearBottom<80px 钉底（镜像 MessageList OPT-6）；done/error/stopped 终态解除硬限高
+//    自然撑开（overflow-y: visible，绝不裁切）；挂载即 rAF 钉到最新进度（swap pill 切回译文
+//    重挂载场景，原型 :569 同款）；min-height 120px 防原文/译文二选一切换塌陷。
 //  - 进度指示：视口顶部 2px 细进度线（translatedSegments/totalSegments 百分比宽）。
 //  - error 态（契约 P5.6）：视口内 danger 横条 + 错误文案；不整块消失（用户须看见失败原因）。
 //    A5（2026-11-23）：横条只含失败原因，重译入口由挂载点行「重新翻译」钮承担，条内不再另设
@@ -31,21 +33,23 @@ const translationStore = useTranslationStore();
 const entry = computed(() => translationStore.byId[props.translationId]);
 
 // 50ms 独立节流文本/段快照（工厂 = use-stream makeThrottle；正文与思考各自实例化互不串流）。
-const { blocks } = useTranslationDisplay(computed(() => props.translationId));
+// P3（2026-11-27）：blocks 经 selectContiguousPrefixSegments 连续前缀释放（translating 态严格
+// 0..k，不空洞拼接）；translatedCount/totalSegments/shimmerVisible 直连 entry（不经节流）——
+// shimmer 新公式 totalSegments===0 || releasedCount < totalSegments，天然紧贴第 k 段下方。
+const { blocks, translatedCount, totalSegments, shimmerVisible } = useTranslationDisplay(
+  computed(() => props.translationId),
+);
 
 const status = computed(() => entry.value?.status ?? 'translating');
 const errorText = computed(() => entry.value?.error ?? '翻译失败');
 
-// 进度：已译段数 / 总段数（segments 仅含已译段——未译段缺席，见 translation-core TranslationStateView）。
-const translatedCount = computed(() => entry.value?.segments.length ?? 0);
-const totalSegments = computed(() => entry.value?.totalSegments ?? 0);
+// 进度：真实后台完成段数 / 总段数。
 const progressPct = computed(() =>
   totalSegments.value > 0 ? Math.round((translatedCount.value / totalSegments.value) * 100) : 0,
 );
 
-// shimmer 占位：仅 translating 且确有未译余量；宽度按剩余段数（原型 :707 同款 86%/52%）。
+// shimmer 宽度按剩余段数（原型 :707 同款 86%/52%）；可见性 = composable 的修正公式。
 const remaining = computed(() => Math.max(0, totalSegments.value - translatedCount.value));
-const shimmerVisible = computed(() => status.value === 'translating' && remaining.value > 0);
 const shimmerWidth = computed(() => (totalSegments.value === 0 || remaining.value > 1 ? '86%' : '52%'));
 
 function renderBlockHtml(block: { text: string }): string {
@@ -105,10 +109,13 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="tr-viewport" data-testid="translation-viewport">
-    <div class="tr-viewport__progress-track" aria-hidden="true">
+    <!-- P3（2026-11-27）：顶部 2px 进度条仅 translating 态显形（--live），终态隐藏。 -->
+    <div class="tr-viewport__progress-track" :class="{ 'tr-viewport__progress-track--live': status === 'translating' }" aria-hidden="true">
       <div class="tr-viewport__progress" :style="{ width: `${progressPct}%` }"></div>
     </div>
-    <div ref="scrollEl" class="tr-viewport__scroll" @scroll.passive="onScroll">
+    <!-- P3（2026-11-27）：--live（仅 translating）保留 240px 内滚 + 贴底防跳动；done/error/stopped
+         解除硬限高自然撑开（与原文 .bubble__content 一致，绝不 overflow:hidden 违背 A1-G2）。 -->
+    <div ref="scrollEl" class="tr-viewport__scroll" :class="{ 'tr-viewport__scroll--live': status === 'translating' }" @scroll.passive="onScroll">
       <div
         v-for="block in blocks"
         :key="block.key"
@@ -126,7 +133,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 防切换塌陷 + 约束收口：max-height 240px（01 修订记录：原型 280px，指令收口 240px）。 */
+/* 防切换塌陷（min-height 120px）。M3 修正 2026-11-28：max-height 240px 限高已迁至
+   .tr-viewport__scroll--live（仅 translating 态内滚，P3 2026-11-27 拆分——终态解除硬限高
+   自然撑开），本规则不再承载 max-height。 */
 .tr-viewport {
   min-height: 120px;
   display: flex;
@@ -136,7 +145,8 @@ onBeforeUnmount(() => {
   word-break: break-word;
 }
 
-/* 视口顶部 2px 细进度线（translatedSegments/totalSegments 百分比宽）。 */
+/* 视口顶部 2px 细进度线（translatedSegments/totalSegments 百分比宽）。
+   P3（2026-11-27）：仅 translating（--live）显形，done/error/stopped 隐藏（opacity: 0）。 */
 .tr-viewport__progress-track {
   flex: none;
   height: 2px;
@@ -144,6 +154,12 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--color-accent) 12%, transparent);
   overflow: hidden;
+  opacity: 0;
+  transition: opacity 0.2s var(--ease-out, ease-out);
+}
+
+.tr-viewport__progress-track--live {
+  opacity: 1;
 }
 
 .tr-viewport__progress {
@@ -153,10 +169,20 @@ onBeforeUnmount(() => {
   transition: width 0.3s var(--ease-out, ease-out);
 }
 
+/* P3（2026-11-27）拆分：默认态（done/error/stopped）解除 240px 硬限高自然撑开——与原文
+   .bubble__content 一致（契约 P3-N5：scrollHeight ≤ clientHeight + 2）；绝不 overflow:hidden
+   违背 A1-G2。 */
 .tr-viewport__scroll {
   flex: 1;
   min-height: 0;
+  max-height: none;
+  overflow-y: visible;
+}
+
+/* --live（仅 translating）：保留 240px 内滚限高 + 贴底滚动，防止翻译进行中页面剧烈跳动。 */
+.tr-viewport__scroll--live {
   max-height: 240px;
+  min-height: 3.2em;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -259,6 +285,10 @@ onBeforeUnmount(() => {
   }
 
   .tr-viewport__progress {
+    transition: none;
+  }
+
+  .tr-viewport__progress-track {
     transition: none;
   }
 }

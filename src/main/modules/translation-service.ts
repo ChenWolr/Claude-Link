@@ -497,9 +497,32 @@ export async function startTranslation(
     // 引擎组仅在 entry 非 running 时重建（探测重排/配置变更不打断进行中 entry——01 §5.2.1）。
     entry.sourceText = sourceText;
     entry.target = target;
-    if (!entry.running) entry.group = group;
+    if (!entry.running) {
+      // P2-11（2026-11-27 review round1）：复用 entry 的历史 failed 段复位 pending——fillSegments
+      // 同 hash 身份保全会原样保留 failed 段对象，runTranslation 只捡 pending 段，不复位则
+      // 「首段失败 → 再 START（流式下一拍追译/用户重开）」既不重译也到不了 done：下方又清掉
+      // error 翻回 translating，渲染层错误条/重试入口消失，且渲染层 selectContiguousPrefixSegments
+      // 因段 0 缺失永久 released=[]（译文空白卡死，违背 02 清单 P3-E2）。复位口径与 retryTranslation
+      // （retryTranslation 一带）一致。
+      // R2-P2-5（2026-11-28 review round2）：复位/粘性清位/group 更新/error 清位统一收口进
+      // !running 门——entry.running === true（在飞批）时仅更新 sourceText/target 并 fillSegments
+      // 追加新段：failed 复位会把在飞批刚判失败的段翻回 pending，与批收尾判定（batch.some failed
+      // → error）互踩成静默重译；error 清位会抹掉在飞段刚写入的失败原因（错误条闪空）；粘性
+      // 清位会丢在飞批的粘性记账。在飞窗口内的并发 START（流式追译）不该触碰这些状态。
+      for (const seg of entry.segments) {
+        if (seg.status === 'failed') seg.status = 'pending';
+      }
+      // error 态复用 = 失败后的重试路径（retryTranslation 同款）：粘性引擎清位从配置序重选健康
+      // 引擎；非 error 态（translating/done/stopped 幂等扩展）不动粘性——done 缓存全命中重开
+      // 不该丢掉已定粘的健康引擎。
+      if (entry.status === 'error') {
+        entry.engineId = undefined;
+        entry.stickyFailStreak = 0;
+      }
+      entry.group = group;
+      entry.error = undefined;
+    }
     newlyDone = fillSegments(entry, sources);
-    entry.error = undefined;
   }
   entry.status = 'translating';
   emitStarted(entry);

@@ -26,6 +26,7 @@ import { filterDraftAttachmentsByQuota, draftQuotaKindFromMime, type DraftQuotaI
 import { taskEtaText } from '../../shared/queue-eta';
 import { resolveQueueDelaySeconds } from '../../shared/queue-config';
 import { setFileLinkWorkspaceRoot } from '../utils/markdown';
+import { createTrailingThrottle } from '../utils/trailing-throttle';
 
 const store = useSessionStore();
 const taskStore = useTaskStore();
@@ -50,63 +51,101 @@ const { displayContent, displayThinking, displayTool } = useStream();
 
 // ── P5（2026-11-19 UI 五点批次）：流式翻译跟随 / 恢复重挂载 / 回合边界投影清理 ──
 
-// 流式增长跟随（01 §5.4-B/C）：stream / thinking-stream entry 在场（用户流式中开过翻译）且
-// 对应流式文本增长时，1.5s 去抖幂等扩展 START（主进程 running 守卫再去重——本处不判增长方向，
-// 流式累加器只增不减）。切回原文期间翻译继续：swap 只切 showingTranslation（纯视图态），
-// 本 watch 只管源文本扩展，译文由主进程后台补齐（原型 imm-note 语义）。
-let streamFollowTimer: ReturnType<typeof setTimeout> | null = null;
-let thinkingFollowTimer: ReturnType<typeof setTimeout> | null = null;
+// P2-9（2026-11-27 review round1）：流式追译「活跃 entry」统一判定——!!entry && status !== 'stopped'。
+// 回合边界 stop() 只置 stopped 并保留 targetIndex（已译段与缓存保留，手点重开零计费），缺 stopped
+// 过滤会让 stopped entry 被下方四处判定视为在译：下一回合流式首帧 1.3s 后自动 START 复活外部翻译
+// 并把 showingTranslation 翻回 true（劫持切入译文）。两 throttle 守卫 + 两 watch 源四处共用本谓词。
+// R2-P2-3（2026-11-28 review round2；配合 R2-P2-4 watch 序同批落地）：再排除 rejected:* 确定性
+// 拒绝占位——空文本/超长/无凭据的 START 每拍重发只会每拍再拒（零 HTTP 但无意义 IPC + 错误横条
+// 反复重挂），改由用户点「重新翻译」。
+function hasActiveStreamTranslation(sid: string | undefined | null, kind: 'stream' | 'thinking-stream'): boolean {
+  const entry = translationStore.forTarget(sid, { kind });
+  return !!entry && entry.status !== 'stopped' && !entry.translationId.startsWith('rejected:');
+}
+
+// 流式增长跟随（01 §5.4-B/C；2026-11-27 P3 01 §3.2 改版）：stream / thinking-stream entry 在场
+//（用户流式中开过翻译）且对应流式文本增长时，幂等扩展 START（主进程 running 守卫再去重——本处
+// 不判增长方向，流式累加器只增不减）。调度由「1.5s 重置式防抖」改为 createTrailingThrottle
+// 周期性 trailing throttle（1300ms）：高频连续 schedule 绝不重置挂起定时器——长流式输出期间
+// 每 1.3s 准时追译一拍（防抖饿死根因消除），流停止后最多 1.3s 尾拍补齐（已译段命中主进程段
+// 缓存零重复计费）。切回原文期间翻译继续：swap 只切 showingTranslation（纯视图态），本 watch
+// 只管源文本扩展，译文由主进程后台补齐（原型 imm-note 语义）。
+// P2-10（2026-11-27 review round1）：回调内文本改读同步的 store.streamingContent/streamingThinking
+// ——displayContent/displayThinking 是 50ms 节流投影，切会话 50ms 窗口内可滞留上一会话文本，
+// 挂起中的追译拍到点会拿 A 的文本去 START B 的 stream entry（跨会话串文根因之二）；
+// streamingContent/streamingThinking 随 switchSession 快照互换同步换装，与 activeSession.id 恒同源。
+const streamFollowThrottle = createTrailingThrottle(() => {
+  const sid = store.activeSession?.id;
+  const text = store.streamingContent;
+  if (!sid || !text.trim()) return;
+  if (!hasActiveStreamTranslation(sid, 'stream')) return;
+  void translationStore.start(sid, { kind: 'stream' }, text);
+}, 1300);
+const thinkingFollowThrottle = createTrailingThrottle(() => {
+  const sid = store.activeSession?.id;
+  const text = store.streamingThinking;
+  if (!sid || !text.trim()) return;
+  if (!hasActiveStreamTranslation(sid, 'thinking-stream')) return;
+  void translationStore.start(sid, { kind: 'thinking-stream' }, text);
+}, 1300);
+// R2-P2-4（2026-11-28 review round2）：切会话即作废两个挂起中的流式追译拍（原后置在切会话
+// 生命周期 watch 内——与流式 watch 重排程存在同 tick 竞争，已前移删除）。**必须 flush:'sync'**：
+// Vue 3.5.38 调度器对同组件 watcher 不按声明序执行（augmentJob 给同组件所有 watcher 统一
+// job.id=instance.uid，queueJob 对同 id 追加式插入 → 同 flush 内按触发到达序跑）——pre flush 的
+// cancel watch 在「翻译事件先入队 stream watch、同 tick 内切会话」时会排在其后，误杀刚对切回
+// 会话重排程的追译拍。sync flush 让取消在 sid 变更瞬间同步生效（先于一切 pre 队列 job，与触发
+// 序无关），此后流式 watch 在 pre flush 的重排程必然存活；回调纯 cancel 零响应式写入，sync 安全。
+// 两个流式 watch 的 sid !== prevSid 分支 cancel 双保险语义不变。
+watch(
+  () => store.activeSession?.id,
+  () => {
+    streamFollowThrottle.cancel();
+    thinkingFollowThrottle.cancel();
+  },
+  { flush: 'sync' },
+);
 watch(
   () => {
     const sid = store.activeSession?.id;
-    return [!!(sid && translationStore.forTarget(sid, { kind: 'stream' })), displayContent.value] as const;
+    return [sid, hasActiveStreamTranslation(sid, 'stream'), displayContent.value] as const;
   },
-  ([entryActive, content]) => {
-    if (streamFollowTimer) {
-      clearTimeout(streamFollowTimer);
-      streamFollowTimer = null;
+  ([sid, entryActive, content], prev) => {
+    // P2-10：跨会话切走（sid !== prevSid）即 cancel——挂起中的追译拍跨过会话切换到点，会以
+    // 「新会话 sid + 旧会话残留文本」发起 START（跨会话串文根因之一，与切会话 watch 双保险）。
+    if (prev && sid !== prev[0]) streamFollowThrottle.cancel();
+    if (!entryActive || !content.trim()) {
+      streamFollowThrottle.cancel();
+      return;
     }
-    if (!entryActive || !content.trim()) return;
-    streamFollowTimer = setTimeout(() => {
-      streamFollowTimer = null;
-      const sid = store.activeSession?.id;
-      const text = displayContent.value;
-      if (!sid || !text.trim()) return;
-      if (!translationStore.forTarget(sid, { kind: 'stream' })) return;
-      void translationStore.start(sid, { kind: 'stream' }, text);
-    }, 1500);
+    streamFollowThrottle.schedule();
   },
 );
 watch(
   () => {
     const sid = store.activeSession?.id;
-    return [!!(sid && translationStore.forTarget(sid, { kind: 'thinking-stream' })), displayThinking.value] as const;
+    return [sid, hasActiveStreamTranslation(sid, 'thinking-stream'), displayThinking.value] as const;
   },
-  ([entryActive, content]) => {
-    if (thinkingFollowTimer) {
-      clearTimeout(thinkingFollowTimer);
-      thinkingFollowTimer = null;
+  ([sid, entryActive, content], prev) => {
+    if (prev && sid !== prev[0]) thinkingFollowThrottle.cancel();
+    if (!entryActive || !content.trim()) {
+      thinkingFollowThrottle.cancel();
+      return;
     }
-    if (!entryActive || !content.trim()) return;
-    thinkingFollowTimer = setTimeout(() => {
-      thinkingFollowTimer = null;
-      const sid = store.activeSession?.id;
-      const text = displayThinking.value;
-      if (!sid || !text.trim()) return;
-      if (!translationStore.forTarget(sid, { kind: 'thinking-stream' })) return;
-      void translationStore.start(sid, { kind: 'thinking-stream' }, text);
-    }, 1500);
+    thinkingFollowThrottle.schedule();
   },
 );
 
 // 回合边界（sending false→true）：上一回合的 stream/thinking-stream entry 已随迁移/回合结束
 // 失效——STOP 置 stopped（缓存与已译段保留，零计费损失）防旧 entry 的徽标/替换视口盖到新
-// 回合流式正文上（stream target 按会话索引、跨回合复用同一 entry）。申报：01 §5.4-B 未列
-// 此行，为新回合边界防串台的必要接线（详见实施报告申报事项）。
+// 回合流式正文上（stream target 按会话索引、跨回合复用同一 entry）。P3（2026-11-27）：停止
+// 翻译同时 cancel 两个跟随 throttle——挂起中的追译拍不应在回合边界后再发起（防泄漏 + 防停止
+// 后复活 START）。申报：01 §5.4-B 未列此行，为新回合边界防串台的必要接线（详见实施报告申报事项）。
 watch(sending, (running, prev) => {
   if (!running || prev) return;
   const sid = store.activeSession?.id;
   if (!sid) return;
+  streamFollowThrottle.cancel();
+  thinkingFollowThrottle.cancel();
   const streamEntry = translationStore.forTarget(sid, { kind: 'stream' });
   if (streamEntry) void translationStore.stop(streamEntry.translationId);
   const thinkingEntry = translationStore.forTarget(sid, { kind: 'thinking-stream' });
@@ -278,6 +317,10 @@ onMounted(async () => {
 watch(
   () => store.activeSession?.id,
   (newId) => {
+    // P2-10（2026-11-27 review round1）→ R2-P2-4（2026-11-28 review round2）修订：两个流式追译
+    // throttle 的切会话 cancel 由上方 flush:'sync' watch 同步先行——同组件 watcher 同 job.id 时
+    // pre 队列按触发到达序，sync watch 完全绕过队列，先于一切 pre job 执行（详见上方 :97-100 注）。
+    // 两个流式 watch 的 sid !== prevSid 分支 cancel 双保险语义不变。
     error.value = null;
     notice.value = null;
     dragActive.value = false;
@@ -291,6 +334,14 @@ watch(
   },
 );
 
+// P4b：删除最后一个会话（删除确认中/页面卸载不触发——activeSession 置 null 只由删除/切走
+// 路径产生）自动回暂态居中草稿态（01 §4.3 watch 分支）。
+watch(
+  () => store.activeSession,
+  (s) => {
+    if (!s && !bridgeLocked.value) void store.startTransientSession();
+  },
+);
 // p3/W2：workingDir 变化（切换会话/更换工作区）时同步 markdown.ts 模块级单例，
 // 相对路径文件链接始终以当前会话工作区为解析基准。
 watch(

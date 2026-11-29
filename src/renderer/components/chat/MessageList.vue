@@ -19,6 +19,7 @@ import { mapFinalTextToTurnStart } from '../../utils/turn-diff-attach';
 import { useSessionStore } from '../../stores/session-store';
 import { useTurnDiffStore, type TurnDiffPatchTarget } from '../../stores/turn-diff-store';
 import { useTranslationStore } from '../../stores/translation-store';
+import { selectContiguousPrefixSegments } from '../../../shared/translation-core';
 import { shouldHidePersistedForStreaming } from '../../../shared/turn-boundary';
 // P4（2026-11-21 批次）：turnFootnote interrupted/error 分支的耗时数字与②气泡脚注同一时钟格式
 // 入口（formatDurationClock 恒 m:ss/H:MM:SS）。本组件无 formatDurationMs 消费（streamTimerText
@@ -344,6 +345,21 @@ const streamTranslateState = computed<'idle' | 'translating' | 'done' | 'error'>
   return 'idle';
 });
 
+// T-F2（round-002 fix）：切换钮进度计数走 completedCount 口径——与 use-translation-display 的
+// translatedCount 同源同参（selectContiguousPrefixSegments(e.segments, e.status, e.totalSegments)，
+// 见该文件 :105），不再用 segments.length（乱序未回填槽会虚计，理论 off-by-one）。
+// 不实例化 use-translation-display 的申报（下述机制背景已随 2026-11-28 N1 私有化失效，见
+// use-translation-display.ts:64-70 注）：其模块级节流表曾闭包绑定「首个调用实例」的 refs，
+// MessageList 为常驻父组件——stop→重译（新 translationId）时本组件实例会先于 TranslationViewport
+// 抢建新 tid 的节流器，令视口 blocks 恒空。私有化后表已移入 composable 实例作用域
+//（use-translation-display.ts:71，各实例各持一份），该机制不复存在；此处维持仅内联同一纯函数
+// 取计数的最小实现不变（详见 round-002/fix-r2-transui-report.md 申报节）。
+const streamTranslatedCount = computed(() => {
+  const e = streamEntry.value;
+  if (!e) return 0;
+  return selectContiguousPrefixSegments(e.segments, e.status, e.totalSegments).completedCount;
+});
+
 // A6：流式切换钮点击路由（同挂载点 A）：未翻译（无 entry / stopped）→ START（源 = 当前流式全文）；
 // translating / done → toggleShowing（切回原文期间原文照常流入，译文在主进程后台继续补齐）。
 // 翻译进行中没有中止入口（用户裁决）；error 态由「重新翻译」钮走 onStreamRetry。
@@ -471,6 +487,8 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
             <TranslationChrome
               :state="streamTranslateState"
               :showing-translation="showStreamTranslation"
+              :translated-count="streamTranslatedCount"
+              :total-segments="streamEntry?.totalSegments ?? 0"
               @toggle="onStreamToggle"
               @retry="onStreamRetry"
             />

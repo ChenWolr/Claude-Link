@@ -12,6 +12,10 @@ const props = defineProps<{
   state: TranslationToggleState;
   /** 当前是否显示译文：true→文案「查看原文」；false→「查看译文」。 */
   showingTranslation: boolean;
+  /** 真实后台完成段数（含尚未释放的后方缓冲段；P3 2026-11-27 进度计数展示，缺省 0）。 */
+  translatedCount?: number;
+  /** 当前切段总数（0 = 未切出段，进度显示「翻译中…」）。 */
+  totalSegments?: number;
 }>();
 
 defineEmits<{ toggle: []; retry: [] }>();
@@ -22,11 +26,24 @@ const titleText = computed(() => {
   if (props.state === 'error') return props.showingTranslation ? '当前显示部分译文；点击查看原文' : '当前显示原文；点击查看译文';
   return props.showingTranslation ? '当前显示译文；点击查看原文' : '当前显示原文；点击查看译文';
 });
+
+// P3（2026-11-27）：translating 态切换胶囊左侧轻量进度文本——totalSegments>0 → 「翻译中 X/Y 段」
+// （X = 真实后台完成数经 Math.min 钳制不越总数；等待第 0 段时也推进，不再僵在 0/5）；
+// totalSegments=0（流未切段）→ 「翻译中…」。其余态不渲染。
+const progressText = computed(() => {
+  if (props.state !== 'translating') return '';
+  const total = props.totalSegments ?? 0;
+  if (total <= 0) return '翻译中…';
+  const done = Math.min(props.translatedCount ?? 0, total);
+  return `翻译中 ${done}/${total} 段`;
+});
 </script>
 
 <template>
-  <!-- display:contents：钮直接参与父级 flex 行布局，swap-pill 的 margin-left:auto 把自己推到行右端。 -->
+  <!-- display:contents：钮直接参与父级 flex 行布局，swap-pill 的 margin-left:auto 把自己推到行右端。
+       P3（2026-11-27）：translating 态在切换胶囊左侧渲染轻量进度文本（tr-chrome__progress）。 -->
   <span class="tr-chrome">
+    <span v-if="state === 'translating'" class="tr-chrome__progress">{{ progressText }}</span>
     <button
       v-if="state === 'error'"
       type="button"
@@ -46,7 +63,7 @@ const titleText = computed(() => {
       :class="{
         'swap-pill--live': state === 'translating',
         'swap-pill--done': state === 'done',
-        'swap-pill--adjacent': state === 'error',
+        'swap-pill--adjacent': state === 'error' || state === 'translating',
       }"
       :aria-pressed="state === 'idle' ? undefined : showingTranslation"
       :title="titleText"
@@ -73,6 +90,22 @@ const titleText = computed(() => {
 <style scoped>
 .tr-chrome {
   display: contents;
+}
+
+/* P3（2026-11-27）：translating 态进度文本（父级 flex 行布局内 flex:none 不收缩，accent-strong
+   与 --live 态胶囊同色系；全部主题语义 token，零硬编码色值）。
+   P3-7（2026-11-27 review round1）：增 margin-left: auto 右锚——与相邻胶囊同占行尾（原缺省
+   居行最左端，与切换胶囊之间隔整条行宽），配 .swap-pill--adjacent（translating 态 pill
+   margin-left:0）紧贴胶囊左侧。 */
+.tr-chrome__progress {
+  flex: none;
+  margin-left: auto;
+  min-width: 0;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--color-accent-strong);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 基础态 = 未翻译：默认灰（原型 .swap-pill，现有规则原样保留）。 */
@@ -179,7 +212,10 @@ const titleText = computed(() => {
   background: color-mix(in srgb, var(--color-danger) 14%, transparent);
 }
 
-/* 失败态里紧跟其后的「查看原文」保持默认灰，抵消 margin-left:auto 与前一钮相邻（间距 = 父行 gap 8px）。 */
+/* 紧邻前元素（error 态「重新翻译」钮 / translating 态进度文本）之后的胶囊让位：抵消基础
+   margin-left:auto 与前一元素相邻（间距 = 父行 gap 8px）。
+   P3-7（2026-11-27 review round1）：判定扩至 translating——进度文本本态自带 margin-left:auto
+   右锚，pill 须 margin-left:0 才能紧贴其右侧成「进度 + 胶囊」行尾簇。 */
 .swap-pill--adjacent {
   margin-left: 0;
 }
