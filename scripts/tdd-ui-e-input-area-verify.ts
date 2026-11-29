@@ -204,6 +204,11 @@ function cssBlock(src: string, selector: string, label: string): string {
 }
 
 const st = readRel('src/renderer/components/chat/SessionToolbar.vue');
+// P4b（2026-11-27 UI plan）迁移裁决：工作空间选择器自 SessionToolbar 上移 ComposerWorkspaceBar
+// 顶栏（SessionToolbar 双挂载收口）——E2-01/E2-04/E2-05/E2-08 的工作空间 pill 各查随之迁锚
+// ComposerWorkspaceBar（类名按迁移后实况：ctl__btn-icon→bar-pill-icon、ctl__btn--warn→bar-pill--warn；
+// 断言语义与口径零放松：同锚 testid、同条件、同裁决值逐字保留）。
+const cwb = readRel('src/renderer/components/chat/ComposerWorkspaceBar.vue');
 const pms = readRel('src/renderer/components/chat/ProviderModelSelector.vue');
 const tls = readRel('src/renderer/components/chat/ThinkingLevelSelector.vue');
 
@@ -211,10 +216,10 @@ const tls = readRel('src/renderer/components/chat/ThinkingLevelSelector.vue');
 check('E2-01 负断言：SessionToolbar 外置图标 ctl__label-icon 全量消失（模板+样式）', () => {
   assert.ok(!st.includes('ctl__label-icon'), 'ctl__label-icon 残留（外置 label 图标未入钮）');
 });
-check('E2-01 工作空间触发钮内含图标 svg（ctl__btn-icon 在钮内）', () => {
-  const tpl = buttonSliceByAnchor(st, 'data-testid="workspace-trigger"', '工作空间触发钮');
+check('E2-01 工作空间触发钮内含图标 svg（bar-pill-icon 在钮内；迁锚 ComposerWorkspaceBar）', () => {
+  const tpl = buttonSliceByAnchor(cwb, 'data-testid="workspace-trigger"', '工作空间触发钮');
   assert.ok(/<svg\b/.test(tpl), '工作空间触发钮内无图标 svg');
-  assert.ok(tpl.includes('ctl__btn-icon'), '工作空间触发钮图标未用 ctl__btn-icon 类');
+  assert.ok(tpl.includes('bar-pill-icon'), '工作空间触发钮图标未用 bar-pill-icon 类');
 });
 check('E2-01 权限触发钮内含图标 svg（ctl__btn-icon 在钮内）', () => {
   const tpl = buttonSliceByAnchor(st, 'data-testid="permission-trigger"', '权限触发钮');
@@ -256,13 +261,13 @@ check('E2-03 model-trigger 保留 accent 描边 + accent 弱底 + accent-strong 
   assert.ok(block.includes('color: var(--color-accent-strong)'), 'accent-strong 文字丢失');
 });
 
-// ── E2-04 未选工作空间 warn 态 ──
-check('E2-04 ① 工作空间钮保留 --warn 类绑定（!activeSession.workingDir 条件）', () => {
-  const tpl = buttonSliceByAnchor(st, 'data-testid="workspace-trigger"', '工作空间触发钮');
-  assert.ok(tpl.includes("'ctl__btn--warn': !activeSession.workingDir"), 'warn 类绑定丢失或条件被改');
+// ── E2-04 未选工作空间 warn 态（P4b 迁锚 ComposerWorkspaceBar：ctl__btn--warn → bar-pill--warn）──
+check('E2-04 ① 工作空间钮保留 --warn 类绑定（!activeSession?.workingDir 条件；迁锚 ComposerWorkspaceBar）', () => {
+  const tpl = buttonSliceByAnchor(cwb, 'data-testid="workspace-trigger"', '工作空间触发钮');
+  assert.ok(tpl.includes("'bar-pill--warn': !activeSession?.workingDir"), 'warn 类绑定丢失或条件被改');
 });
 check('E2-04 ② warn 形态保留：50% 描边 + warn-strong 文字（裁决形态零改动）', () => {
-  const block = cssBlock(st, '.ctl__btn--warn', 'warn 样式');
+  const block = cssBlock(cwb, '.bar-pill--warn', 'warn 样式');
   assert.ok(
     block.includes('color-mix(in srgb, var(--color-warn) 50%'),
     'warn 描边非 50% color-mix（裁决值被动）',
@@ -270,16 +275,16 @@ check('E2-04 ② warn 形态保留：50% 描边 + warn-strong 文字（裁决形
   assert.ok(block.includes('var(--color-warn-strong)'), 'warn-strong 文字色丢失');
 });
 check('E2-04 ③ warn+hover 叠加可辨：--warn:hover 显式走全值 warn 描边（E2-09 自动化侧）', () => {
-  const block = cssBlock(st, '.ctl__btn--warn:hover', 'warn:hover 样式');
+  const block = cssBlock(cwb, '.bar-pill--warn:hover', 'warn:hover 样式');
   assert.ok(block.includes('border-color: var(--color-warn)'), 'warn:hover 描边未走全值 warn');
 });
-check('E2-04 ④ 「未选择」兜底文案 + title 全文逐字保留', () => {
-  const tpl = buttonSliceByAnchor(st, 'data-testid="workspace-trigger"', '工作空间触发钮');
+check('E2-04 ④ 「未选择」兜底文案 + title 全文逐字保留（迁锚 ComposerWorkspaceBar）', () => {
+  const tpl = buttonSliceByAnchor(cwb, 'data-testid="workspace-trigger"', '工作空间触发钮');
   assert.ok(
-    tpl.includes(`:title="activeSession.workingDir ?? '未选择工作空间（运行前必须选择）'"`),
+    tpl.includes(`:title="activeSession?.workingDir ?? '未选择工作空间（运行前必须选择）'"`),
     '工作空间钮 title 全文被动',
   );
-  assert.ok(st.includes(`if (!dir) return '未选择';`), 'workspaceLabel「未选择」兜底丢失');
+  assert.ok(cwb.includes(`if (!dir) return '未选择';`), 'workspaceLabel「未选择」兜底丢失');
 });
 
 // ── E2-05 title 全文逐字 ──
@@ -289,9 +294,9 @@ check('E2-05 权限触发钮 title 全文逐字（跟随全局默认分支 + 运
   assert.ok(tpl.includes('跟随全局默认：'), '权限 title「跟随全局默认」分支丢失');
   assert.ok(tpl.includes('；运行中切换即时生效'), '权限 title 生效时机注记丢失');
 });
-check('E2-05 工作空间钮 title 二态绑定保留（已选=目录全路径 / 未选=全文兜底）', () => {
-  const tpl = buttonSliceByAnchor(st, 'data-testid="workspace-trigger"', '工作空间触发钮');
-  assert.ok(tpl.includes('activeSession.workingDir ?? '), 'title 已选态（目录全路径）绑定丢失');
+check('E2-05 工作空间钮 title 二态绑定保留（已选=目录全路径 / 未选=全文兜底；迁锚 ComposerWorkspaceBar）', () => {
+  const tpl = buttonSliceByAnchor(cwb, 'data-testid="workspace-trigger"', '工作空间触发钮');
+  assert.ok(tpl.includes('activeSession?.workingDir ?? '), 'title 已选态（目录全路径）绑定丢失');
   assert.ok(tpl.includes('未选择工作空间（运行前必须选择）'), 'title 未选态全文丢失');
 });
 
@@ -306,20 +311,21 @@ check('E2-07 .ctl gap 6px 保留（图标与值间距基线）', () => {
   assert.ok(block.includes('gap: 6px'), '.ctl gap 被改');
 });
 
-// ── E2-08 下拉开合链路保留 ──
-check('E2-08 工作空间/权限开合函数与 click-outside 关闭链保留', () => {
-  assert.ok(st.includes('function toggleWorkspaceMenu'), 'toggleWorkspaceMenu 丢失');
+// ── E2-08 下拉开合链路保留（P4b 迁移裁决：工作空间侧迁锚 ComposerWorkspaceBar，权限侧留 SessionToolbar）──
+check('E2-08 工作空间/权限开合函数与 click-outside 关闭链保留（工作空间侧迁锚 ComposerWorkspaceBar）', () => {
+  assert.ok(cwb.includes('function toggleWorkspaceMenu'), 'toggleWorkspaceMenu 丢失');
   assert.ok(st.includes('showPermissionMenu = !showPermissionMenu'), '权限 toggle 语义丢失');
-  const hco = st.slice(st.indexOf('function handleClickOutside'), st.indexOf('onMounted('));
-  assert.ok(hco.includes('showWorkspaceMenu.value = false'), 'click-outside 不再关工作空间菜单');
-  assert.ok(hco.includes('showPermissionMenu.value = false'), 'click-outside 不再关权限菜单');
+  const hcoWb = cwb.slice(cwb.indexOf('function handleClickOutside'), cwb.indexOf('onMounted('));
+  assert.ok(hcoWb.includes('showWorkspaceMenu.value = false'), 'click-outside 不再关工作空间菜单');
+  const hcoSt = st.slice(st.indexOf('function handleClickOutside'), st.indexOf('onMounted('));
+  assert.ok(hcoSt.includes('showPermissionMenu.value = false'), 'click-outside 不再关权限菜单');
 });
-check('E2-08 工作空间菜单内部结构零触碰（选择目录/最近使用/删除/清除）', () => {
-  assert.ok(st.includes('menu__item--accent'), '「📁 选择目录…」菜单项丢失');
-  assert.ok(st.includes('menu__recent-list'), '最近使用列表丢失');
-  assert.ok(st.includes('menu__item--dir'), '目录项丢失');
-  assert.ok(st.includes('menu__row-delete'), '历史删除钮丢失');
-  assert.ok(st.includes('清除工作空间'), '清除工作空间项丢失');
+check('E2-08 工作空间菜单内部结构零触碰（选择目录/最近使用/删除/清除；迁锚 ComposerWorkspaceBar）', () => {
+  assert.ok(cwb.includes('menu__item--accent'), '「📁 选择目录…」菜单项丢失');
+  assert.ok(cwb.includes('menu__recent-list'), '最近使用列表丢失');
+  assert.ok(cwb.includes('menu__item--dir'), '目录项丢失');
+  assert.ok(cwb.includes('menu__row-delete'), '历史删除钮丢失');
+  assert.ok(cwb.includes('清除工作空间'), '清除工作空间项丢失');
 });
 check('E2-08 ThinkingLevelSelector Esc 关菜单链保留（preventDefault 消费）', () => {
   const esc = tls.slice(tls.indexOf('function handleEscape'), tls.indexOf('onMounted('));

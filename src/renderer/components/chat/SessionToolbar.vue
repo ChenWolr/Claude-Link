@@ -1,11 +1,12 @@
 <script setup lang="ts">
-// 会话底部工具栏：上下文占用环 / 工作空间 / 模型 / 思考强度 / 权限 / 添加文件，
-// 发送中追加「中断」按钮（删除会话入口在左侧栏，不在此处）。
-// 按用户要求，所有"会话内容"相关的控件都放在底部（输入区附近），而非顶部。
+// 会话底部工具栏（P4b 方案 C 内卡底栏 c-bar 1:1，经 ChatInput footer-left 插槽注入）：
+// 左组 = + 添加附件 → 权限盾牌 → 上下文占用环；右组 = 模型 + 思考强度联合视觉胶囊
+//（margin-left:auto 推到最右）→ sending 中「长按 1 秒中断」钮（紧邻 ChatInput 34px 圆形
+// 发送钮左侧——sending && !queueEnabled 时发送钮隐藏，中断钮接管同一圆形按钮位）。
+// 工作空间选择器已上移 ComposerWorkspaceBar 顶栏（P4b 迁移裁决：顶栏为唯一工作目录 pill）。
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { useSessionStore } from '../../stores/session-store';
 import { useConfigStore } from '../../stores/config-store';
-import { useFsPickerStore } from '../../stores/fs-picker-store';
 import { useHoldAction } from '../../composables/use-hold-action';
 import ProviderModelSelector from './ProviderModelSelector.vue';
 import ThinkingLevelSelector from './ThinkingLevelSelector.vue';
@@ -23,8 +24,6 @@ const emit = defineEmits<{
 }>();
 
 const sessionStore = useSessionStore();
-// 自绘文件选择器（T3）：选目录不再走主进程原生弹窗，改渲染层 FilePickerDialog 单例。
-const fsPickerStore = useFsPickerStore();
 const activeSession = computed(() => sessionStore.activeSession);
 
 // 问题⑥：中断按钮长按 1 秒防误触——单击不再立即 abort（误触曾硬杀当前回合 + 熔断整个
@@ -49,49 +48,6 @@ const {
 // onBeforeUnmount 不覆盖 v-if 卸载路径）。sending 翻 false 即取消进行中的长按——只取消、
 // 绝不触发 abort（resetHold 幂等：未持有时 no-op；恰逢满时长已完成时清掉 doneTimer 不二次触发）。
 watch(() => props.sending, (v) => { if (!v) resetAbortHold(); });
-
-// 工作空间下拉
-const showWorkspaceMenu = ref(false);
-const workspaceRef = ref<HTMLElement | null>(null);
-
-function toggleWorkspaceMenu(): void {
-  showWorkspaceMenu.value = !showWorkspaceMenu.value;
-  // P2 目录历史跨端同步：打开时现拉一次（订阅链兜底；断线期间错过的推送由此补齐）。
-  if (showWorkspaceMenu.value) void sessionStore.loadRecentWorkspaces();
-}
-
-const workspaceLabel = computed(() => {
-  const dir = activeSession.value?.workingDir;
-  if (!dir) return '未选择';
-  const parts = dir.replace(/\\/g, '/').split('/').filter(Boolean);
-  return parts[parts.length - 1] || dir;
-});
-
-async function pickDirectory() {
-  // 先关下拉再弹自绘选择器（时序与旧原生弹窗一致）；原主进程 handler 内的
-  // addRecentWorkspace 副作用改此处显式调用（通道去重置顶语义，幂等安全）。
-  showWorkspaceMenu.value = false;
-  const r = await fsPickerStore.openFilePicker({ mode: 'directory', title: '选择 Claude Code 运行目录（工作空间）' });
-  if (r && r.kind === 'directory') {
-    await sessionStore.setActiveSessionWorkingDir(r.dir);
-    await window.claudeLink.addRecentWorkspace(r.dir);
-  }
-}
-
-async function chooseRecent(dir: string) {
-  showWorkspaceMenu.value = false;
-  await sessionStore.setActiveSessionWorkingDir(dir);
-}
-
-// 从最近目录历史永久删除一条（只移除历史记录，不影响磁盘目录）。菜单保持展开，便于连续删除多条。
-async function removeRecent(dir: string) {
-  await sessionStore.removeRecentWorkspace(dir);
-}
-
-async function clearWorkspace() {
-  showWorkspaceMenu.value = false;
-  await sessionStore.setActiveSessionWorkingDir(null);
-}
 
 // 权限模式：value 对齐 Claude Code 原生字面值（default/acceptEdits/plan/bypassPermissions），
 // 仅在 SDK 注入时生效；label/desc/icon 仅用于 UI 展示，不影响底层。
@@ -149,16 +105,12 @@ async function onPermissionChange(mode: Session['permissionMode']) {
 
 function handleClickOutside(event: MouseEvent) {
   const target = event.target as Node;
-  if (showWorkspaceMenu.value && workspaceRef.value && !workspaceRef.value.contains(target)) {
-    showWorkspaceMenu.value = false;
-  }
   if (showPermissionMenu.value && permissionRef.value && !permissionRef.value.contains(target)) {
     showPermissionMenu.value = false;
   }
 }
 
 onMounted(() => {
-  sessionStore.loadRecentWorkspaces();
   document.addEventListener('click', handleClickOutside);
 });
 
@@ -169,83 +121,29 @@ onUnmounted(() => {
 
 <template>
   <div v-if="activeSession" class="session-toolbar">
-    <!-- 上下文（真实用量环 + 压缩）：放第一个，圆环自解释，不加文字标签 -->
+    <!-- 左组①：添加文件（方案 C c-bar 左组首位）：只发事件，粘贴/拖放由 ChatPage 容器处理。 -->
     <div class="ctl">
-      <ContextButton :disabled="sending" @compress="emit('compress')" />
-    </div>
-
-    <!-- 工作空间：E2 一体化——图标入钮构成「图标+值」pill（无外置 label、无 caret 下拉指示）；
-         data-testid 供 CDP 结构定位（原 caret 文本定位随 caret 退场）。 -->
-    <div ref="workspaceRef" class="ctl">
       <button
         type="button"
-        data-testid="workspace-trigger"
-        :class="['ctl__btn', { 'ctl__btn--warn': !activeSession.workingDir }]"
+        class="ctl__btn attachment-add-btn"
         :disabled="sending"
-        :title="activeSession.workingDir ?? '未选择工作空间（运行前必须选择）'"
-        @click="toggleWorkspaceMenu()"
+        title="添加文件、图片；也支持粘贴和拖入"
+        @click="emit('addAttachment')"
       >
-        <svg class="ctl__btn-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M3 6l2-2h5l2 2h9v12H3z" />
+        <svg class="ctl__add-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66L9.41 17.41a2 2 0 0 1-2.83-2.83l8.49-8.48" />
         </svg>
-        {{ workspaceLabel }}
       </button>
-      <div v-if="showWorkspaceMenu" class="menu">
-        <button type="button" class="menu__item menu__item--accent" @click="pickDirectory">📁 选择目录…</button>
-        <template v-if="sessionStore.recentWorkspaces.length">
-          <div class="menu__section">最近使用</div>
-          <div class="menu__recent-list">
-            <div
-              v-for="dir in sessionStore.recentWorkspaces"
-              :key="dir"
-              class="menu__row"
-              :class="{ 'menu__row--active': dir === activeSession.workingDir }"
-            >
-              <button
-                type="button"
-                class="menu__item menu__item--dir"
-                :title="dir"
-                @click="chooseRecent(dir)"
-              >
-                {{ dir.replace(/\\/g, '/').split('/').filter(Boolean).slice(-2).join('/') || dir }}
-              </button>
-              <button
-                type="button"
-                class="menu__row-delete"
-                :title="`从历史删除：${dir}`"
-                aria-label="删除目录"
-                @click.stop="removeRecent(dir)"
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-        </template>
-        <button v-if="activeSession.workingDir" type="button" class="menu__item menu__item--muted" @click="clearWorkspace">
-          清除工作空间
-        </button>
-      </div>
     </div>
 
-    <!-- 模型：供应商 × 模型二级级联（向上弹出；整个会话统一当前实际模型）。
-         E2 一体化：图标迁入 ProviderModelSelector 触发钮内（外置 label 图标退场）。 -->
-    <div class="ctl">
-      <ProviderModelSelector />
-    </div>
-
-    <!-- 思考强度：每会话切档（低=快速响应 … 工作流=xhigh+动态编排）；默认跟随全局配置。
-         E2 一体化：图标迁入 ThinkingLevelSelector 触发钮内（外置 label 图标退场）。 -->
-    <div class="ctl">
-      <ThinkingLevelSelector />
-    </div>
-
-    <!-- 权限：触发按钮显示当前模式，点击向上展开卡片面板（图标入钮 + data-testid，同工作空间钮） -->
+    <!-- 左组②：权限：触发按钮显示当前模式，点击向上展开卡片面板（图标入钮 + data-testid） -->
     <div ref="permissionRef" class="ctl">
       <button
         type="button"
         data-testid="permission-trigger"
         class="ctl__btn"
         :title="`本会话 Claude Code 权限模式（${activeSession.permissionMode === null ? `跟随全局默认：${globalDefaultPermissionLabel}` : activePermission.label}）；运行中切换即时生效`"
+        :class="{ 'ctl__btn--warn-bypass': activeSession.permissionMode === 'bypassPermissions' || (activeSession.permissionMode === null && globalDefaultPermissionLabel === '自动模式') }"
         @click="showPermissionMenu = !showPermissionMenu"
       >
         <svg class="ctl__btn-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -287,26 +185,26 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- 添加文件：权限控件右侧，位置固定紧靠权限；只发事件，粘贴/拖放由 ChatPage 容器处理。
-         DOM 序在「中断」之前：中断的 ctl--right(margin-left:auto) 只把自身推到最右，
-         不会把添加文件一起带走（否则发送时添加文件会跑到中断右边）。 -->
+    <!-- 左组③：上下文（真实用量环 + 压缩）：圆环自解释，不加文字标签 -->
     <div class="ctl">
-      <button
-        type="button"
-        class="ctl__btn attachment-add-btn"
-        :disabled="sending"
-        title="添加文件、图片；也支持粘贴和拖入"
-        @click="emit('addAttachment')"
-      >
-        <svg class="ctl__add-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66L9.41 17.41a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-        </svg>
-      </button>
+      <ContextButton :disabled="sending" @compress="emit('compress')" />
     </div>
 
-    <!-- 操作：仅发送中显示中断；ctl--right 推到最右，不影响左侧添加文件位置。
+    <!-- 右组：模型 + 思考强度联合视觉胶囊（方案 C c-grp 右组：margin-left:auto 推到最右，
+         与 ChatInput 34px 圆形发送钮 6px 联合间隙）。
+         模型：供应商 × 模型二级级联（向上弹出；整个会话统一当前实际模型）。
+         思考强度：每会话切档（低=快速响应 … 工作流=xhigh+动态编排）；默认跟随全局配置。
+         E2 一体化：图标在各触发钮内（ProviderModelSelector/ThinkingLevelSelector 自带）。 -->
+    <div class="ctl ctl--capsule">
+      <ProviderModelSelector />
+      <ThinkingLevelSelector />
+    </div>
+
+    <!-- 右组尾：仅发送中显示中断——紧邻 ChatInput 圆形发送钮左侧；
+         sending && !queueEnabled 时 ChatInput 发送钮隐藏（hideSend），本钮接管同一圆形按钮位；
+         sending && queueEnabled 时两者并排（排队消息可正常提交）。
          问题⑥：长按 1 秒才中断（进度填充可视反馈），单击不动作；Esc 急停见 ChatPage。 -->
-    <div v-if="sending" class="ctl ctl--right">
+    <div v-if="sending" class="ctl">
       <button
         type="button"
         class="ctl__btn ctl__btn--abort"
@@ -332,12 +230,12 @@ onUnmounted(() => {
 .session-toolbar {
   display: flex;
   align-items: center;
-  gap: 1rem;
+  /* P4b：经 ChatInput footer-left 注入——水平 padding/宽度由外层 footer 统一约束；
+     左右组间 6px 同形间隙（方案 C c-grp gap；组内 .ctl 仍 6px）。 */
+  gap: 6px;
   flex-wrap: wrap;
-  /* 浮岛内部工具栏行：宽度由外层 .chat-composer 统一约束（与 ChatInput 同宽）。
-     去掉自带背景融入卡片；保留较小上内边距衔接输入行，底部留白收尾。 */
   width: 100%;
-  padding: 6px var(--chat-bottom-pad-x) 10px;
+  padding: 0;
 }
 
 .ctl {
@@ -348,7 +246,9 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.ctl--right {
+/* P4b：右组（模型+思考联合胶囊）margin-left:auto 推到最右——与 ChatInput 圆形发送钮
+   （footer-right）6px 联合间隙；中断钮 v-if 在场时紧随其后（并排），不在场时胶囊贴右。 */
+.ctl--capsule {
   margin-left: auto;
 }
 
@@ -396,15 +296,17 @@ onUnmounted(() => {
   border-color: var(--color-border);
 }
 
-.ctl__btn--warn {
+/* P4b（2026-11-27 UI plan 点4）：bypassPermissions「自动模式 / 完全访问」琥珀警示——
+   选中（本会话显式档或 null 跟随到全局自动档）时琥珀软底 + warn-strong 文字警示；
+   语义全走 --color-warn / --color-warn-strong（零硬编码色，浅深双板自动生效）。
+   hover 排在 .ctl__btn:hover 之后同优先级后写胜出（E2-09 同款叠加可辨手法）。 */
+.ctl__btn--warn-bypass {
   border-color: color-mix(in srgb, var(--color-warn) 50%, transparent);
+  background: color-mix(in srgb, var(--color-warn) 10%, transparent);
   color: var(--color-warn-strong);
 }
 
-/* E2-09：warn 态与 hover 态叠加可辨——显式声明 warn hover 走全值 warn 描边（须排在
-   .ctl__btn:hover 之后，同优先级后写胜出），修掉「hover accent 描边覆盖 warn 描边、
-   文字仍 warn」的异色叠加；hover 反馈与 warn 语义并存。 */
-.ctl__btn--warn:hover {
+.ctl__btn--warn-bypass:hover {
   border-color: var(--color-warn);
 }
 
@@ -417,23 +319,26 @@ onUnmounted(() => {
   position: relative;
   /* 底/边同拼黑 20% 加深：终端深色板下白字 3.91:1<AA（O-2 返工），混合后 ≈5.7:1 过；
      danger 本身仍作色板文字色（不能调色板值，深色主题双向无解）。holding 光环保持纯 danger
-     （比加深后的底亮，按住中可辨）。 */
-  background: color-mix(in srgb, var(--color-danger) 80%, #000000);
-  border-color: color-mix(in srgb, var(--color-danger) 80%, #000000);
-  color: #fff;
+     （比加深后的底亮，按住中可辨）。
+     R2-G1 语义化：底/边/字/进度叠层四色全部走 --color-danger-ink / --color-on-danger-ink
+     （variables.css 派生 token，随色板 danger 覆写自动重算，零硬编码字面）；实测 12 板白字
+     对比度 5.70~11.50:1 全过 AA（读变量值按 WCAG 2.x 计算，最低=终端暗板）。 */
+  background: var(--color-danger-ink);
+  border-color: var(--color-danger-ink);
+  color: var(--color-on-danger-ink);
   font-weight: 700;
 }
 
 /* 问题⑥：长按进度填充——按住时从左向右铺满，满 1s 触发中断。
    计划原配方 color-mix(danger 18%, transparent) 在已是 danger 实底的按钮上不可见，
-   改用白色 30% 半透明叠加保证进度可视（偏差已在实施报告申报）。 */
+   改用白色 30% 半透明叠加保证进度可视（偏差已在实施报告申报；R2-G1 起白色走 on-danger-ink token）。 */
 .ctl__abort-fill {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
   border-radius: inherit; /* 随按钮 --radius-md 圆角裁剪，填充左右不露直角 */
-  background: color-mix(in srgb, #fff 30%, transparent);
+  background: color-mix(in srgb, var(--color-on-danger-ink) 30%, transparent);
   pointer-events: none;
 }
 
@@ -445,122 +350,6 @@ onUnmounted(() => {
 .ctl__btn--abort-holding {
   border-color: var(--color-danger);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-danger) 35%, transparent);
-}
-
-.menu {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 0.25rem);
-  z-index: 100;
-  min-width: 15rem;
-  max-width: 22.5rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-panel);
-  padding: 0.375rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  box-shadow: var(--elevation-3), var(--ring-light);
-}
-
-.menu__item {
-  border: 0;
-  background: transparent;
-  color: var(--color-text);
-  padding: 0.4375rem 0.625rem;
-  font-size: 0.75rem;
-  text-align: left;
-  cursor: pointer;
-  border-radius: var(--radius-sm);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.menu__item:hover {
-  background: var(--color-panel-soft);
-}
-
-.menu__item--accent {
-  color: var(--color-accent-strong);
-  font-weight: 600;
-}
-
-.menu__item--active {
-  color: var(--color-accent-strong);
-}
-
-.menu__item--muted {
-  color: var(--color-text-muted);
-}
-
-.menu__section {
-  padding: 6px 10px 2px;
-  color: var(--color-text-muted);
-  font-size: 0.625rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-/* 最近目录列表：最多展示 4 条，超出滚动（全局滚动条悬停显现）。 */
-.menu__recent-list {
-  max-height: 7rem; /* 4 × 1.75rem 固定行高 */
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-}
-
-.menu__row {
-  display: flex;
-  align-items: center;
-  min-height: 1.75rem;
-  border-radius: var(--radius-sm);
-}
-
-.menu__row:hover {
-  background: var(--color-panel-soft);
-}
-
-.menu__row--active .menu__item--dir {
-  color: var(--color-accent-strong);
-}
-
-.menu__item--dir {
-  flex: 1;
-  min-width: 0;
-  height: 1.75rem;
-  display: flex;
-  align-items: center;
-  padding-top: 0;
-  padding-bottom: 0;
-}
-
-.menu__item--dir,
-.menu__item--dir:hover {
-  background: transparent;
-}
-
-.menu__row-delete {
-  flex-shrink: 0;
-  width: 1.5rem;
-  height: 1.5rem;
-  margin-right: 0.25rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: 0.6875rem;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.menu__row-delete:hover {
-  color: var(--color-danger);
-  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
 }
 
 /* 添加文件按钮内的小图标（回形针），与权限图标同 stroke 风格 */

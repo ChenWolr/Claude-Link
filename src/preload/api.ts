@@ -1,5 +1,5 @@
 // api.ts
-// preload 桥：通过 contextBridge 把 IPC 调用暴露为 window.claudeLink（126 个方法，随下方 ClaudeLinkAPI 接口成员增减同步）。
+// preload 桥：通过 contextBridge 把 IPC 调用暴露为 window.claudeLink（129 个方法，随下方 ClaudeLinkAPI 接口成员增减同步）。
 // 渲染进程 window.claudeLink.xxx() → ipcRenderer.invoke(IPC_CHANNELS.XXX) → ipc-handlers 的对应 handler。
 
 import { ipcRenderer } from 'electron';
@@ -16,6 +16,7 @@ import type { BridgeConfigGetResult, BridgeConfigSaveInput, BridgeBindingView, B
 import type { AppUpdateInfo, AppUpdateState } from '../shared/types/update';
 import { IPC_CHANNELS } from '../shared/constants';
 import type { ChangesListResult, ChangesDiffResult, ChangesOpenResult } from '../shared/types/changes';
+import type { GitBranchListResult, GitBranchMutateResult } from '../shared/git-branch';
 import type { FsListResult, FsMkdirResult, FsRenameResult, FsRootsResult, FsShowResult, FsStatResult, FsTrashResult, ExportTargetRequest, ExportTargetResponse } from '../shared/types/fs-picker';
 // SA-2：回合投影镜像类型的 stalled 字段复用 shared StallInfo（主进程 turn-projection.ts
 // import 同一 shared 类型；type-only，无运行时引入）。
@@ -324,6 +325,10 @@ export interface ClaudeLinkAPI {
   recordInteractionHistory: (input: RecordInteractionHistoryInput) => Promise<void>;
   onContextUpdate: (callback: (payload: ContextStatsPayload) => void) => () => void;
   removeContextListener: () => void;
+  // Git 分支切换器三通道（P4b）：载荷类型在 shared/git-branch.ts（三端共用纯逻辑单源）。
+  listGitBranches: (workingDir: string | null) => Promise<GitBranchListResult>;
+  switchGitBranch: (workingDir: string, branchName: string) => Promise<GitBranchMutateResult>;
+  createGitBranch: (workingDir: string, branchName: string) => Promise<GitBranchMutateResult>;
   listChanges: (workingDir: string | null, touchedPaths: string[]) => Promise<ChangesListResult>;
   getChangeDiff: (workingDir: string | null, path: string, context: number) => Promise<ChangesDiffResult>;
   openChangeFile: (workingDir: string | null, path: string, mode?: 'default' | 'choose') => Promise<ChangesOpenResult>;
@@ -562,6 +567,11 @@ export function createApi(): ClaudeLinkAPI {
       return () => ipcRenderer.off(IPC_CHANNELS.CONTEXT_UPDATE, listener);
     },
     removeContextListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.CONTEXT_UPDATE),
+    listGitBranches: (workingDir) => ipcRenderer.invoke(IPC_CHANNELS.GIT_BRANCH_LIST, workingDir) as Promise<GitBranchListResult>,
+    switchGitBranch: (workingDir, branchName) =>
+      ipcRenderer.invoke(IPC_CHANNELS.GIT_BRANCH_SWITCH, workingDir, branchName) as Promise<GitBranchMutateResult>,
+    createGitBranch: (workingDir, branchName) =>
+      ipcRenderer.invoke(IPC_CHANNELS.GIT_BRANCH_CREATE, workingDir, branchName) as Promise<GitBranchMutateResult>,
     listChanges: (workingDir, touchedPaths) => ipcRenderer.invoke(IPC_CHANNELS.CHANGES_LIST, workingDir, touchedPaths),
     getChangeDiff: (workingDir, path, context) => ipcRenderer.invoke(IPC_CHANNELS.CHANGES_DIFF, workingDir, path, context),
     openChangeFile: (workingDir, path, mode) => ipcRenderer.invoke(IPC_CHANNELS.CHANGES_OPEN_FILE, workingDir, path, mode),

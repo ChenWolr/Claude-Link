@@ -98,7 +98,7 @@ console.log('=== 1) ipc-handlers.ts：ipcMain.handle( → regInvokeHandler( 全�
 // ipcMain.handle( === 0：注释行无该带括号字面。
 check('ipc-handlers.ts ipcMain.handle( 出现次数 === 0', countOccurrences(handlers, 'ipcMain.handle(') === 0,
   `实际 ${countOccurrences(handlers, 'ipcMain.handle(')}`);
-check('ipc-handlers.ts regInvokeHandler( 出现次数 === 96', countOccurrences(handlers, 'regInvokeHandler(') === 96,
+check('ipc-handlers.ts regInvokeHandler( 出现次数 === 99', countOccurrences(handlers, 'regInvokeHandler(') === 99,
   `实际 ${countOccurrences(handlers, 'regInvokeHandler(')}`);
 check('ipc-handlers.ts 从 ./ipc-registry 导入 regInvokeHandler',
   /import\s*\{[^}]*regInvokeHandler[^}]*\}\s*from\s*'\.\/ipc-registry'/.test(handlers));
@@ -449,6 +449,17 @@ check('WEB_CHANNEL_TABLE 含 onTranslationEvent/removeTranslationListener 表项
 check('preload 双成员实现（onTranslationEvent 订阅返回注销句柄 + removeTranslationListener removeAllListeners）',
   preloadApi.includes('onTranslationEvent: (callback) =>') &&
   preloadApi.includes('removeTranslationListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.TRANSLATION_EVENT)'));
+// P4b（2026-11-27 UI plan）：Git 分支三通道显式三字面钉（照 TRANSLATE_* 先例防漂移；
+// 键集完备性由上方 §11.2 双向断言自动覆盖 +3 表键/+3 接口成员，计数 96 -> 99 已同步）。
+check("IPC_CHANNELS 含 GIT_BRANCH_LIST: 'git:listBranches'", ipcConst.includes("GIT_BRANCH_LIST: 'git:listBranches'"));
+check('WEB_CHANNEL_TABLE 含 listGitBranches 表项', webBridge.includes('listGitBranches: IPC_CHANNELS.GIT_BRANCH_LIST'));
+check('ipc-handlers 注册 GIT_BRANCH_LIST handler', handlers.includes('regInvokeHandler(IPC_CHANNELS.GIT_BRANCH_LIST'));
+check("IPC_CHANNELS 含 GIT_BRANCH_SWITCH: 'git:switchBranch'", ipcConst.includes("GIT_BRANCH_SWITCH: 'git:switchBranch'"));
+check('WEB_CHANNEL_TABLE 含 switchGitBranch 表项', webBridge.includes('switchGitBranch: IPC_CHANNELS.GIT_BRANCH_SWITCH'));
+check('ipc-handlers 注册 GIT_BRANCH_SWITCH handler', handlers.includes('regInvokeHandler(IPC_CHANNELS.GIT_BRANCH_SWITCH'));
+check("IPC_CHANNELS 含 GIT_BRANCH_CREATE: 'git:createBranch'", ipcConst.includes("GIT_BRANCH_CREATE: 'git:createBranch'"));
+check('WEB_CHANNEL_TABLE 含 createGitBranch 表项', webBridge.includes('createGitBranch: IPC_CHANNELS.GIT_BRANCH_CREATE'));
+check('ipc-handlers 注册 GIT_BRANCH_CREATE handler', handlers.includes('regInvokeHandler(IPC_CHANNELS.GIT_BRANCH_CREATE'));
 const tableStart = webBridge.indexOf('const WEB_CHANNEL_TABLE');
 const tableEnd = webBridge.indexOf('\n};', tableStart);
 check('web-bridge.ts 含 WEB_CHANNEL_TABLE（Record<keyof ClaudeLinkAPI, string>）',
@@ -631,6 +642,10 @@ check('config-store 从 shared/web-access-protocol 导入 WEB_ACCESS_DEFAULT_POR
 //   不推）+ App.vue 全局订阅/注销 + SessionToolbar 打开下拉现拉兜底。对齐 §7 SESSIONS_CHANGED 写法。
 console.log('=== 13) WORKSPACES_CHANGED：三处同步 + 两处发射 + App.vue/SessionToolbar 消费 ===');
 const sessionToolbar = read('src/renderer/components/chat/SessionToolbar.vue');
+// P4b（2026-11-27）迁移裁决：工作空间选择器上移 ComposerWorkspaceBar 顶栏（SessionToolbar
+// 双挂载收口），§13 的目录钮开合两查随之迁锚 ComposerWorkspaceBar；SessionToolbar 侧加
+// 「零残留」负断言钉住唯一 pill（防止双挂载回归）。
+const composerBar = read('src/renderer/components/chat/ComposerWorkspaceBar.vue');
 check("IPC_CHANNELS 含 WORKSPACES_CHANGED: 'workspaces:changed'",
   ipcTypes.includes("WORKSPACES_CHANGED: 'workspaces:changed'"));
 check('ClaudeLinkAPI 含 onWorkspacesChanged 成员（无参回调 → 反注册函数）',
@@ -668,11 +683,12 @@ check('App.vue 全局订阅 onWorkspacesChanged → sessionStore.loadRecentWorks
 check('App.vue onBeforeUnmount 注销 stopWorkspacesChanged',
   /if\s*\(stopWorkspacesChanged\)\s*stopWorkspacesChanged\(\);/.test(appVue) &&
   appVue.indexOf('onBeforeUnmount(') < appVue.indexOf('stopWorkspacesChanged();'));
-check('SessionToolbar 目录按钮改 toggleWorkspaceMenu()（裸布尔翻转字面移除）',
-  sessionToolbar.includes('@click="toggleWorkspaceMenu()"') &&
-  !sessionToolbar.includes('@click="showWorkspaceMenu = !showWorkspaceMenu"'));
-check('SessionToolbar toggleWorkspaceMenu：打开时现拉 loadRecentWorkspaces（断线错过推送的兜底）',
-  /function toggleWorkspaceMenu\(\): void \{\s*showWorkspaceMenu\.value = !showWorkspaceMenu\.value;\s*(?:\/\/[^\r\n]*\s*)?if \(showWorkspaceMenu\.value\) void sessionStore\.loadRecentWorkspaces\(\);/.test(sessionToolbar));
+check('ComposerWorkspaceBar 顶栏目录按钮 toggleWorkspaceMenu()（裸布尔翻转字面移除；SessionToolbar 双挂载零残留）',
+  composerBar.includes('@click="toggleWorkspaceMenu()"') &&
+  !composerBar.includes('@click="showWorkspaceMenu = !showWorkspaceMenu"') &&
+  !sessionToolbar.includes('toggleWorkspaceMenu'));
+check('ComposerWorkspaceBar toggleWorkspaceMenu：打开时现拉 loadRecentWorkspaces（断线错过推送的兜底）',
+  /function toggleWorkspaceMenu\(\): void \{\s*showWorkspaceMenu\.value = !showWorkspaceMenu\.value;\s*(?:\/\/[^\r\n]*\s*)?if \(showWorkspaceMenu\.value\) void sessionStore\.loadRecentWorkspaces\(\);/.test(composerBar));
 check('ClaudeLinkAPI 成员集含 onWorkspacesChanged / removeWorkspacesListener（apiMembers 抽取闭环，下限断言 ≥100 不变）',
   apiMembers.includes('onWorkspacesChanged') && apiMembers.includes('removeWorkspacesListener') && apiMembers.length >= 100);
 

@@ -30,6 +30,9 @@ import { runProviderModelTest } from './modules/connection-tester';
 import { listRecentWorkspaces, addRecentWorkspace, removeRecentWorkspace, MAX_ENTRIES } from './modules/workspace-history';
 // E4（2026-11-15 eight-issues）：MCP/Skill 项目目录集单一真相源（最近工作区 ∪ 会话 distinct 工作目录，封顶 dirCap）。
 import { listRecentAndSessionProjectDirs } from './modules/project-dir-set';
+// P4b（2026-11-27 UI plan）：Git 分支三通道（listGitBranches/switchGitBranch/createGitBranch）——
+// 分支名校验/非 shell 执行/按仓库串行写锁在模块内（01-实现细节.md §4.1(3)）。
+import { listGitBranches, switchGitBranch, createGitBranch } from './modules/git-branch';
 import { listRoots, listDir, mkdir, statPath, isValidFolderName, renamePath } from './modules/fs-picker';
 import { previewFile } from './modules/fs-preview';
 import type { FsTrashFailure } from '../shared/types/fs-picker';
@@ -243,6 +246,45 @@ export function registerIpcHandlers(mainWindowRef: BrowserWindow): void {
     if (configDir && normDir(configDir) === normDir(dir)) return true;
     return sessionRepo.listSessions().some((s) => (s.workingDir ? normDir(s.workingDir) === normDir(dir) : false));
   };
+  // P4b：Git 分支三通道的 workingDir 白名单（02 §4 P4-E2/E3 主进程防御面）——允许集 =
+  // E4 统一目录源 listRecentAndSessionProjectDirs(20) ∪ 全局默认工作目录 ∪ 会话库全部
+  // workingDir（sessionRepo.listSessions）。normalizeDirKey 归一比较（同 MCP_PROBE project
+  // 分支先例）——防 web-bridge 透传面对任意宿主机路径执行 git checkout。
+  const isGitBranchAllowedDir = (dir: string | null): dir is string => {
+    if (typeof dir !== 'string' || !dir.trim()) return false;
+    // M2：相对路径目录不在白名单语义内（合法 workingDir 均来自目录选择器的绝对路径），
+    // 先于白名单集合构建拒绝（拒绝在先，不触任何目录 IO/git 执行）；Windows 盘符相对路径
+    // 边角（如 'C:'）一并收口。
+    if (!path.isAbsolute(dir)) return false;
+    const knownKeys = new Set(
+      mergeProjectDirs(listRecentAndSessionProjectDirs(20), getConfig().workingDirectory ?? null).map((d) => normalizeDirKey(d.path)),
+    );
+    if (knownKeys.has(normalizeDirKey(dir))) return true;
+    return sessionRepo.listSessions().some((s) => (s.workingDir ? normalizeDirKey(s.workingDir) === normalizeDirKey(dir) : false));
+  };
+
+  // Git 分支三通道（P4b）：先过 isGitBranchAllowedDir 白名单（非法路径直接拒绝不执行，
+  // 防 web 端对任意宿主机路径 git checkout），再调 P4a 模块（模块内分支名校验 + 非 shell
+  // 执行 + 按仓库串行写锁）。目录无效/非仓库/git 缺失在模块内静默降级，不抛错。
+  regInvokeHandler(IPC_CHANNELS.GIT_BRANCH_LIST, async (_event, workingDir: string | null) => {
+    // fix-r2 F2：null 直走模块降级——listGitBranches(null) 返回 {ok:true,isRepo:false,reason:'no-dir'}，
+    // 与模块契约对齐（此前 null 落白名单误判返回 ok:false）。null 在模块内首行即降级返回，
+    // 不触发任何 git 执行，放行不扩大攻击面；非 null 仍必须过白名单。
+    // R4 后M③ 保持现状注记：空串 '' 与 null 契约不对称系有意——'' 属渲染层不可达边角
+    // （渲染链 ComposerWorkspaceBar 以 `activeSession?.workingDir ?? null` 归一传入，正常链路不发空串），
+    // 不特判，'' 落白名单拒绝兜底（isGitBranchAllowedDir 首行 !dir.trim() 判假）。
+    if (workingDir === null) return listGitBranches(null);
+    if (!isGitBranchAllowedDir(workingDir)) return { ok: false, error: '工作目录不在允许列表，无法查询分支' };
+    return listGitBranches(workingDir);
+  });
+  regInvokeHandler(IPC_CHANNELS.GIT_BRANCH_SWITCH, async (_event, workingDir: string | null, branchName: string) => {
+    if (!isGitBranchAllowedDir(workingDir)) return { ok: false, code: 'not-a-repo' as const, error: '工作目录不在允许列表，无法切换分支' };
+    return switchGitBranch(workingDir, typeof branchName === 'string' ? branchName : '');
+  });
+  regInvokeHandler(IPC_CHANNELS.GIT_BRANCH_CREATE, async (_event, workingDir: string | null, branchName: string) => {
+    if (!isGitBranchAllowedDir(workingDir)) return { ok: false, code: 'not-a-repo' as const, error: '工作目录不在允许列表，无法新建分支' };
+    return createGitBranch(workingDir, typeof branchName === 'string' ? branchName : '');
+  });
   regInvokeHandler(IPC_CHANNELS.CHANGES_LIST, async (_event, workingDir: string | null, touchedPaths: string[]) => {
     if (!isBoundWorkingDir(workingDir)) return { ok: false, reason: 'error', message: '工作目录不在允许列表' };
     return listChanges(workingDir, touchedPaths);

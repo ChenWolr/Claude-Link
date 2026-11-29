@@ -1316,6 +1316,9 @@ function testConnectionSurfaceWhitelistContracts(): void {
   // 断言 C：spawn/execFile 文件 ∈ {connection-tester, sdk-backend, changes-panel, cli-detector, mcp/mcp-probe}。
   // （\bexecFile\b 含 import/promisify 形态——cli-detector 经 execFileAsync 调用，字面 execFile( 漏检。）
   // mcp/mcp-probe：MCP 管理计划（2026-10-12）新增 mcp:probe 探活的 stdio spawn + Windows taskkill 树杀（/T /F）。
+  // git-branch（P4b 2026-11-27 登记；fix-round1 P3-11 2026-11-28 移出）：其 git 调用一律复用
+  // changes-panel 的 runGitRaw（零新增子进程面），移出时同步改写其头注去掉 execFile 字面描述，
+  // 本文件正文不再命中本断言正则——白名单回归原集合（断言本身零放松）。
   const processSpawn = /\bspawn\s*\(|\bexecFile\b/;
   const spawnHits = [...sources.entries()].filter(([, src]) => processSpawn.test(src)).map(([file]) => file).sort();
   assert.deepEqual(
@@ -1328,7 +1331,7 @@ function testConnectionSurfaceWhitelistContracts(): void {
       'main/modules/sdk-backend.ts',
       'main/modules/win-tree-kill.ts',
     ],
-    'spawn/execFile 文件超出白名单（连接测试/post-turn 探针/打开方式/CLI 检测/MCP stdio 探活五处外不得新增子进程）',
+    'spawn/execFile 文件超出白名单（连接测试/post-turn 探针/打开方式/CLI 检测/MCP stdio 探活之外不得新增子进程）',
   );
 
   // 断言 D：--setting-sources 隔离参数仅存于 connection-tester 与 shared/post-turn-probe，且两处都在。
@@ -3615,10 +3618,12 @@ function testWorkspaceHistoryRemoveContracts(): void {
   const store = read('../src/renderer/stores/session-store.ts');
   assert.ok(store.includes('async removeRecentWorkspace(dir: string)'), 'session-store 须有 removeRecentWorkspace action');
   assert.ok(store.includes('window.claudeLink.removeRecentWorkspace(dir)'), 'store 须经 window.claudeLink.removeRecentWorkspace 删除');
-  const toolbar = read('../src/renderer/components/chat/SessionToolbar.vue');
-  assert.ok(toolbar.includes('@click.stop="removeRecent(dir)"'), '目录行须有删除按钮（stop 防误选目录）');
-  assert.ok(toolbar.includes('menu__recent-list'), '最近目录须包在滚动容器 menu__recent-list');
-  assert.ok(/max-height:\s*7rem/.test(toolbar) && /overflow-y:\s*auto/.test(toolbar), '最近目录须 4 条封顶 + 溢出滚动');
+  // P4b（2026-11-27 UI plan）迁移裁决：工作空间选择器（含最近目录列表/删除钮/滚动容器）
+  // 自 SessionToolbar 上移 ComposerWorkspaceBar 顶栏——三查锚点随之迁锚（断言字面零放松）。
+  const composerBar = read('../src/renderer/components/chat/ComposerWorkspaceBar.vue');
+  assert.ok(composerBar.includes('@click.stop="removeRecent(dir)"'), '目录行须有删除按钮（stop 防误选目录）');
+  assert.ok(composerBar.includes('menu__recent-list'), '最近目录须包在滚动容器 menu__recent-list');
+  assert.ok(/max-height:\s*7rem/.test(composerBar) && /overflow-y:\s*auto/.test(composerBar), '最近目录须 4 条封顶 + 溢出滚动');
 }
 
 // 占坑同步释放契约（rapid-send 回归钉，2026-09-05）：result 转发后必须同 tick 释放占坑

@@ -27,6 +27,14 @@
   --color-on-success: #FFFFFF; /* success 系实底上的白字（徽标用；success 不随色板恒深底） */
   --color-on-danger: #FFFFFF; /* danger 系实底上的白字（multiselect 激活态等；11 套色板 danger 恒深红） */
 
+  /* 长按中断钮 ink 语义对（R2 审查 G1）：abort 实底/描边 = danger 拼黑 20% 加深（O-2 返工产物，
+     终端暗板白字过 AA），文字与进度叠层走恒白。ink 为派生 token：随 --color-danger 色板覆写自动
+     重算（var 惰性求值），不进 ThemePalette 接口与 apply-theme/ConfigPage 映射（零同步面）。
+     AA 实测（读 THEME_PALETTES 变量值按 WCAG 2.x 计算，2026-11-28）：12 板 + 静态默认白字对比度
+     5.70~11.50:1，最低 5.70:1（terminal-pro 暗板），全部 ≥4.5:1。 */
+  --color-danger-ink: color-mix(in srgb, var(--color-danger) 80%, #000000);
+  --color-on-danger-ink: var(--color-on-danger);
+
   /* 主按钮 ink 语义对（UI 补全 A2 / 00-review-summary K3 裁决）：
      静态默认回退 accent/on-accent（首绘 + 11 套旧板观感=现状）；
      墨石由色板字段覆写为近黑（apply-theme 无条件写入，切板不残留）。 */

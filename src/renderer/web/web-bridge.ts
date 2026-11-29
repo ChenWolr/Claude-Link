@@ -226,6 +226,11 @@ const WEB_CHANNEL_TABLE: Record<keyof ClaudeLinkAPI, string> = {
   recordInteractionHistory: IPC_CHANNELS.INTERACTION_HISTORY_RECORD,
   onContextUpdate: IPC_CHANNELS.CONTEXT_UPDATE,
   removeContextListener: IPC_CHANNELS.CONTEXT_UPDATE,
+  // Git 分支三通道（P4b）：与 ClaudeLinkAPI 严格一一对应，走 JSON invoke（自动经
+  // web-access-protocol 复用现有协议与鉴权）；键集完备性契约由 tdd-web-access-wiring-verify §11.2 钉死。
+  listGitBranches: IPC_CHANNELS.GIT_BRANCH_LIST,
+  switchGitBranch: IPC_CHANNELS.GIT_BRANCH_SWITCH,
+  createGitBranch: IPC_CHANNELS.GIT_BRANCH_CREATE,
   listChanges: IPC_CHANNELS.CHANGES_LIST,
   getChangeDiff: IPC_CHANNELS.CHANGES_DIFF,
   openChangeFile: IPC_CHANNELS.CHANGES_OPEN_FILE,

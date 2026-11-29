@@ -17,6 +17,9 @@ const props = defineProps<{
   commands?: SdkCommand[];
   commandStatus?: CommandSnapshotStatus;
   commandError?: string;
+  // P4b（方案 C 内卡底栏）：sending && !queueEnabled 时隐藏发送钮——SessionToolbar 长按
+  // 中断钮接管同一圆形按钮位；sending && queueEnabled 时两者并排（排队消息可正常提交）。
+  hideSend?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -384,21 +387,38 @@ onUnmounted(() => {
         :value="modelValue"
         :disabled="disabled"
         data-testid="chat-input-textarea"
-        placeholder="输入消息；输入 / 联想命令（↑↓ 选择，回车确认）"
+        placeholder="输入消息；输入 / 调用命令或技能（Shift+Enter 换行）"
         rows="1"
         @keydown="handleKeydown"
         @input="handleInput"
       />
-      <!-- E1（slate-ui-completion-1108-1428）：发送文本后追加 Enter 角标（corner-down-left 语义），
-           纯视觉无新增文案；aria-hidden 装饰性标记——角标语义由按钮自身「发送」承载。
-           testid/:disabled 表达式/@click 逐字保留（CDP 8 处依赖 testid；regression-tests.ts
-           disabled 正则钉同源）。 -->
-      <button type="button" data-testid="chat-send-button" :disabled="disabled || (!modelValue.trim() && !hasAttachments)" @click="submit">
-        发送
-        <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M9 10 4 15l5 5 M20 4v7a4 4 0 0 1-4 4H4" />
-        </svg>
-      </button>
+    </div>
+    <!-- P4b（方案 C 内卡底栏 c-bar 1:1）：footer 双插槽——footer-left 由 ChatPage 注入
+         SessionToolbar（左组 附件/权限/上下文 + 右组 模型思考联合胶囊 + sending 中断钮），
+         发送钮居底栏最右。sending && !queueEnabled（hideSend）时发送钮隐藏、SessionToolbar
+         长按中断钮接管同一圆形按钮位；sending && queueEnabled 时两者并排（排队可正常提交）。 -->
+    <div class="chat-input__footer">
+      <div class="chat-input__footer-left"><slot name="footer-left" /></div>
+      <div class="chat-input__footer-right"><slot name="footer-right" />
+        <!-- E1（slate-ui-completion）：发送钮——P4b 方案 C 改 34×34px 圆形向上箭头（原型
+             c-send 1:1）；「发送」语义由 aria-label/title 承载（圆形钮不放文本节点）；
+             testid/:disabled 表达式/@click 逐字保留（CDP 8 处依赖 testid；regression-tests.ts
+             disabled 正则钉同源）。v-show 隐藏不卸载（保 DOM 结构稳定，中断钮同位接管）。 -->
+        <button
+          type="button"
+          data-testid="chat-send-button"
+          class="chat-input__send"
+          v-show="!hideSend"
+          :disabled="disabled || (!modelValue.trim() && !hasAttachments)"
+          aria-label="发送"
+          title="发送（Enter）；Shift+Enter 换行"
+          @click="submit"
+        >
+          <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 19V5 M5 12l7-7 7 7" />
+          </svg>
+        </button>
+      </div>
     </div>
   </div>
 </template>
@@ -521,16 +541,39 @@ onUnmounted(() => {
   /* 浮岛内部输入行：宽度与 padding 由外层 .chat-composer 统一约束（两行天然同宽，
      规避历史上 max-width≠width 导致的错位）。去掉自带背景与 border-top，融入卡片。 */
   width: 100%;
-  /* 底部 padding 收窄到 8px，缩短与下方工具栏（工作空间/模型/权限）的间距。 */
+  /* 底部 padding 收窄到 8px，缩短与下方底栏（footer）的间距。 */
   padding: 16px var(--chat-bottom-pad-x) 8px;
+}
+
+/* P4b（方案 C 内卡底栏 c-bar 1:1）：footer 左右两栏——左栏注入 SessionToolbar（flex:1
+   吃满，右组胶囊 margin-left:auto 推到最右），右栏为发送钮；栏间 6px 联合间隙（c-grp gap）。 */
+.chat-input__footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--chat-bottom-pad-x) 6px;
+}
+
+.chat-input__footer-left {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.chat-input__footer-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 textarea {
   min-width: 0;
   flex: 1;
-  border: 1px solid var(--color-border);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
-  background: var(--color-panel-soft);
+  background: transparent;
   color: var(--color-text);
   padding: 10px 14px;
   resize: none;
@@ -547,21 +590,23 @@ textarea {
 }
 
 /* E1：发送钮 ink 化——底/字走 A2 ink 语义对（墨石近黑/白，11 套旧板经 variables.css
-   回退 accent/on-accent，观感与改版前一致）；不再挂 box-shadow: var(--ring-light-accent)，
-   该 inset 暗边语义属「强调色表面」（variables.css），ink 近黑表面无高光需求且原型 .send
-   亦无。聚焦环不在此声明（main.css 全局 button:focus-visible 2px accent outline 承担），
-   本块不得加 outline:none。 */
+   回退 accent/on-accent，观感与改版前一致）；P4b 方案 C 圆形化（原型 c-send 1:1）：
+   34×34px 圆形向上箭头。不再挂 box-shadow: var(--ring-light-accent)，该 inset 暗边语义属
+   「强调色表面」（variables.css），ink 近黑表面无高光需求且原型 .send 亦无。聚焦环不在此
+   声明（main.css 全局 button:focus-visible 2px accent outline 承担），本块不得加 outline:none。 */
 button {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  align-self: flex-end;
+  justify-content: center;
+  padding: 0;
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: 50%;
   background: var(--color-btn-ink);
   color: var(--color-on-btn-ink);
-  padding: 10px 20px;
-  font-weight: 700;
+  cursor: pointer;
   transition: filter var(--duration-fast) var(--ease-out);
 }
 
@@ -576,10 +621,11 @@ button:disabled {
   opacity: 0.5;
 }
 
-/* Enter 角标：stroke 随 currentColor 走钮字色（ink 对），0.875rem 与钮字号同档。 */
+/* P4b：向上箭头发送图标——stroke 随 currentColor 走钮字色（ink 对），1rem 与原型 c-send
+   16px 同档；aria-hidden 装饰性（发送语义由按钮 aria-label「发送」承载）。 */
 .send-icon {
-  width: 0.875rem;
-  height: 0.875rem;
+  width: 1rem;
+  height: 1rem;
   fill: none;
   stroke: currentColor;
   stroke-width: 2;

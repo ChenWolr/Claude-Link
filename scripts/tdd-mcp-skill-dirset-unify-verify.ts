@@ -10,7 +10,7 @@
 //   组2 行为退化输入（E4-03）：⑥ 空集→[]（组合后仅默认目录）；⑦ 三来源全同→恰 1 条；
 //        ⑧ 大小写/斜杠/尾分隔符变体→归一单条。
 //   组3 结构钉（E4-01 单一真相源）：⑨ 两文件同 import 符号；⑩ SKILL handler 换源零内联残留；
-//        ⑪ MCP_SNAPSHOT_GET deps 换源；⑫ 白名单四处换源 + mergeProjectDirs(listRecentWorkspaces(
+//        ⑪ MCP_SNAPSHOT_GET deps 换源；⑫ 白名单五处换源 + mergeProjectDirs(listRecentWorkspaces(
 //        零残留；⑬ index.ts getProjectSkillDirs 换源 + 默认目录 concat 尾巴；⑭ 负向钉无第二处
 //        拼装（listRecentWorkingDirs( 调用点恰 2 文件；listRecentWorkingDirs(20 旧形态零出现）；
 //        ⑮ E4-S1 回填钉（见下方申报）。
@@ -332,20 +332,23 @@ try {
     check('⑪', 'E4-01 MCP_SNAPSHOT_GET deps 换源：recentWorkspaces=统一函数(20) + defaultWorkingDir 独立传参保留', sub.length === 0, sub.join('; '));
   }
 
-  // ⑫ 白名单四处换源 + 零残留（ask 第 3 条）：mergeProjectDirs(listRecentAndSessionProjectDirs(20)
-  //    代码行恰 4 处（probe scoped / probe single / write scoped / export scoped；注释行不计——
+  // ⑫ 白名单五处换源 + 零残留（ask 第 3 条）：mergeProjectDirs(listRecentAndSessionProjectDirs(20)
+  //    代码行恰 5 处（probe scoped / probe single / write scoped / export scoped；注释行不计——
   //    机理注释可提及新形态）；旧 mergeProjectDirs(listRecentWorkspaces( 形态全文件零出现
   //    （含注释——负钉以全文件为面）。
+  //    计数来历：2026-11-27 ui-skill 批次新增第 5 处 = P4b Git 分支白名单 helper
+  //    isGitBranchAllowedDir（ipc-handlers.ts，同范式；非 SKILL_PROJECT_DIRS_GET——其 §2.2.3
+  //    白名单用统一函数+手工并集，不产 mergeProjectDirs 新形态代码行，编排器指令归因有误已申报）。
   {
     const handlers = readRel('src/main/ipc-handlers.ts');
     const codeLines = handlers.split(/\r?\n/).filter((l) => !l.trim().startsWith('//'));
     const codeText = codeLines.join('\n');
     const sub: string[] = [];
     const newFormCount = (codeText.match(/mergeProjectDirs\(listRecentAndSessionProjectDirs\(20\)/g) ?? []).length;
-    if (newFormCount !== 4) sub.push(`白名单四处应恰 4 处 mergeProjectDirs(listRecentAndSessionProjectDirs(20)（代码行），实际 ${newFormCount}`);
+    if (newFormCount !== 5) sub.push(`白名单五处应恰 5 处 mergeProjectDirs(listRecentAndSessionProjectDirs(20)（代码行），实际 ${newFormCount}`);
     if (handlers.includes('mergeProjectDirs(listRecentWorkspaces('))
-      sub.push('旧 mergeProjectDirs(listRecentWorkspaces( 形态残留（白名单四处零残留要求，含注释）');
-    check('⑫', 'E4-01 白名单四处换源：新形态代码行恰 4 处 + 旧 mergeProjectDirs(listRecentWorkspaces( 全文件零残留', sub.length === 0, sub.join('; '));
+      sub.push('旧 mergeProjectDirs(listRecentWorkspaces( 形态残留（白名单五处零残留要求，含注释）');
+    check('⑫', 'E4-01 白名单五处换源：新形态代码行恰 5 处 + 旧 mergeProjectDirs(listRecentWorkspaces( 全文件零残留', sub.length === 0, sub.join('; '));
   }
 
   // ⑬ index.ts getProjectSkillDirs 换源 + 默认目录 concat 尾巴（判重按全集 normalizeDirKey 比对，

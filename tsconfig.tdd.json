@@ -50,6 +50,7 @@
     "scripts/tdd-skill-probe-recovery-verify.ts",
     "scripts/tdd-translation-order-throttle-verify.ts",
     "scripts/tdd-git-branch-core-verify.ts",
+    "scripts/tdd-composer-git-branch-verify.ts",
     "scripts/tdd-translation-display-instance-verify.ts",
     "src/renderer/env.d.ts"
   ]

@@ -156,6 +156,14 @@ export const IPC_CHANNELS = {
   // 会话改动面板：列出 workingDir 的 git 改动 + 按需取单文件 diff（不抓快照，按需 git diff）。
   CHANGES_LIST: 'changes:list',
   CHANGES_DIFF: 'changes:diff',
+  // Git 分支切换器三通道（2026-11-27 UI plan P4b；01-实现细节.md §4.1(4)）：
+  // LIST=列本地分支（目录无效/非仓库/git 缺失均静默降级 ok:true+isRepo:false，不报错）；
+  // SWITCH=checkout 既有分支；CREATE=checkout -b 新建并切换。workingDir 白名单校验在
+  // ipc-handlers isGitBranchAllowedDir（E4 统一目录源 ∪ 默认目录 ∪ 会话库）——防 web 端
+  // 对任意宿主机路径执行 git checkout。载荷类型在 shared/git-branch.ts（三端共用纯逻辑单源）。
+  GIT_BRANCH_LIST: 'git:listBranches',
+  GIT_BRANCH_SWITCH: 'git:switchBranch',
+  GIT_BRANCH_CREATE: 'git:createBranch',
   // 点文件「打开」：shell.openPath 用系统默认程序打开，失败时 Windows 降级弹「打开方式」对话框（仓库根解析 + 越界守卫，绝不 resolve(workingDir, rel)）。
   CHANGES_OPEN_FILE: 'changes:openFile',
   // 轮末文件改动（turn-diff，docs/plans/2026-10-26-turn-file-changes-diff-and-web-changes-fix-plan §3.4）：

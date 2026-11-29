@@ -163,9 +163,11 @@ async function main(): Promise<void> {
   check('preload 不再暴露工作空间选目录方法（T3 已删）', !preloadSrc.includes('pick' + 'WorkspaceDir'));
   check('preload 不再暴露附件原生选择方法（T4 已删）', !preloadSrc.includes('pick' + 'Attachments'));
   check('preload 暴露附件路径暂存方法（T4）', preloadSrc.includes('stageAttachmentPaths:'));
-  const toolbarSrc = read('src/renderer/components/chat/SessionToolbar.vue');
+  // P4b（2026-11-27 UI plan）迁移裁决：工作空间选择器自 SessionToolbar 上移 ComposerWorkspaceBar
+  // 顶栏（SessionToolbar 双挂载收口）——本查锚点随之迁锚 ComposerWorkspaceBar（断言本身零放松）。
+  const composerBarSrc = read('src/renderer/components/chat/ComposerWorkspaceBar.vue');
   const bridgeSrc = read('src/renderer/components/config/BridgeSettings.vue');
-  check('SessionToolbar/BridgeSettings 选目录入口已改自绘 openFilePicker', toolbarSrc.includes('openFilePicker') && bridgeSrc.includes('openFilePicker'));
+  check('ComposerWorkspaceBar/BridgeSettings 选目录入口已改自绘 openFilePicker', composerBarSrc.includes('openFilePicker') && bridgeSrc.includes('openFilePicker'));
   const handlersSrc = read('src/main/ipc-handlers.ts');
   check('附件路径暂存 handler 注册（T4 stagePaths）', handlersSrc.includes('IPC_CHANNELS.ATTACHMENT_STAGE_PATHS'));
   for (const [chan, arg] of [['FS_LIST_ROOTS', ''], ['FS_LIST_DIR', 'target'], ['FS_MKDIR', 'parent'], ['FS_STAT', 'p']] as const) {

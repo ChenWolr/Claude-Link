@@ -19,6 +19,8 @@ import MessageList from '../components/chat/MessageList.vue';
 import ChatInput from '../components/chat/ChatInput.vue';
 import TurnTimer from '../components/chat/TurnTimer.vue';
 import SessionToolbar from '../components/chat/SessionToolbar.vue';
+import ComposerWorkspaceBar from '../components/chat/ComposerWorkspaceBar.vue';
+import { useChangesStore } from '../stores/changes-store';
 import AttachmentDraftList from '../components/chat/AttachmentDraftList.vue';
 import ExportImageOverlay from '../components/chat/ExportImageOverlay.vue';
 import type { ChatSendPayload, AttachmentSummary } from '../../shared/types/attachment';
@@ -36,6 +38,8 @@ const planStore = useClaudePlanStore();
 const commandStore = useCommandStore();
 const fsPickerStore = useFsPickerStore();
 const translationStore = useTranslationStore();
+// P4b：分支切换联动右侧文件改动面板（在场才刷新，见 refreshChangesOnBranchSwitched）。
+const changesStore = useChangesStore();
 const { sending, error, lastFailedBySession, sendMessage, abort } = useChat();
 // 当前会话最近一次【失败】的 user 消息（按会话隔离）：error 置位时抓取，重新编辑据此恢复到主草稿。
 const lastFailedCurrent = computed(() => {
@@ -216,6 +220,42 @@ const queueStatusLine = computed<QueueStripLine | null>(() => {
 // 输入区与工具栏、仅展示提示；解绑/退出登录后 SESSION_LIST 重拉即自动恢复。
 const bridgeLocked = computed(() => store.activeSession?.bridgePlatform != null);
 const bridgePlatformLabel = computed(() => (store.activeSession?.bridgePlatform === 'wechat' ? '微信' : '飞书'));
+// P4b（01 §4.3）：新会话居中态——单容器条件类（严禁 v-if/v-else 双份挂载 ChatInput）。
+// 首条消息提交瞬间 sending 翻 true / messages 翻 1，isCenteredEmpty 翻 false，同一会话框
+// 实例不卸载重挂（保焦点/IME 组合态/内部弹窗状态），平滑落底。
+// P2-13：叠加 !store.messagesLoading——切入有历史会话的 IPC 往返窗口内 messages 已清空但
+// 历史未回包，此窗口不得瞬翻居中空态（否则会话框跳屏中央闪欢迎页再弹回）。
+const isCenteredEmpty = computed(() =>
+  !bridgeLocked.value
+  && store.messages.length === 0
+  && !sending.value
+  && !displayContent.value
+  && !displayThinking.value
+  && !displayTool.value
+  && !store.messagesLoading
+);
+
+// P4b：无活跃会话（首次启动零历史/删除最后一个会话后）自动进入暂态会话——无需用户点击
+// 「新建会话」即可直接居中打字（01 §4.3）。暂态会话为零落库草稿，startTransientSession
+// 原地复用已有暂态（幂等，重复调用不重复创建）。
+function ensureTransientSession(): void {
+  if (!store.activeSession) void store.startTransientSession();
+}
+
+// P4b：分支切换联动右侧文件改动面板——changesStore 已在场（右栏改动 Tab 挂载 ChangesPanel）
+// 时 refresh(true) 强制重拉（invalidateDiffs 绕过 F-5 同源守卫——分支已真实切换，旧列表与
+// diff 缓存失效）；右栏不在场时 store 自身 watch 已覆盖。
+function refreshChangesOnBranchSwitched(): void {
+  void changesStore.refresh(true);
+}
+
+// P4b：居中欢迎抬头的当前目录摘要（纯展示；null 显示「未选择工作目录」）。
+const activeWorkingDirSummary = computed(() => {
+  const dir = store.activeSession?.workingDir;
+  if (!dir) return '未选择工作目录';
+  const parts = dir.replace(/\\/g, '/').split('/').filter(Boolean);
+  return `当前目录：${parts.slice(-2).join('/') || dir}`;
+});
 const draftText = computed<string>({
   get: () => (activeSessionId.value ? draftStore.getText(activeSessionId.value) : ''),
   set: (v) => {
@@ -251,6 +291,8 @@ function escConsumerOpen(): boolean {
   if (filePreviewStore.open) return true;
   if (document.querySelector('.slash-menu')) return true;
   if (document.querySelector('.menu, .perm-menu, .tl-menu, .cascade')) return true;
+  // P4b：Git 分支弹出层并入菜单探测（原选择器子串保留在前一行——hold-abort Section D 零冲突）。
+  if (document.querySelector('.git-branch-menu')) return true;
   if (document.querySelector('.export-overlay')) return true;
   // F1（活动面板组）：后台任务输出弹窗在场时 Esc 归弹窗（弹窗自身 Esc 分支关闭+焦点还原
   // 并 preventDefault 是第一道让位），此处 DOM 探测为第二道兜底——覆盖两 window 监听注册
@@ -283,6 +325,8 @@ onMounted(async () => {
   await store.loadSessions();
   // 「网页访问」P1-5：列表就绪后恢复 web 上次的 active 会话（桌面模式内部 no-op）。
   await store.restoreWebActiveSession();
+  // P4b：无会话（零历史/全部删除）自动进暂态居中可输入（01 §4.3）。
+  ensureTransientSession();
   // p3/W2：markdown 文件链接解析基准挂载即同步一次（会话恢复后才准）；暂态会话 workingDir
   // 可能 null → 传 null 合法（相对路径文件链接不可点）。
   setFileLinkWorkspaceRoot(store.activeSession?.workingDir ?? null);
@@ -352,15 +396,9 @@ watch(
 onUnmounted(() => {
   if (noticeTimer) clearTimeout(noticeTimer);
   window.removeEventListener('keydown', onGlobalKeydown);
-  // P5：流式跟随去抖计时器清防泄漏。
-  if (streamFollowTimer) {
-    clearTimeout(streamFollowTimer);
-    streamFollowTimer = null;
-  }
-  if (thinkingFollowTimer) {
-    clearTimeout(thinkingFollowTimer);
-    thinkingFollowTimer = null;
-  }
+  // P5：流式跟随计时器清防泄漏；P3（2026-11-27）：改 throttle.cancel()（挂起定时器 + 脏位全清）。
+  streamFollowThrottle.cancel();
+  thinkingFollowThrottle.cancel();
 });
 
 // 工作空间必选：Claude Code 基于某目录运行，未选工作空间禁止发送。
@@ -625,6 +663,7 @@ function handleNewSession() {
 <template>
   <section
     class="chat-page"
+    :class="{ 'chat-page--centered': isCenteredEmpty }"
     @dragenter="onPageDragEnter"
     @dragover="onPageDragOver"
     @dragleave="onPageDragLeave"
@@ -632,53 +671,82 @@ function handleNewSession() {
     @paste="onPagePaste"
   >
     <template v-if="store.activeSession">
-      <MessageList :messages="store.messages" :streaming-content="displayContent" :streaming-thinking="displayThinking" :streaming-tool="displayTool" :sending="sending" />
-      <ExportImageOverlay />
-
-      <div v-if="notice" class="notice">
-        <span>⚠️ {{ notice }}</span>
-      </div>
-      <div v-if="error" class="chat-error">
-        <span>❌ {{ error }}<button v-if="lastFailedCurrent" type="button" class="chat-error__retry" @click="retryLastFailed">重新编辑发送</button></span>
-      </div>
-
-      <!-- A3 队列状态轻量指示（桌面/网页一致；数据源=taskStore 权威投影，随 QUEUE_EVENT 增量更新） -->
-      <div v-if="queueStatusLine" class="queue-strip" role="status" data-testid="queue-status-strip">
-        <span v-if="queueStatusLine.kind === 'countdown'" class="queue-strip__bar">
-          <i :style="{ width: queueStatusLine.percent + '%' }"></i>
-        </span>
-        <span :class="['queue-strip__text', { 'queue-strip__text--warn': queueStatusLine.warn }]">{{ queueStatusLine.text }}</span>
-      </div>
-      <div class="chat-composer" :class="{ 'chat-composer--drag': dragActive }">
-        <!-- 实时计时器（方案 A 状态头条）：浮岛第一行，sending 期间展开显示本回合耗时 + 阶段徽章。 -->
-        <TurnTimer />
-        <!-- 附件草稿（E6）：移入浮岛卡片内部上方（原在浮岛外）；空列表 v-if 不渲染不占位。 -->
-        <AttachmentDraftList :attachments="draftAttachments" />
-        <!-- IM 桥接会话：桌面端只读，输入区/工具栏收起（发言仅限 IM 客户端）。 -->
-        <div v-if="bridgeLocked" class="bridge-lock" role="status">
-          该会话由{{ bridgePlatformLabel }}桥接驱动：请在{{ bridgePlatformLabel }}客户端中与机器人对话，桌面端仅可查看。
+      <!-- P4b：MessageList 改 v-show 门控（同一实例不卸载重挂——居中态首条消息提交瞬间
+           isCenteredEmpty 翻 false，会话框/消息列表均不重建，保焦点与 IME 组合态）。 -->
+      <div class="chat-stage">
+        <MessageList v-show="!isCenteredEmpty" :messages="store.messages" :streaming-content="displayContent" :streaming-thinking="displayThinking" :streaming-tool="displayTool" :sending="sending" />
+        <!-- P4b：居中欢迎抬头（纯展示不阻断输入；有历史消息/发送中绝不出现——P4-N5） -->
+        <div v-if="isCenteredEmpty" class="chat-welcome">
+          <h1 class="chat-welcome__title">有什么我可以帮你的？</h1>
+          <p class="chat-welcome__sub">新会话默认居中输入，发送首条消息后平滑落底进入对话流</p>
+          <p class="chat-welcome__dir">{{ activeWorkingDirSummary }}</p>
         </div>
-        <template v-else>
-          <ChatInput
-            ref="chatInputRef"
-            :model-value="draftText"
-            :has-attachments="draftAttachments.length > 0"
-            :disabled="chatInputDisabled"
-            :commands="activeCommandSnapshot?.commands"
-            :command-status="activeCommandSnapshot?.status"
-            :command-error="activeCommandSnapshot?.error"
-            @update:model-value="(v: string) => (draftText = v)"
-            @send="handleSend"
-          />
-          <SessionToolbar :sending="sending" @abort="abort" @compress="handleCompress" @add-attachment="onPickAttachments" />
-        </template>
+        <ExportImageOverlay />
+
+        <div v-if="notice" class="notice">
+          <span>⚠️ {{ notice }}</span>
+        </div>
+        <div v-if="error" class="chat-error">
+          <span>❌ {{ error }}<button v-if="lastFailedCurrent" type="button" class="chat-error__retry" @click="retryLastFailed">重新编辑发送</button></span>
+        </div>
+
+        <!-- A3 队列状态轻量指示（桌面/网页一致；数据源=taskStore 权威投影，随 QUEUE_EVENT 增量更新） -->
+        <div v-if="queueStatusLine" class="queue-strip" role="status" data-testid="queue-status-strip">
+          <span v-if="queueStatusLine.kind === 'countdown'" class="queue-strip__bar">
+            <i :style="{ width: queueStatusLine.percent + '%' }"></i>
+          </span>
+          <span :class="['queue-strip__text', { 'queue-strip__text--warn': queueStatusLine.warn }]">{{ queueStatusLine.text }}</span>
+        </div>
+        <!-- P4b：双层会话框——外托盘 .chat-composer（方案 C panel-soft/22px/5px/focus-within 柔晕）
+             + 内卡 .chat-composer__card（panel/18px）。顺序铁律：TurnTimer -> AttachmentDraftList ->
+             ChatInput（regression-tests 四索引链契约）。 -->
+        <div class="chat-composer" :class="{ 'chat-composer--drag': dragActive }">
+          <!-- P1-3：只读门——IM 桥接会话桌面端只读，工作目录/分支顶栏一并收起（防篡改 workingDir /
+               git 切分支）；普通会话 bridgeLocked 恒 false，不破坏居中→落底单实例不变量。 -->
+          <ComposerWorkspaceBar v-if="!bridgeLocked" :sending="sending" @branch-switched="refreshChangesOnBranchSwitched" />
+          <div class="chat-composer__card">
+            <!-- 实时计时器（方案 A 状态头条）：内卡第一行，sending 期间展开显示本回合耗时 + 阶段徽章。 -->
+            <TurnTimer />
+            <!-- 附件草稿（E6）：内卡内部上方；空列表 v-if 不渲染不占位。 -->
+            <AttachmentDraftList :attachments="draftAttachments" />
+            <!-- IM 桥接会话：桌面端只读，输入区/工具栏收起（发言仅限 IM 客户端）。 -->
+            <div v-if="bridgeLocked" class="bridge-lock" role="status">
+              该会话由{{ bridgePlatformLabel }}桥接驱动：请在{{ bridgePlatformLabel }}客户端中与机器人对话，桌面端仅可查看。
+            </div>
+            <template v-else>
+              <!-- P4b（方案 C 内卡底栏）：SessionToolbar 注入 ChatInput footer-left 插槽——
+                   底栏左组（附件/权限/上下文）+ 右组（模型思考联合胶囊 + sending 中断钮），
+                   紧邻 ChatInput 34px 圆形发送钮左侧；sending && !queueEnabled 时发送钮隐藏、
+                   中断钮接管同一圆形按钮位；sending && queueEnabled 时两者并排（排队可提交）。 -->
+              <ChatInput
+                ref="chatInputRef"
+                :model-value="draftText"
+                :has-attachments="draftAttachments.length > 0"
+                :disabled="chatInputDisabled"
+                :hide-send="sending && !queueEnabled"
+                :commands="activeCommandSnapshot?.commands"
+                :command-status="activeCommandSnapshot?.status"
+                :command-error="activeCommandSnapshot?.error"
+                @update:model-value="(v: string) => (draftText = v)"
+                @send="handleSend"
+              >
+                <template #footer-left>
+                  <SessionToolbar :sending="sending" @abort="abort" @compress="handleCompress" @add-attachment="onPickAttachments" />
+                </template>
+              </ChatInput>
+            </template>
+          </div>
+        </div>
       </div>
     </template>
     <template v-else>
+      <!-- P4b：暂态兜底边界（activeSession 恒非 null——ensureTransientSession/watch 已保证，
+           本分支为不可达防御分支）。原「选择或创建一个会话」只读空态页违反 P4-N3（无选中
+           会话时退回只读空态页迫使用户先点新建会话）——改居中可输入欢迎形态（非只读）。 -->
       <div class="empty-state">
         <p class="empty-state__eyebrow">Chat</p>
-        <h1>选择或创建一个会话</h1>
-        <p>聊天区将在这里显示消息流和 Claude Code 执行详情。</p>
+        <h1>有什么我可以帮你的？</h1>
+        <p>新会话默认居中输入，发送首条消息后平滑落底进入对话流。</p>
         <button type="button" class="new-session-button" @click="handleNewSession">+ 新会话</button>
       </div>
     </template>
@@ -699,24 +767,102 @@ function handleNewSession() {
 
 /* 底部浮岛：圆角卡片包住输入+工具栏，替代原贯穿色带（参考 openhanako .input-wrapper）。
    自身 max-width 限宽居中、对齐上方消息内容列；上下留白让卡片浮起。 */
+/* P4b：方案 C 双层外托盘（柔和浮雕大圆角）——panel-soft 软底 + 22px 圆角 + padding 5px
+   + 柔和环境阴影；:focus-within 呈 0 0 0 3px accent 18% 淡蓝柔晕（原型 c-shell 1:1）。
+   内卡 .chat-composer__card（panel/18px/轻描边）承载输入行 + 底部工具栏。 */
 .chat-composer {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
-  width: 100%;
+  /* P2-15：贴底态安全边距——宽度收敛 min(列宽上限, 100%-24px)，窄屏（<800px）两侧各留 12px，
+     外托盘柔晕/描边不再被视口零边距裁切；居中态覆写见 .chat-page--centered .chat-composer。 */
+  width: min(var(--chat-bottom-max-width), calc(100% - 24px));
   max-width: var(--chat-bottom-max-width);
   margin: 0.5rem auto var(--chat-bottom-pad-x);
+  background: var(--color-panel-soft);
+  border: 0;
+  border-radius: 22px;
+  padding: 5px;
+  box-shadow: 0 12px 34px color-mix(in srgb, var(--color-text) 8%, transparent), 0 1px 3px color-mix(in srgb, var(--color-text) 4%, transparent);
+  transition: box-shadow 0.2s ease, width 0.2s ease, margin 0.2s ease;
+}
+
+/* 内卡：白底大圆角轻描边（原型 c-card 1:1） */
+.chat-composer__card {
+  display: flex;
+  flex-direction: column;
   background: var(--color-panel);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  /* 浮岛：最强投影 + 顶部高光，真正"浮"在消息流之上（Layered Console 浮层范式）。 */
-  box-shadow: var(--elevation-3), var(--ring-light);
+  border: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+  border-radius: 18px;
+  padding: 2px 6px 4px;
+}
+
+/* 外托盘聚焦淡蓝柔晕（方案 C 基准：0 0 0 3px accent 18% 柔晕 + 环境阴影加深） */
+.chat-composer:focus-within {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent), 0 14px 36px color-mix(in srgb, var(--color-text) 9%, transparent);
 }
 
 /* 拖放高亮：仅文件拖入期间加一条 accent 描边，不新增常驻边框。 */
 .chat-composer--drag {
   border-color: var(--color-accent);
   box-shadow: var(--elevation-3), var(--ring-light), 0 0 0 2px color-mix(in srgb, var(--color-accent) 35%, transparent);
+}
+
+/* P4b：消息舞台默认贴底（flex:1 吃满剩余高度；min-height:0 允许内部滚动） */
+.chat-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+/* P4b（01 §4.3）：新会话居中态——默认列布局贴底；居中态 justify/align center + padding-bottom
+   8vh + 会话框限宽 min(760px, calc(100% - 32px))；对外边距/宽度轻量 transition（外托盘
+   .chat-composer 声明），reduced-motion 下关闭动画。背景极轻顶部柔光径向渐变（语义变量）。 */
+.chat-page--centered {
+  /* M1 兜底（fix-r2 F-1）：safe center——列向 flex 主轴起始边溢出的内容滚动不可达（css-flexbox-1 §4.5），
+     溢出时自动降级 flex-start，欢迎抬头可滚到，防起始边 data-loss 裁切。 */
+  justify-content: safe center;
+  align-items: center;
+  /* M1：短视口（手机横屏/软键盘弹起）兜底——内容超出视口时纵向可滚，欢迎抬头/发送钮不被
+     裁切；基类 .chat-page overflow:hidden 保持（横向仍收口，滚动条不出界）。 */
+  overflow-y: auto;
+  padding-bottom: 8vh;
+  background: radial-gradient(circle at 50% 28%, color-mix(in srgb, var(--color-accent) 6%, transparent), transparent 55%);
+}
+
+.chat-page--centered .chat-stage {
+  flex: 0 0 auto;
+}
+
+.chat-page--centered .chat-composer {
+  width: min(760px, calc(100% - 32px));
+  max-width: none;
+}
+
+/* 居中欢迎抬头：纯展示不阻断输入（输入焦点仍由 ChatInput 承担） */
+.chat-welcome {
+  text-align: center;
+  margin-bottom: 26px;
+}
+
+.chat-welcome__title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+
+.chat-welcome__sub {
+  margin: 8px 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.8438rem;
+}
+
+.chat-welcome__dir {
+  margin: 6px 0 0;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
 }
 
 /* IM 桥接会话锁定提示：替代输入区/工具栏（桌面端只读会话）。 */
@@ -861,6 +1007,10 @@ function handleNewSession() {
 
 @media (prefers-reduced-motion: reduce) {
   .queue-strip__bar i {
+    transition: none;
+  }
+  /* P4b：居中/落底过渡动画关闭 */
+  .chat-composer {
     transition: none;
   }
 }
