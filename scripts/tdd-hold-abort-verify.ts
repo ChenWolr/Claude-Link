@@ -136,8 +136,10 @@ function fakePointer(opts: { x?: number; y?: number } = {}): PointerEvent {
     preventDefault: () => {},
   } as unknown as PointerEvent;
 }
-function fakeKey(key: string, repeat = false): KeyboardEvent {
-  return { key, repeat, preventDefault: () => {} } as unknown as KeyboardEvent;
+// preventDefault 可选计数 stub（R4-F1）：传入 pd 对象则每次调用计数 +1，用于观测拦截/放行；
+// 不传时保持原 no-op 语义（既有用例调用点不变）。
+function fakeKey(key: string, repeat = false, pd?: { count: number }): KeyboardEvent {
+  return { key, repeat, preventDefault: () => { if (pd) pd.count += 1; } } as unknown as KeyboardEvent;
 }
 
 await check('B1 单击（<durationMs 松开）不触发 onComplete', async () => {
@@ -313,6 +315,84 @@ await check('B10 满时长完成后同 tick sending 翻 false → 不二次触�
   assert.equal(calls, 1, 'watch 取消不应重复触发已完成的 onComplete');
   await pump(); // 跨过 150ms doneTimer 窗口
   assert.equal(calls, 1, `doneTimer 已被 watch 清掉，不应二次触发（实际 ${calls} 次）`);
+});
+
+// B11–B14（R4-F1/F-r3-A-1）：round-002 放行窗口收窄（holding 中 repeat 帧 preventDefault、
+// 不重复 beginHold）的真执行行为钉。preventDefault 观测用 fakeKey 计数 stub；
+// 「beginHold 不重复触发」以 holdProgress 不归零 + 恰触发一次读出（重复 beginHold 会把进度清 0 重计时）。
+await check('B11 Space 首按 → preventDefault 调用 + holding 启动（R4-F1 钉①）', async () => {
+  const m = await loadHold();
+  if (!m) throw new Error('use-hold-action 模块不存在');
+  const pd = { count: 0 };
+  const h = m.useHoldAction(() => {}, { durationMs: 60 });
+  h.onKeydown(fakeKey(' ', false, pd));
+  assert.equal(pd.count, 1, `Space 首按应 preventDefault 恰 1 次（实际 ${pd.count} 次）`);
+  assert.equal(h.holding.value, true, 'Space 首按应启动 holding');
+  h.resetHold();
+});
+
+await check('B12 holding 中 repeat 帧 → preventDefault 且不重复 beginHold：holding/进度不归零、恰触发一次（R4-F1 钉②）', async () => {
+  const m = await loadHold();
+  if (!m) throw new Error('use-hold-action 模块不存在');
+  const pd = { count: 0 };
+  let calls = 0;
+  const h = m.useHoldAction(() => { calls += 1; }, { durationMs: 60 });
+  h.onKeydown(fakeKey(' ', false, pd)); // 首按启动（已被拦 1 次）
+  assert.equal(h.holding.value, true, '首按应启动 holding');
+  await pump(4, 2); // 小步泵两帧推进进度（<durationMs，不满）
+  const progressBefore = h.holdProgress.value;
+  assert.ok(progressBefore > 0, `泵帧后进度应已上行（实际 ${progressBefore}）`);
+  const pdBefore = pd.count;
+  h.onKeydown(fakeKey(' ', true, pd)); // holding 中 repeat 连发帧
+  assert.equal(pd.count, pdBefore + 1, `holding 中 repeat 帧应 preventDefault（实际增量 ${pd.count - pdBefore}）`);
+  assert.equal(h.holding.value, true, 'repeat 帧不应改变 holding 观测');
+  // caveat（M5-A-1）：进度不归零观测无法单独区分『拦后 return』与『拦后误调 beginHold』——
+  // beginHold 为 composable 内部无外部观测面；本组主拦截力在 preventDefault 计数断言。
+  assert.equal(h.holdProgress.value, progressBefore, 'repeat 帧不应重置进度（重复 beginHold 会把 holdProgress 归 0）');
+  await pumpUntil(() => calls >= 1);
+  assert.equal(calls, 1, `原 hold 计时不受 repeat 帧干扰，应恰好触发一次（实际 ${calls} 次）`);
+  h.resetHold();
+});
+
+await check('B13 resetHold 后的 repeat 帧 → 不 preventDefault、不启动 hold（R4-F1 钉③：放行窗口只收窄到未持按）', async () => {
+  const m = await loadHold();
+  if (!m) throw new Error('use-hold-action 模块不存在');
+  const pd = { count: 0 };
+  let calls = 0;
+  const h = m.useHoldAction(() => { calls += 1; }, { durationMs: 60 });
+  h.onKeydown(fakeKey(' ', false, pd)); // 首按启动
+  assert.equal(h.holding.value, true, '首按应启动 holding');
+  h.resetHold(); // 显式复位（如 sending watch 取消路径）
+  assert.equal(h.holding.value, false, 'resetHold 应复位 holding');
+  const pdBefore = pd.count; // =1：仅首按拦的那次
+  h.onKeydown(fakeKey(' ', true, pd)); // 复位后的 repeat 帧：未持按 → 放行
+  assert.equal(pd.count, pdBefore, `未持按的 repeat 帧不应 preventDefault（实际增量 ${pd.count - pdBefore}）`);
+  assert.equal(h.holding.value, false, '未持按的 repeat 帧不应启动 hold');
+  await pump();
+  assert.equal(calls, 0, `放行的 repeat 帧不应触发 onComplete（实际 ${calls} 次）`);
+});
+
+await check('B14 Enter 首按 preventDefault 启动；holding 中 repeat 帧 preventDefault 且不重复 beginHold（R4-F1 钉④，与①②同构）', async () => {
+  const m = await loadHold();
+  if (!m) throw new Error('use-hold-action 模块不存在');
+  const pd = { count: 0 };
+  let calls = 0;
+  const h = m.useHoldAction(() => { calls += 1; }, { durationMs: 60 });
+  h.onKeydown(fakeKey('Enter', false, pd)); // 同构①：首按
+  assert.equal(pd.count, 1, `Enter 首按应 preventDefault 恰 1 次（实际 ${pd.count} 次）`);
+  assert.equal(h.holding.value, true, 'Enter 首按应启动 holding');
+  await pump(4, 2);
+  const progressBefore = h.holdProgress.value;
+  assert.ok(progressBefore > 0, `泵帧后进度应已上行（实际 ${progressBefore}）`);
+  h.onKeydown(fakeKey('Enter', true, pd)); // 同构②：holding 中 repeat
+  assert.equal(pd.count, 2, `holding 中 Enter repeat 帧应 preventDefault（实际 ${pd.count} 次）`);
+  assert.equal(h.holding.value, true, 'repeat 帧不应改变 holding 观测');
+  // caveat（M5-A-1）：进度不归零观测无法单独区分『拦后 return』与『拦后误调 beginHold』——
+  // beginHold 为 composable 内部无外部观测面；本组主拦截力在 preventDefault 计数断言。
+  assert.equal(h.holdProgress.value, progressBefore, 'repeat 帧不应重置进度');
+  await pumpUntil(() => calls >= 1);
+  assert.equal(calls, 1, `原 hold 计时不受 repeat 帧干扰，应恰好触发一次（实际 ${calls} 次）`);
+  h.resetHold();
 });
 
 console.log('\n=== C 组 · SessionToolbar.vue 接入契约 ===');

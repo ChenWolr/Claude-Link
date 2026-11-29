@@ -7,7 +7,8 @@
 // setPointerCapture 失败（旧环境）静默降级——捕获期间 pointerleave 被抑制，
 // 滑出取消由 move/up 的坐标判定显式实现，pointerleave/pointercancel 兜底取消。
 // 键盘语义：Space/Enter 且 !repeat 按下启动（preventDefault 防页面滚动与按钮原生激活），
-// 松开未满即取消。
+// holding 中的 repeat 连发帧同样 preventDefault（R3-F2/M-A-2：防持按中 Space 滚动列表，
+// 不重复 beginHold）；未持按中的 repeat 帧放行，松开未满即取消。
 // 失焦语义（清零轮 A 项补全，两条路径均已覆盖）：①键盘长按中焦点被同窗口内其他元素夺走
 // = 按钮 blur（@blur → onBlur）；②指针/键盘长按中整个窗口失焦（Alt+Tab 等）= window blur
 // 监听（setup 时挂、卸载时成对移除）——@pointerdown.prevent 下按钮不持焦，窗口失焦时元素
@@ -99,9 +100,15 @@ export function useHoldAction(onComplete: () => void, options: UseHoldActionOpti
     resetHold();
   }
 
+  // R3-F2/M-A-2：放行窗口只收窄到「未持按中的 repeat 帧」——holding 中的连发帧也 preventDefault
+  //（首按已拦，放行连发帧会让 Space 滚动可滚动祖先列表）；拦后直接 return，不重复 beginHold
+  //（幂等语义不变）。未持按中的 repeat 帧（复位后仍按住等）保持放行，不拦截不启动。
   function onKeydown(e: KeyboardEvent): void {
-    if (e.repeat) return;
     if (e.key !== ' ' && e.key !== 'Enter') return;
+    if (e.repeat) {
+      if (holding.value) e.preventDefault();
+      return;
+    }
     e.preventDefault();
     beginHold();
   }
