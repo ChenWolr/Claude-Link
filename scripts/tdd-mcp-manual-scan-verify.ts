@@ -58,6 +58,9 @@ function readRel(p: string): string {
 const mcpSrc = readRel('src/renderer/components/config/McpSettings.vue');
 const pageSrc = readRel('src/renderer/pages/ConfigPage.vue');
 const bridgeSrc = readRel('src/renderer/web/web-bridge.ts');
+// P4（ui-v2 round-001）：设置导航桥接层（mcpStalePending 单源）+ 侧栏（消费面新落点）。
+const navBridgeSrc = readRel('src/renderer/composables/use-settings-nav-bridge.ts');
+const sidebarSrc = readRel('src/renderer/components/layout/AppSidebar.vue');
 
 let pass = 0;
 let fail = 0;
@@ -146,17 +149,16 @@ check('E1-1e refresh 图标复用既有 SVG 风格（viewBox 24/stroke currentCo
   assert.ok(btn.includes('aria-hidden="true"'), 'svg 缺 aria-hidden="true"');
 });
 
-check('E1-1f 扫描钮位于 mcp-title-row__acts 区首部（导出钮之前）', () => {
-  const actsAt = mcpSrc.indexOf('mcp-title-row__acts');
-  assert.ok(actsAt > -1, 'mcp-title-row__acts 区定位失败');
-  const actsEnd = mcpSrc.indexOf('</span>', actsAt);
-  assert.ok(actsEnd > actsAt, 'acts 区闭合定位失败');
-  const acts = mcpSrc.slice(actsAt, actsEnd);
-  const scanAt = acts.indexOf('data-testid="mcp-scan-button"');
-  const exportAt = acts.indexOf('@click="exportScopeJson"');
-  assert.ok(scanAt > -1, '扫描钮不在 acts 区内');
-  assert.ok(exportAt > -1, '导出钮不在 acts 区内（结构漂移）');
-  assert.ok(scanAt < exportAt, '扫描钮不在 acts 区首部（应先于导出钮）');
+check('E1-1f 扫描钮位于 z-group-head 右区（三态筛选 z-seg 之后、列表分组 grp 之前）——P7 ui-v2 同步留痕：扫描钮自 mcp-title-row__acts 迁分组头（头部按钮组改放 批量测试/导入 JSON/导出 JSON/＋ 添加 MCP），managed v-if 排除守卫语义不变', () => {
+  const tplAt = mcpSrc.indexOf('<template>');
+  const gheadAt = mcpSrc.indexOf('class="z-group-head"', tplAt);
+  assert.ok(gheadAt > -1, 'z-group-head 区定位失败（P7 ui-v2 分组头缺席）');
+  const segAt = mcpSrc.indexOf('class="z-seg"', gheadAt);
+  const scanAt = mcpSrc.indexOf('data-testid="mcp-scan-button"', gheadAt);
+  const grpAt = mcpSrc.indexOf('class="grp"', gheadAt);
+  assert.ok(segAt > gheadAt, '三态筛选不在分组头内');
+  assert.ok(scanAt > segAt, '扫描钮应在分组头右区三态筛选之后');
+  assert.ok(grpAt > scanAt, '列表分组应在分组头之后（结构序漂移）');
 });
 
 check('E1-1g managed 说明文案补句：「link 配置实时生效，无需扫描。」在 scopeNoteHead managed 分支', () => {
@@ -291,8 +293,8 @@ check('E1-4a 项目栏 dir 恒取 activeScope.path：manualScan dir 实参唯一
   assert.equal(scanFn.split('scope.path').length - 1, 1, 'manualScan 内 scope.path 出现多次（应恰 dir 实参 1 处）');
 });
 
-check('E1-4b rail 目录列表来自快照目录集（projectDirs computed = snapshot 投影）', () => {
-  assert.ok(mcpSrc.includes('v-for="dir in projectDirs"'), 'rail 缺 projectDirs 循环');
+check('E1-4b 作用域目录列表来自快照目录集（projectDirs computed = snapshot 投影）——P7 ui-v2 同步留痕：rail 项改 .z-scope-dd 下拉选项（v-for="dir in projectDirs" 接线形态不变）', () => {
+  assert.ok(mcpSrc.includes('v-for="dir in projectDirs"'), '作用域下拉缺 projectDirs 循环');
   assert.ok(mcpSrc.includes('const projectDirs = computed<McpProjectDirView[]>(() => snapshot.value?.projectDirs ?? []);'),
     'projectDirs 非快照目录集投影（白名单接线漂移）');
 });
@@ -330,8 +332,13 @@ check('E1-5c ConfigPage 订阅：stopMcpSnapshotChanged = onMcpSnapshotChanged�
   assert.ok(cb.includes('else mcpStalePending.value = true;'), '非活跃分支缺 mcpStalePending=true');
 });
 
-check('E1-5d mcpStalePending 声明（ref(false)）', () => {
-  assert.ok(pageSrc.includes('const mcpStalePending = ref(false);'), '缺 const mcpStalePending = ref(false);');
+check('E1-5d mcpStalePending 声明（P4 ui-v2 同步：ref(false) 单源迁 use-settings-nav-bridge，ConfigPage 导入消费、本地重复声明归零）', () => {
+  // P4（ui-v2 round-001）同步留痕：消费面从页内横向 Tab 点迁侧栏 ZCode 导航 MCP 项提示点
+  //（E1-5g 断言面随迁 AppSidebar），状态需跨组件共享（ConfigPage 写 / AppSidebar 读）——
+  // 声明迁桥接层单源；本断言面改为「桥接导出 + ConfigPage 导入」双半边。
+  assert.ok(navBridgeSrc.includes('export const mcpStalePending = ref(false);'), '桥接层缺 export const mcpStalePending = ref(false);');
+  assert.ok(/import\s*\{[^}]*mcpStalePending[^}]*\}\s*from\s*'\.\.\/composables\/use-settings-nav-bridge'/.test(pageSrc), 'ConfigPage 缺桥接 mcpStalePending 导入');
+  assert.ok(!pageSrc.includes('const mcpStalePending = ref(false);'), 'ConfigPage 本地重复声明残留（应由桥接单源）');
 });
 
 check('E1-5e activeTab watch mcp 分支复位 mcpStalePending=false + 既有 refresh 兜底', () => {
@@ -378,10 +385,12 @@ check('E1-5f onBeforeUnmount 反注册：stop 句柄 + removeMcpSnapshotListener
   assert.ok(unb.includes('window.claudeLink.removeMcpSnapshotListener();'), '缺通道级 removeMcpSnapshotListener 反注册');
 });
 
-check('E1-5g mcpStalePending 消费面（P3-5 接线 2026-11-19）：MCP tab 按钮绑定 tab--stale（非活跃且 stale 时显提示点，进 tab 复位后消失）', () => {
+check('E1-5g mcpStalePending 消费面（P3-5 接线 2026-11-19；P4 ui-v2 迁侧栏 ZCode 导航）：MCP 导航项绑定 snav__item--stale（非活跃且 stale 时显提示点，进 tab 复位后消失）', () => {
   // mcpStalePending 的读消费必须存在——仅有声明+两处写（=true/=false）而无读即死状态（验收 r1 P3-5）。
-  assert.ok(pageSrc.includes(":class=\"['tab', { 'tab--active': activeTab === 'mcp', 'tab--stale': mcpStalePending && activeTab !== 'mcp' }]\""), 'MCP tab 按钮缺 tab--stale 条件绑定（mcpStalePending 死状态回归）');
-  assert.ok(pageSrc.includes('.tab--stale::after {'), '缺 .tab--stale 提示点样式');
+  // P4（ui-v2 round-001）同步留痕：页内横向 Tab 栏整体撤除，提示点断言面随迁侧栏导航 MCP 项
+  //（绑定形态 `item.id === 'mcp' && mcpStalePending && activeSettingsTab !== 'mcp'` + ::after 样式）。
+  assert.ok(sidebarSrc.includes("'snav__item--stale': item.id === 'mcp' && mcpStalePending && activeSettingsTab !== 'mcp'"), 'MCP 导航项缺 stale 条件绑定（mcpStalePending 死状态回归）');
+  assert.ok(sidebarSrc.includes('.snav__item--stale::after {'), '缺 .snav__item--stale 提示点样式');
 });
 
 // ── REG 回归门：既有 McpSettings 契约不被波及 ────────────────────────────────

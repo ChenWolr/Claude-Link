@@ -1,10 +1,11 @@
 <script setup lang="ts">
 // McpSettings.vue — 设置页 MCP tab 内容（计划 §2 P7：p7a UI 骨架 + p7b 弹窗/CRUD/导入/探活接线）。
-// 视觉基准：卡片列表区自 2026-10-17 点 C2 起以 docs/prototypes/mcp-tab/round4-slim-c.html
-//（风格 C「分组面板」：按传输分组+组头计数+左侧状态色条+实底小方标+自绘深色气泡 tooltip）
-// 为唯一基准；左栏 rail 与弹窗 chrome 沿用 round3-g13-hybrid.html（G13 融合稿）。
-// px→rem（16 基准）、色值一律 variables.css token（项目紫沿用 ConfigPage skill-md 先例的字面
-// #7C5CFC/#5F3DC4，不新增全局 token）、类名统一 mcp- 前缀防冲突、假数据换真实数据流。
+// 视觉基准（P7 ui-v2 起）：docs/prototypes/ui-five-points-2026-11-29/option-a-zcode-native-v2.html
+// MCP 设置页区域为唯一基准——去嵌套左栏改单栏（.z-toolbar 作用域下拉+搜索 /
+// .z-group-head 三态筛选+单域扫描 / STDIO·HTTP·SSE 协议分组），与 Skill 页（P6）同套 ZCode
+// 工具栏样式；历史基准（round4-slim-c 风格 C 分组卡片、round3-g13-hybrid 弹窗 chrome）的
+// 卡片/编辑器/导入弹窗结构延续。px→rem（16 基准）、色值一律 variables.css token
+// （项目紫沿用 ConfigPage skill-md 先例的字面 #7C5CFC/#5F3DC4，不新增全局 token）。
 // 数据流：管理库 = config store 只读投影 + saveMcpManaged 落盘后 getConfig() 回读刷新（本组件
 // 仅回写 mcp 两键镜像（权威值来自专用通道回包/getConfig 回读），不触发自动保存链——
 // PERSISTED_FIELDS 不含 mcpServers/mcpOverrides，自动保存链零交集）；
@@ -23,13 +24,16 @@
 // 「测试连接」探活三作用域（2026-10-29 mcp-probe-all-scopes p3：卡片按钮三作用域共用，
 // scope/dir 由 card.key 前缀与 activeScope 推导；主进程自对应磁盘 raw 现取明文，渲染层
 // 全程零明文——载荷只含 name/scope/dir，回包只有 status/toolCount/error）。
-import { computed, nextTick, ref, watch, onBeforeUnmount } from 'vue';
+import { computed, nextTick, ref, watch, watchEffect, onBeforeUnmount } from 'vue';
 import { useConfigStore } from '../../stores/config-store';
 import { useInteractionStore } from '../../stores/interaction-store';
 import { ESC_LAYER_PRIORITY, pushEscLayer, type EscLayerHandle } from '../../composables/use-esc-stack';
 import { useDialogShell } from '../../composables/use-dialog-shell';
 import DialogResizeHandles from '../common/DialogResizeHandles.vue';
 import { normalizeDirKey } from '../../../shared/project-skills';
+// P7（ui-v2 round-001）：设置导航桥接层——本组件持快照在手，以 watchEffect 把 MCP 计数
+// 回写侧栏徽标单源（口径与 ConfigPage 写侧一致：user + 各项目目录服务器合计）。
+import { settingsNavMeta } from '../../composables/use-settings-nav-bridge';
 // 点5 表单⇄JSON 双模式 + 点6 哨兵常量：「表单 → JSON」方向序列化与哨兵 MCP_VALUE_MASK
 // （全仓唯一字面定义）来自 shared 纯模块，renderer 可直接 import；「JSON → 表单」反方向与
 // 导入弹窗解析（点6）走主进程 parseMcpServersJson（经 window.claudeLink.parseMcpJson IPC），
@@ -102,6 +106,17 @@ async function refresh(opts?: { bypassCache?: boolean; dir?: string }): Promise<
 
 defineExpose({ refresh });
 
+// ── P7（ui-v2 round-001）NAV：侧栏 MCP 徽标计数回写 ─────────────────────────
+// 快照在本组件刷新（含手动扫描 bypass），watchEffect 随 snapshot 变化回写桥接单源；
+// 口径与 ConfigPage refreshSettingsNavMcpCount 一致（managed + user + projectDirs
+// 服务器合计，managed 为应用私有注入、与导航徽标同源计入）。快照不可用（null）→
+// 早退不写（P2-2）：不得以未初始化的 null 覆盖 ConfigPage 首拍已算出的计数。
+watchEffect(() => {
+  const snap = snapshot.value;
+  if (snap === null) return; // 快照未就绪/拉取失败：保持既有计数，防空快照覆写（P2-2）
+  settingsNavMeta.mcpCount = managedServers.value.length + snap.userServers.length + snap.projectDirs.reduce((n, d) => n + d.servers.length, 0);
+});
+
 // ── E1 手动扫描（2026-11-15 eight-issues：契约 00 §E1，实现细节 02 §10）─────────────
 // 扫描 = bypass 版 refresh：清相关负缓存/mtime 缓存 → 重拉快照 → 视图整替，完成以 toast 反馈
 // ±N 计数（最小化提示形态，与 Skill 全局「+N」徽标先例的数字反馈面对齐）。managed 栏由
@@ -159,6 +174,42 @@ let probeGen = 0;
 // connStateOf 的批量 busy 判定按前缀圈定当前栏卡片（B-13 原仅管理库批量的 hardcoded
 // 'managed:' 前缀由此泛化；managed 批量前缀值不变，行为零变化）。
 let probingBatchPrefix = 'managed:';
+
+// ── H1（批量测试手动钮，P7 ui-v2 同波落地）：手动入口 + armed 边沿 toast 去重 ─────────
+// 手动路径完成弹计数 toast、自动触发（进 tab/切栏/保存后重探）完成零 toast——armed 只在
+// manualProbeAll 置位，在飞态真完成沿（true→false）且 armed 在场才由 watch 消费弹出。
+// 前缀字面以模块常量承载（E-6 计数锚：该字面全文件恰 1 次=本定义点，消费点经常量引用）。
+const PROBE_BATCH_DONE_PREFIX = '批量探活完成 · ';
+/** 手动批量在飞 armed 守卫（H1-02/05：在飞真相源仍是 probingAll，本标志只做 toast 去重）。
+ *  朴素 let 非 ref：只在在飞态 watch 的边沿回调内同步读清，无需响应式。 */
+let manualProbeArmed = false;
+
+/** 完成计数文案（H1-04 逐字骨架）：N=本作用域已启用卡中探活报告 ok 台数、M=已启用台数
+ *  （E-5 口径：分母=本批完成数/总数，禁用条目主进程批量已滤除无结论，不计入）。 */
+function probeBatchToastText(): string {
+  const cards = scopeCards.value;
+  const okCount = cards.filter((c) => isEnabled(c) && probeReports.value[c.key]?.status === 'ok').length;
+  const totalCount = cards.filter((c) => isEnabled(c)).length;
+  return `${PROBE_BATCH_DONE_PREFIX}${okCount}/${totalCount} 台已连接`;
+}
+
+/** 「批量测试」入口（H1-03/07）：防重入早退 + 置位 armed + 复用既有批量链路（target 分流/
+ *  在飞态/代际守卫零旁路——本函数不写 probingAll/probingBatchPrefix/probeGen）。空作用域由
+ *  按钮 disabled 门拦（H1-07a 形态 B），全部已禁用可点击（结果 0/N 台已连接）。 */
+function manualProbeAll(): void {
+  if (probingAll.value) return;
+  manualProbeArmed = true;
+  void probeAllInView();
+}
+
+// 手动完成边沿消费（H1-04d）：armed 守卫下在飞 true→false 沿弹出计数 toast 并复位 armed；
+// 自动路径 armed 恒为 false，完成零 toast（H1-05）。
+watch(probingAll, (busy, prevBusy) => {
+  if (!busy && prevBusy === true && manualProbeArmed) {
+    manualProbeArmed = false;
+    pushToast(probeBatchToastText());
+  }
+});
 
 async function probeAllInView(): Promise<void> {
   const scope = activeScope.value; // 局部快照：await 后 union 不再保收窄（同 activeProjectDir 先例）
@@ -383,10 +434,14 @@ function connModeOf(card: McpCard): ConnMode {
   return 'probe';
 }
 
-// ── rail 计数（「共 N · N 启用[ · N 会话]」）────────────────────────────────
+// ── 作用域卡片集（managed/user/project 三入口共享）──────────────────────────
+// enabledCountOf：原 rail「共 N · N 启用」计数用；P7 ui-v2 rail 删除后模板暂无消费点，
+// 但本函数是 selftest-mcp-settings Q4 组的切片边界锚（connModeOf → enabledCountOf），
+// 且下拉徽标/未来视图复用——保留勿删（void 引用保活过 noUnusedLocals）。
 function enabledCountOf(cards: McpCard[]): number {
   return cards.filter((c) => overrides.value[c.key] !== 'off').length;
 }
+void enabledCountOf;
 const managedCards = computed<McpCard[]>(() => managedServers.value.map(managedCardOf));
 const userCards = computed<McpCard[]>(() => (snapshot.value?.userServers ?? []).map((v) => scopedCardOf(v, 'user:')));
 function dirCardsOf(dir: McpProjectDirView): McpCard[] {
@@ -441,8 +496,9 @@ const cardGroups = computed<CardGroup[]>(() => {
   const stdio = visibleCards.value.filter((c) => c.transport === 'stdio');
   const remote = visibleCards.value.filter((c) => c.transport !== 'stdio');
   const groups: CardGroup[] = [];
+  // P7（ui-v2）组标签对照原型（远程服务 HTTP / SSE · N）：STDIO 一组、http+sse 一组。
   if (stdio.length > 0) groups.push({ id: 'stdio', label: '本地进程 STDIO', cards: stdio });
-  if (remote.length > 0) groups.push({ id: 'remote', label: 'HTTP / SSE', cards: remote });
+  if (remote.length > 0) groups.push({ id: 'remote', label: '远程服务 HTTP / SSE', cards: remote });
   return groups;
 });
 
@@ -675,14 +731,51 @@ const editorView = ref<'list' | 'edit'>('list');
 const dialogMode = ref<DialogMode | null>(null);
 const isEditMode = computed<boolean>(() => dialogMode.value?.kind === 'edit');
 
-/** rail 切作用域：同拍把编辑器视图拨回列表（编辑态属旧作用域条目，不跨作用域残留）。
- *  p3（计划 §1.B.3）：切到 user/project 栏进入即批量探活（60s 缓存命中由主进程消化，重复
- *  进入近零成本）；managed 栏探活触发点现状不动（进 Tab 与 persistManaged 后重探）。 */
+/** 作用域切换（H3-01 收敛点，P7 ui-v2 起为 .z-scope-dd 下拉三处接线）：同作用域重选短路
+ *  （kind 维 + 项目路径归一等价维）——重选当前域不清空搜索/筛选（T9）；真实切换才重置
+ *  search/filter（T12，防上一域过滤上下文跨域残留）。既有语义保全（不受 changed 门控）：
+ *  编辑器视图无条件拨回列表（编辑态属旧作用域条目，不跨作用域残留）、导入弹窗无条件关闭
+ *  （导入目标跟随当前栏位，跨域残留会把旧域文本写进新域）、切到 user/project 进入即批量
+ *  探活（p3：60s 缓存命中由主进程消化；managed 探活触发点现状不动）。 */
 function switchScope(scope: ScopeId): void {
+  const prev = activeScope.value;
+  const changed = prev.kind !== scope.kind
+    || (prev.kind === 'project' && scope.kind === 'project' && normalizeDirKey(prev.path) !== normalizeDirKey(scope.path));
   activeScope.value = scope;
+  closeImportDialog();
   editorView.value = 'list';
+  if (changed) {
+    search.value = '';
+    filter.value = 'all';
+  }
   if (scope.kind !== 'managed') void probeAllInView();
 }
+
+// ── P7（ui-v2 round-001）作用域下拉（.z-scope-dd）开合态 ────────────────────
+// 触发钮与菜单根 @click.stop 截断冒泡；window click 监听负责外点关闭（watch 绑定/解绑，
+// 卸载兜底清）；切作用域后随 switchScope 内 closeImportDialog 同拍由外点/选项点击路径关闭。
+const scopeMenuOpen = ref(false);
+let scopeMenuBound = false;
+function toggleScopeMenu(): void {
+  scopeMenuOpen.value = !scopeMenuOpen.value;
+}
+function onWindowClickCloseScopeMenu(): void {
+  scopeMenuOpen.value = false;
+}
+watch(scopeMenuOpen, (open) => {
+  if (open && !scopeMenuBound) {
+    window.addEventListener('click', onWindowClickCloseScopeMenu);
+    scopeMenuBound = true;
+  } else if (!open && scopeMenuBound) {
+    window.removeEventListener('click', onWindowClickCloseScopeMenu);
+    scopeMenuBound = false;
+  }
+});
+/** 触发钮副行（mono 小字）：managed=应用配置文件名（对照原型 path 尾段），user/project 沿 scopePath。 */
+const scopeTriggerPath = computed<string>(() => {
+  if (activeScope.value.kind === 'managed') return 'claude-link-config.json';
+  return scopePath.value;
+});
 
 // 页内 Esc（点4）：仅编辑器视图回列表；list 视图无操作（连续 Esc 无副作用）；编辑器不再入
 // 全局 esc-stack（导入弹窗仍走原全局链，见 onGlobalKey）。绑定在组件根 @keydown.escape，
@@ -697,6 +790,15 @@ function focusEditor(): void {
 
 function onEditorEsc(): void {
   if (editorView.value === 'edit') editorView.value = 'list';
+}
+
+/** 整卡键盘激活（H2-02/03）：Enter/Space 与点击等效打开编辑器。target===currentTarget 守卫
+ *  先行——卡内 switch/图标钮/⚠ 钮上的按键属子控件冒泡，原样放行（不误开编辑器、不吞原生
+ *  激活）；守卫通过才 preventDefault（抑制 Space 滚屏）并打开。 */
+function onCardKeydown(e: KeyboardEvent, card: McpCard): void {
+  if (e.target !== e.currentTarget) return;
+  e.preventDefault();
+  openEdit(card);
 }
 
 /** 进入编辑器视图（新建/编辑共用入口）：切视图 + 落焦（保证 Esc 回列表开箱即用）。
@@ -731,6 +833,8 @@ const submitAttempted = ref(false);
 // 保存位置段位：三作用域全部可真正写入（P8 起）。user/project 走 mcp:writeScoped 主进程
 // 写入器（哨兵按原文件还原 + 整树保留写 + 原子写）；managed 走 saveMcpManaged 既有链。
 const locationHint = computed<string>(() => {
+  // H7-02（形态 A 裁决）：编辑态分支收进本 computed 函数体首行，{{ locationHint }} 绑定零改动。
+  if (isEditMode.value) return '编辑态下保存位置不可更改';
   if (formLocation.value === 'managed') return '存入应用配置库，仅 Claude Link 会话可用（经 SDK 注入，优先级最高，推荐）。';
   if (formLocation.value === 'user') return '写入 ~/.claude.json，全局 Claude Code 共享（所有项目的新会话可用，运行中会话不重载）。';
   if (formProjectDir.value !== '') return `写入 ${formProjectDir.value}\\.mcp.json，随仓库共享（仅该目录下的会话可用）。`;
@@ -1801,6 +1905,11 @@ onBeforeUnmount(() => {
     window.removeEventListener('keydown', onGlobalKey);
     escBound = false;
   }
+  // P7（ui-v2）：作用域下拉外点关闭监听随卸载摘除。
+  if (scopeMenuBound) {
+    window.removeEventListener('click', onWindowClickCloseScopeMenu);
+    scopeMenuBound = false;
+  }
   escLayer?.release();
   escLayer = null;
   // UI13-P11（条目 9）：toast 过期计时器全清。
@@ -1826,85 +1935,24 @@ const scopeNoteHead = computed<string>(() => {
 
 <template>
   <div class="mcp-md-body" data-testid="mcp-manage-section" @keydown.escape="onEditorEsc">
-    <!-- 左栏：作用域清单（对照定稿 rail：管理/用户级 + 项目目录段） -->
-    <nav class="mcp-rail" aria-label="MCP 作用域">
-      <div class="mcp-rail__head"><span>作用域</span><span>3 类</span></div>
-
-      <button
-        type="button"
-        :class="['mcp-rail-item', { 'mcp-rail-item--active': activeScope.kind === 'managed' }]"
-        :aria-current="activeScope.kind === 'managed' ? 'true' : 'false'"
-        @click="switchScope({ kind: 'managed' })"
-      >
-        <span class="mcp-rail-item__top">
-          <span class="mcp-rail-item__dot"></span>
-          <span class="mcp-rail-item__name">Claude Link 管理</span>
-        </span>
-        <span class="mcp-rail-item__path">应用配置（可增删改）</span>
-        <!-- B-18：管理库计数来自 config store 恒在，无条件直显（loading 期不给占位假计数）。 -->
-        <span class="mcp-rail-item__meta">共 {{ managedCards.length }} · {{ enabledCountOf(managedCards) }} 启用</span>
-      </button>
-
-      <button
-        type="button"
-        :class="['mcp-rail-item', { 'mcp-rail-item--active': activeScope.kind === 'user' }]"
-        :aria-current="activeScope.kind === 'user' ? 'true' : 'false'"
-        @click="switchScope({ kind: 'user' })"
-      >
-        <span class="mcp-rail-item__top">
-          <span class="mcp-rail-item__dot mcp-rail-item__dot--user"></span>
-          <span class="mcp-rail-item__name">用户级</span>
-        </span>
-        <span class="mcp-rail-item__path">~/.claude.json</span>
-        <span class="mcp-rail-item__meta">
-          <!-- B-18：占位仅首拍（与列表加载态同口径 loading && !snapshot），快照在握后直显真值。 -->
-          <template v-if="loading && !snapshot">共 … · … 启用</template>
-          <template v-else>共 {{ userCards.length }} · {{ enabledCountOf(userCards) }} 启用</template>
-        </span>
-      </button>
-
-      <div class="mcp-rail__head"><span>项目目录 · 来自最近工作区</span><span>{{ projectDirs.length }} 个</span></div>
-
-      <button
-        v-for="dir in projectDirs"
-        :key="dir.path"
-        type="button"
-        :class="['mcp-rail-item', 'mcp-rail-item--project', { 'mcp-rail-item--active': isDirActive(dir), 'mcp-rail-item--active-project': isDirActive(dir) }]"
-        :aria-current="isDirActive(dir) ? 'true' : 'false'"
-        :title="dir.path"
-        @click="switchScope({ kind: 'project', path: dir.path })"
-      >
-        <span class="mcp-rail-item__top">
-          <span class="mcp-rail-item__dot mcp-rail-item__dot--project"></span>
-          <span class="mcp-rail-item__name">{{ dir.name }}</span>
-          <span v-if="dir.isDefault" class="mcp-rail-item__tag">默认</span>
-        </span>
-        <span class="mcp-rail-item__path">{{ mcpJsonPathOf(dir) }}</span>
-        <span class="mcp-rail-item__meta">
-          <!-- B-18：占位仅首拍（与列表加载态同口径 loading && !snapshot）。 -->
-          <template v-if="loading && !snapshot">共 … · … 启用 · {{ dir.sessionCount }} 会话</template>
-          <template v-else>共 {{ dirCardsOf(dir).length }} · {{ enabledCountOf(dirCardsOf(dir)) }} 启用 · {{ dir.sessionCount }} 会话</template>
-        </span>
-      </button>
-
-      <div class="mcp-rail__foot">用户级与项目级服务器来自 Claude Code 配置文件，可在此直接编辑（写入对应配置文件，新会话生效）；「Claude Link 管理」存应用配置库、仅经 SDK 注入。</div>
-    </nav>
-
-    <!-- 右侧主区（方案 A 点4 双视图：列表 ⇄ 页内编辑器，v-show 常挂切换——表单 state 常驻
-         防重开丢草稿；rail 常驻不受切换影响） -->
-    <section class="mcp-main">
-      <!-- 列表视图（原有标题行+工具栏+分组卡片列整体搬入） -->
-      <div v-show="editorView === 'list'" class="mcp-listview">
-      <div class="mcp-main__head">
+    <!-- 单栏视图（P7 ui-v2：去嵌套左栏，与 Skill 页同套 ZCode 单栏工具栏；
+         视觉唯一基准 docs/prototypes/ui-five-points-2026-11-29/option-a-zcode-native-v2.html
+         MCP 设置页区域。作用域三入口收敛为顶栏下拉 .z-scope-dd（managed/user/项目目录恰
+         3 处 switchScope 接线，H3-01c/E1-4b）；列表视图 ⇄ 页内编辑器双视图 v-show 常挂
+         不变（方案 A 点4，表单 state 常驻防重开丢草稿）。 -->
+    <div v-show="editorView === 'list'" class="mcp-single">
+      <!-- 顶栏：左=标题「MCP 服务器」+ 简述 + 可聚焦 ⓘ strictMcpConfig 气泡；右=操作按钮组 -->
+      <div class="mcp-head">
         <div class="mcp-title-row">
-          <span :class="['mcp-title-row__dot', { 'mcp-title-row__dot--user': activeScope.kind === 'user', 'mcp-title-row__dot--project': activeScope.kind === 'project' }]"></span>
-          <span class="mcp-title-row__name">{{ scopeName }}</span>
-          <span class="mcp-title-row__path">{{ scopePath }}</span>
-          <!-- 风格 C 契约2：原底部大段说明整段删除，由标题行尾部 ⓘ 承接（自绘深色气泡，
-               hover 与 :focus-within 双触发、按钮可 Tab 聚焦，键盘可达；对照 round4-slim-c.html）。
-               tip--head 变体：Ⓘ 位于标题行右侧（acts 按钮旁），left:0 向右展开会超出窗口右缘
-               截断（2026-10-18 实测截图回归）——气泡锚定改为标题行右缘、向左展开（见 CSS）。 -->
-          <span class="tip tip--head">
+          <div class="mcp-head__text">
+            <h2 class="mcp-head__title">MCP 服务器</h2>
+            <p class="mcp-head__sub">管理 Claude Link 管理 / 用户级 / 项目级三作用域的 MCP 服务器；启停仅对新会话生效，定义增删改对下一条消息即时生效</p>
+            <p class="mcp-title-meta">{{ scopeMeta }}</p>
+            <!-- 风格 C 契约2：ⓘ 气泡承接作用域说明 + strictMcpConfig 严格模式接管说明（自绘深色气泡，
+                 hover 与 :focus-within 双触发、按钮可 Tab 聚焦，键盘可达）。
+                 tip--head 变体：气泡锚定标题行右缘、向左展开（left:0 向右展开会超出窗口右缘截断，
+                 2026-10-18 实测截图回归），防右缘出窗截断，见 CSS。 -->
+            <span class="tip tip--head">
             <button type="button" class="mcp-info-btn" aria-label="作用域说明">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
             </button>
@@ -1914,21 +1962,26 @@ const scopeNoteHead = computed<string>(() => {
               <span>Claude Link 侧有 MCP 服务器或启停设置时，以严格模式接管会话 MCP 集合，claude.ai 云端 connectors 与插件 MCP 不再自动加载（禁用真正生效的必要代价）；两侧全空时按 Claude Code 原生行为加载全部 MCP 来源（含 .mcp.json、用户配置、插件与云端 connectors）。</span>
             </span>
           </span>
+            </div>
           <span class="mcp-title-row__acts">
-            <!-- E1 手动扫描：清相关负缓存/mtime 缓存 → 重拉快照（bypass refresh，见 manualScan）；
-                 managed 栏配置实时生效、无扫描语义（v-if 排除 + scopeNoteHead 说明补句）。
-                 loading 态复用既有降态条/骨架形态（rail 占位/列表 loading && !snapshot）。 -->
+            <!-- H1 手动批量探活钮：对当前作用域全部已启用服务器依次探活（复用既有批量链路
+                 probeAllInView——target 分流/在飞态/代际守卫零旁路，见 script 同名入口）；
+                 手动路径完成弹计数 toast、自动路径静默（armed/在飞 watch 边沿守卫）。空作用域禁用
+                 （裁决形态 B）；全部已禁用仍可点击（结果 0/N 台已连接，disabled 不设 isEnabled 门）。 -->
             <button
-              v-if="activeScope.kind !== 'managed'"
               class="mcp-btn"
               type="button"
-              data-testid="mcp-scan-button"
-              :disabled="loading"
-              :title="activeScope.kind === 'user' ? '清除缓存并重扫 ~/.claude.json' : '清除该目录负缓存并重扫 .mcp.json'"
-              @click="manualScan()"
+              title="对当前作用域全部已启用服务器依次探活"
+              :disabled="probingAll || scopeCards.length === 0"
+              @click="manualProbeAll"
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-              {{ loading ? '扫描中…' : '扫描' }}
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              批量测试
+            </button>
+            <!-- 导入 JSON：解析预览 + 同名跳过标记弹窗（三作用域均可导入，目标跟随当前栏位） -->
+            <button class="mcp-btn" type="button" @click="openImport">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              导入 JSON
             </button>
             <!-- 导出 JSON：与「导入 JSON」互逆（作用域全部定义 → mcpServers 形态文本进剪贴板；
                  空作用域禁用；明文不出主进程，见 exportScopeJson）。 -->
@@ -1942,17 +1995,12 @@ const scopeNoteHead = computed<string>(() => {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
               {{ exporting ? '导出中…' : '导出 JSON' }}
             </button>
-            <button class="mcp-btn" type="button" @click="openImport">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              导入 JSON
-            </button>
             <button class="mcp-btn mcp-btn--primary" type="button" @click="openAdd">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              添加服务器
+              ＋ 添加 MCP
             </button>
           </span>
         </div>
-        <p class="mcp-title-meta">{{ scopeMeta }}</p>
         <!-- 用户级磁盘直读失败提示（快照 userScopeError；非阻断降态）。 -->
         <div v-if="snapshot?.userScopeError" class="mcp-snap-warn" role="status">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"></path><path d="M12 17h.01"></path><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path></svg>
@@ -1965,25 +2013,93 @@ const scopeNoteHead = computed<string>(() => {
           <span>{{ loadError }}</span>
           <button type="button" class="mcp-empty__retry" @click="refresh()">重试</button>
         </div>
+      </div>
 
-        <div class="mcp-toolbar">
+      <!-- 工具栏（与 Skill 页完全统一）：左=作用域下拉（managed/user/项目目录恰 3 处
+           switchScope 接线），右=搜索框。触发钮/选项外点关闭经 window click 监听（见 script）。 -->
+      <div class="z-toolbar">
+        <div class="z-scope-dd">
+          <button type="button" class="z-scope-trigger" :aria-expanded="scopeMenuOpen ? 'true' : 'false'" aria-haspopup="true" @click.stop="toggleScopeMenu">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <template v-if="activeScope.kind === 'managed'"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 9h6v6H9z"/></template>
+              <template v-else-if="activeScope.kind === 'user'"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/></template>
+              <template v-else><path d="M3 6l2-2h5l2 2h9v12H3z"/></template>
+            </svg>
+            <span>{{ scopeName }}</span>
+            <span class="sep">·</span>
+            <span class="z-scope-trigger__path">{{ scopeTriggerPath }}</span>
+            <svg class="z-scope-trigger__chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div v-show="scopeMenuOpen" class="z-scope-menu">
+            <div class="pop-head">应用与用户级</div>
+            <button type="button" :class="['z-scope-opt', { active: activeScope.kind === 'managed' }]" @click="switchScope({ kind: 'managed' })">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 9h6v6H9z"/></svg>
+              <div class="z-scope-opt__info"><span class="z-scope-opt__name">Claude Link 管理</span><span class="z-scope-opt__path">claude-link-config.json（可增删改）</span></div>
+              <span class="z-scope-opt__cnt">{{ managedCards.length }}</span>
+            </button>
+            <button type="button" :class="['z-scope-opt', { active: activeScope.kind === 'user' }]" @click="switchScope({ kind: 'user' })">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/></svg>
+              <div class="z-scope-opt__info"><span class="z-scope-opt__name">用户级</span><span class="z-scope-opt__path">~/.claude.json</span></div>
+              <span class="z-scope-opt__cnt">{{ userCards.length }}</span>
+            </button>
+            <div class="pop-head">项目工作区（自动发现 · 来自最近工作区）</div>
+            <button
+              v-for="dir in projectDirs"
+              :key="dir.path"
+              type="button"
+              :class="['z-scope-opt', { active: isDirActive(dir) }]"
+              :title="dir.path"
+              @click="switchScope({ kind: 'project', path: dir.path })"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l2-2h5l2 2h9v12H3z"/></svg>
+              <div class="z-scope-opt__info"><span class="z-scope-opt__name">{{ dir.name }}<template v-if="dir.isDefault"> · 默认</template></span><span class="z-scope-opt__path">{{ mcpJsonPathOf(dir) }}</span></div>
+              <span class="z-scope-opt__cnt">{{ dirCardsOf(dir).length }}</span>
+            </button>
+            <div v-if="projectDirs.length === 0" class="z-scope-empty">暂无项目目录（在聊天侧切换工作区后自动出现）</div>
+          </div>
+        </div>
+        <div class="z-search-wrap">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           <input
             v-model="search"
-            class="mcp-search"
+            class="z-search"
             type="search"
-            placeholder="搜索名称 / 描述 / 命令…"
+            placeholder="搜索 MCP 名称、命令或 URL…"
             aria-label="搜索 MCP 服务器"
           />
-          <div class="mcp-chips" role="group" aria-label="状态过滤">
-            <button type="button" :class="['mcp-chip', { 'mcp-chip--active': filter === 'all' }]" @click="filter = 'all'">全部</button>
-            <button type="button" :class="['mcp-chip', { 'mcp-chip--active': filter === 'on' }]" @click="filter = 'on'">已启用</button>
-            <button type="button" :class="['mcp-chip', { 'mcp-chip--active': filter === 'off' }]" @click="filter = 'off'">已禁用</button>
-          </div>
-          <!-- 风格 C 契约3：统计胶囊（N 台/N 启用/N 禁用）移除——左栏 rail 已有同数据；
-               仅保留功能性「批量测试中…」在飞指示（B-13）。 -->
+        </div>
+      </div>
+
+      <!-- 分组头（与 Skill 页完全统一）：左=当前作用域 + 总数 + 批量在飞胶囊；右=三态筛选 +
+           单作用域手动扫描钮（managed 配置实时生效无扫描语义，v-if 排除——E1-1b 托管零磁盘扫描）。 -->
+      <div class="z-group-head">
+        <div class="z-group-head__left">
+          <div class="z-group-title">{{ scopeName }} <span class="num">{{ visibleCards.length }}</span></div>
+          <!-- 风格 C 契约3：统计胶囊仅保留功能性「批量测试中…」在飞指示（B-13；H1-06 补 spinner）。 -->
           <div v-if="probingAll" class="mcp-statpills" aria-label="统计">
-            <span class="mcp-statpill" role="status">批量测试中…</span>
+            <span class="mcp-statpill" role="status"><span class="row__spin" aria-hidden="true"></span>批量测试中…</span>
           </div>
+        </div>
+        <div class="z-group-head__right">
+          <div class="z-seg" role="group" aria-label="状态过滤">
+            <button type="button" :class="filter === 'all' ? 'active' : ''" @click="filter = 'all'">全部</button>
+            <button type="button" :class="filter === 'on' ? 'active' : ''" @click="filter = 'on'">已启用</button>
+            <button type="button" :class="filter === 'off' ? 'active' : ''" @click="filter = 'off'">已禁用</button>
+          </div>
+          <!-- E1 手动扫描：清相关负缓存/mtime 缓存 → 重拉快照（bypass refresh，见 manualScan）；
+               仅扫当前选中作用域（dir 白名单接线）；managed v-if 排除 + scopeNoteHead 说明补句。 -->
+          <button
+            v-if="activeScope.kind !== 'managed'"
+            class="mcp-btn"
+            type="button"
+            data-testid="mcp-scan-button"
+            :disabled="loading"
+            :title="activeScope.kind === 'user' ? '清除缓存并重扫 ~/.claude.json' : '清除该目录负缓存并重扫 .mcp.json'"
+            @click="manualScan()"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+            {{ loading ? '扫描中…' : '扫描' }}
+          </button>
         </div>
       </div>
 
@@ -2001,10 +2117,24 @@ const scopeNoteHead = computed<string>(() => {
                命令行 / 描述或错误行）/ 右列操作+开关（原左状态色条/每卡作用域徽章/实底传输徽章删除） -->
           <div class="mcp-groups">
             <section v-for="grp in cardGroups" :key="grp.id" class="grp" :aria-label="grp.label">
-              <div class="grp__head">{{ grp.label }}<span class="cnt">{{ grp.cards.length }} 台</span></div>
+              <!-- P7（ui-v2）组头对照原型：「标签 · 计数」同行（本地进程 STDIO · N） -->
+              <div class="grp__head">{{ grp.label }} · {{ grp.cards.length }}</div>
               <!-- 整卡点击=打开编辑（方案 A 点4）；卡内开关/操作 icon 钮/⚠ 气泡钮均 @click.stop
-                   防误触进编辑（原型同款交互约束） -->
-              <div v-for="card in grp.cards" :key="card.key" :class="['grp__row', rowStateClass(card)]" @click="openEdit(card)">
+                   防误触进编辑（原型同款交互约束）。键盘可达（H2）：卡根 role="button"+tabindex="0"
+                   聚焦，@keydown.enter/@keydown.space 接 onCardKeydown——target===currentTarget 守卫
+                   先行，卡内控件冒泡按键原样放行（不误开编辑器、不吞原生激活）；焦点环走
+                   .grp__row:focus-visible（accent outline，:focus 变体禁用防鼠标点击出环）。 -->
+              <div
+                v-for="card in grp.cards"
+                :key="card.key"
+                :class="['grp__row', rowStateClass(card)]"
+                role="button"
+                tabindex="0"
+                :aria-label="`编辑 ${card.name}`"
+                @click="openEdit(card)"
+                @keydown.enter="onCardKeydown($event, card)"
+                @keydown.space="onCardKeydown($event, card)"
+              >
                 <!-- 图标块：stdio→terminal / http·sse→globe（内联 SVG，stroke=currentColor 惯例）；
                      右下状态点四色：ok 绿 / fail 红 / busy 黄 / 其余（disabled·未连接·未探测）灰 -->
                 <div class="row__ic">
@@ -2134,10 +2264,16 @@ const scopeNoteHead = computed<string>(() => {
               </template>
             </div>
           </div>
-          <!-- 风格 C 契约2：底部大段说明整段删除，由标题行 ⓘ 气泡承接（对照 round4-slim-c.html） -->
+          <!-- 风格 C 契约2：底部大段说明整段删除，由顶栏 ⓘ 气泡承接 + 信息脚注（原型 .z-subtle-foot） -->
         </template>
       </div>
+
+      <!-- 底部信息脚注（原型 .z-subtle-foot）：密钥脱敏/启停语义一句 + 当前作用域配置路径 -->
+      <div class="z-subtle-foot">
+        <span>支持三作用域双向写入与密钥脱敏保护 · 启停即时生效</span>
+        <span class="mono">{{ scopePath }}</span>
       </div>
+    </div>
 
       <!-- 编辑器视图（方案 A 点4：页内化，对照原型 .mxA-crumb/.mxA-ehead/.mxA-seg/.mxA-eform；
            tabindex="-1" + openEditor 落焦，保证根元素 @keydown.escape 可收到 Esc 冒泡） -->
@@ -2219,7 +2355,7 @@ const scopeNoteHead = computed<string>(() => {
                 @blur="touchedFields.name = true"
               />
               <span :class="['mcp-ffield__hint', { 'mcp-ffield__hint--danger': nameErrorShown !== '' }]">
-                {{ nameErrorShown !== '' ? nameErrorShown : '工具名形如 mcp__<名称>__<工具>，仅限字母、数字、-、_' }}
+                {{ nameErrorShown !== '' ? nameErrorShown : isEditMode ? '编辑态不可改名' : '工具名形如 mcp__<名称>__<工具>，仅限字母、数字、-、_' }}
               </span>
             </label>
             <div class="mcp-ffield">
@@ -2367,7 +2503,6 @@ const scopeNoteHead = computed<string>(() => {
           </div>
         </div>
       </div>
-    </section>
 
     <!-- 弹窗（Teleport 到 body）：方案 A 点4 起仅导入 JSON 弹窗仍走弹窗壳（编辑器已页内化） -->
     <Teleport to="body">
@@ -2473,171 +2608,317 @@ const scopeNoteHead = computed<string>(() => {
 .mcp-md-body {
   flex: 1;
   display: flex;
+  flex-direction: column; /* P7 ui-v2：单栏纵向布局（去嵌套左栏） */
   min-height: 0;
 }
 
-/* ── 左栏 rail ─────────────────────────────────────────────────────────── */
-/* 定宽 264px：与同页 .skill-md-rail 对齐（布局骨架恒定 px，迁移决策 D1；= 定稿 16.5rem@16px 基准）。 */
-.mcp-rail {
-  width: 264px;
-  flex-shrink: 0;
-  border-right: 1px solid var(--color-border);
+/* ── 单栏列表视图（P7 ui-v2，替代原 .mcp-listview/.mcp-main 双栏主区）──────── */
+.mcp-single {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 0.875rem 0.625rem;
 }
 
-.mcp-rail::-webkit-scrollbar {
-  width: 8px;
+/* ── 顶栏（原型 .settings-page-head）：标题 + 简述 + ⓘ 气泡 | 操作按钮组 ── */
+.mcp-head {
+  flex: none;
+  padding: 0.9375rem 1.25rem 0;
 }
 
-.mcp-rail::-webkit-scrollbar-thumb {
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--color-text-muted) 28%, transparent);
+.mcp-head__text {
+  min-width: 0;
 }
 
-.mcp-rail__head {
+.mcp-head__title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.mcp-head__sub {
+  margin: 0.25rem 0 0;
+  font-size: 0.78125rem;
+  color: var(--color-text-muted);
+}
+
+/* ── ZCode 统一工具栏（与 Skill 页同套；对照原型 .z-toolbar、.z-scope-*、.z-search）── */
+.z-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+  margin: 0.75rem 1.25rem 0;
+}
+
+.z-scope-dd {
+  position: relative;
+}
+
+.z-scope-trigger {
+  height: 2.125rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--color-panel-soft);
+  color: var(--color-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
+  font-size: 0.8125rem;
+  font-weight: 550;
+  font-family: inherit;
+  cursor: pointer;
+  max-width: 100%;
+}
+
+.z-scope-trigger:hover {
+  background: var(--color-panel);
+}
+
+.z-scope-trigger svg {
+  width: 0.9375rem;
+  height: 0.9375rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+.z-scope-trigger .sep {
+  color: var(--color-text-muted);
+  opacity: 0.45;
+}
+
+.z-scope-trigger__path {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 11rem;
+}
+
+.z-scope-trigger__chev {
+  width: 0.8125rem;
+  height: 0.8125rem;
+  opacity: 0.6;
+}
+
+.z-scope-menu {
+  position: absolute;
+  top: calc(100% + 0.375rem);
+  left: 0;
+  z-index: 95;
+  width: 18.5rem;
+  background: var(--color-panel-soft);
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  box-shadow: var(--elevation-3);
+  padding: 0.375rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  animation: mcp-pop-up 130ms var(--ease-out);
+}
+
+@keyframes mcp-pop-up {
+  from { opacity: 0; transform: translateY(0.3125rem); }
+  to { opacity: 1; transform: none; }
+}
+
+.pop-head {
   font-size: 0.6875rem;
   font-weight: 700;
   color: var(--color-text-muted);
-  padding: 0.375rem 0.625rem 0.5625rem;
+  padding: 0.375rem 0.625rem 0.25rem;
   letter-spacing: 0.02em;
 }
 
-.mcp-rail__head + .mcp-rail__head {
-  padding-top: 0.9375rem;
-  border-top: 1px solid var(--color-border);
-  margin-top: 0.75rem;
-}
-
-.mcp-rail-item {
-  position: relative;
-  display: block;
+.z-scope-opt {
+  display: flex;
+  align-items: center;
+  gap: 0.5625rem;
   width: 100%;
-  text-align: left;
+  padding: 0.5rem 0.625rem;
   border: 0;
+  border-radius: 0.5rem;
   background: transparent;
-  cursor: pointer;
-  padding: 0.5625rem 0.625rem 0.625rem 0.875rem;
-  margin-bottom: 0.25rem;
-  border-radius: var(--radius-md);
+  color: var(--color-text);
   font-family: inherit;
+  cursor: pointer;
+  text-align: left;
 }
 
-.mcp-rail-item:hover {
-  background: color-mix(in srgb, var(--color-accent) 5%, transparent);
+.z-scope-opt:hover {
+  background: var(--color-panel);
 }
 
-.mcp-rail-item--active {
-  background: var(--color-panel-soft);
-  box-shadow: var(--ring-light), var(--elevation-1);
+.z-scope-opt.active {
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
 }
 
-.mcp-rail-item--active::before {
-  content: '';
+.z-scope-opt svg {
+  width: 1rem;
+  height: 1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  flex-shrink: 0;
+}
+
+.z-scope-opt__info {
+  flex: 1;
+  min-width: 0;
+}
+
+.z-scope-opt__name {
+  font-size: 0.8125rem;
+  font-weight: 550;
+  display: block;
+}
+
+.z-scope-opt__path {
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.z-scope-opt__cnt {
+  font-size: 0.71875rem;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.z-scope-empty {
+  font-size: 0.71875rem;
+  color: var(--color-text-muted);
+  padding: 0.5rem 0.625rem;
+}
+
+.z-search-wrap {
+  position: relative;
+  margin-left: auto;
+  width: 16rem;
+}
+
+.z-search-wrap svg {
   position: absolute;
-  left: 0;
-  top: 0.625rem;
-  bottom: 0.625rem;
-  width: 0.1875rem;
-  border-radius: var(--radius-pill);
-  background: var(--color-accent);
+  left: 0.625rem;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 0.875rem;
+  height: 0.875rem;
+  fill: none;
+  stroke: var(--color-text-muted);
+  stroke-width: 2;
+  pointer-events: none;
 }
 
-.mcp-rail-item--active-project::before {
-  background: #7c5cfc;
+.z-search {
+  width: 100%;
+  height: 2.125rem;
+  padding: 0 0.75rem 0 2rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.625rem;
+  background: var(--color-panel);
+  color: var(--color-text);
+  font-size: 0.8125rem;
+  font-family: inherit;
+  outline: none;
 }
 
-.mcp-rail-item__top {
+.z-search:focus {
+  border-color: var(--color-accent);
+  background: var(--color-panel-soft);
+}
+
+/* ── 分组头（对照原型 .z-group-head）：左=作用域+总数+在飞胶囊 | 右=三态筛选+扫描 ── */
+.z-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  margin: 0.875rem 1.25rem 0.625rem;
+  flex-wrap: wrap;
+}
+
+.z-group-head__left {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+}
+
+.z-group-head__right {
   display: flex;
   align-items: center;
   gap: 0.5rem;
 }
 
-.mcp-rail-item__dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: var(--color-accent);
+.z-group-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
 }
 
-.mcp-rail-item__dot--user {
-  background: var(--color-info);
-}
-
-.mcp-rail-item__dot--project {
-  background: #7c5cfc;
-}
-
-.mcp-rail-item__name {
-  font-size: 0.8125rem;
-  font-weight: 700;
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.mcp-rail-item__tag {
-  font-size: 0.59375rem;
-  font-weight: 700;
-  color: var(--color-accent-strong);
-  padding: 0.0625rem 0.4375rem;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--color-accent) 13%, transparent);
-  flex-shrink: 0;
-}
-
-.mcp-rail-item__path {
-  font-family: var(--font-mono);
-  font-size: 0.65625rem;
+.z-group-title .num {
+  font-size: 0.78125rem;
+  font-weight: 500;
   color: var(--color-text-muted);
-  margin: 0.25rem 0 0 1rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.mcp-rail-item__meta {
-  font-size: 0.65625rem;
-  color: var(--color-text-muted);
-  margin: 0.1875rem 0 0 1rem;
   font-variant-numeric: tabular-nums;
 }
 
-.mcp-rail__foot {
-  margin-top: auto;
-  padding: 0.875rem 0.625rem 0.25rem;
-  border-top: 1px solid var(--color-border);
-  font-size: 0.65625rem;
+.z-seg {
+  display: inline-flex;
+  background: var(--color-panel);
+  padding: 0.125rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border);
+}
+
+.z-seg button {
+  height: 1.5rem;
+  padding: 0 0.625rem;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
   color: var(--color-text-muted);
-  line-height: 1.6;
+  font-size: 0.71875rem;
+  font-weight: 550;
+  font-family: inherit;
+  cursor: pointer;
 }
 
-/* ── 右侧主区 ──────────────────────────────────────────────────────────── */
-.mcp-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
+.z-seg button.active {
+  background: var(--color-panel-soft);
+  color: var(--color-text);
+  box-shadow: var(--elevation-1);
 }
 
-/* 列表视图包装层（方案 A 点4 双视图之一，v-show 常挂）：承接 .mcp-main 的纵向 flex 语义，
-   __head/__scroll 与页内化前布局零变化。 */
-.mcp-listview {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
+.z-subtle-foot {
+  margin: 0.75rem 1.25rem 0.875rem;
+  font-size: 0.71875rem;
+  color: var(--color-text-muted);
   display: flex;
-  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.z-subtle-foot .mono {
+  font-family: var(--font-mono);
 }
 
 /* ── 编辑器页内视图（方案 A 点4，对照原型 .mxA-crumb/.mxA-ehead/.mxA-seg/.mxA-eform）── */
@@ -2848,44 +3129,12 @@ const scopeNoteHead = computed<string>(() => {
   cursor: not-allowed;
 }
 
-.mcp-main__head {
-  flex: none;
-  padding: 0.9375rem 1.25rem 0;
-}
-
 .mcp-title-row {
   position: relative; /* tip--head 气泡的定位锚（右缘对齐，防 ⓘ 就近 left:0 展开出屏） */
   display: flex;
   align-items: center;
   gap: 0.5rem;
   flex-wrap: wrap;
-}
-
-.mcp-title-row__dot {
-  width: 0.5625rem;
-  height: 0.5625rem;
-  border-radius: 50%;
-  background: var(--color-accent);
-}
-
-.mcp-title-row__dot--user {
-  background: var(--color-info);
-}
-
-.mcp-title-row__dot--project {
-  background: #7c5cfc;
-}
-
-.mcp-title-row__name {
-  font-size: 0.9375rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.mcp-title-row__path {
-  font-family: var(--font-mono);
-  font-size: 0.71875rem;
-  color: var(--color-text-muted);
 }
 
 .mcp-title-row__acts {
@@ -2916,14 +3165,7 @@ const scopeNoteHead = computed<string>(() => {
   flex-shrink: 0;
 }
 
-/* 工具栏右侧胶囊（风格 C 契约3：统计胶囊已移除，仅存「批量测试中…」在飞指示）。 */
-.mcp-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  margin: 0.75rem 0 0;
-}
-
+/* 批量在飞胶囊（P7 ui-v2 移至分组头 .z-group-head 左区；仅存「批量测试中…」指示）。 */
 .mcp-statpills {
   display: inline-flex;
   gap: 0.375rem;
@@ -2941,47 +3183,6 @@ const scopeNoteHead = computed<string>(() => {
   font-variant-numeric: tabular-nums;
   color: var(--color-text-muted);
   background: color-mix(in srgb, var(--color-text-muted) 7%, transparent);
-}
-
-.mcp-search {
-  flex: 1;
-  min-width: 0;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-panel-soft);
-  color: var(--color-text);
-  padding: 0.4375rem 0.75rem;
-  font-size: 0.8125rem;
-  font-family: inherit;
-}
-
-.mcp-search:focus {
-  outline: none;
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 28%, transparent);
-}
-
-.mcp-chips {
-  display: flex;
-  gap: 0.375rem;
-}
-
-.mcp-chip {
-  border: 1px solid var(--color-border);
-  background: var(--color-panel-soft);
-  color: var(--color-text-muted);
-  border-radius: var(--radius-pill);
-  padding: 0.3125rem 0.75rem;
-  font-size: 0.75rem;
-  font-weight: 600;
-  cursor: pointer;
-  font-family: inherit;
-}
-
-.mcp-chip--active {
-  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
-  border-color: color-mix(in srgb, var(--color-accent) 40%, transparent);
-  color: var(--color-accent-strong);
 }
 
 /* ── 滚动区 + 方案 A 卡片列表（round5-final-a-interactive.html .mxA-card）：按传输分组
@@ -3030,15 +3231,9 @@ const scopeNoteHead = computed<string>(() => {
   letter-spacing: 0.03em;
 }
 
-.grp__head .cnt {
-  margin-left: auto;
-  font-size: 0.6875rem;
-  font-weight: 400;
-  color: var(--color-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-/* 条目卡片（.mxA-card 同值移植）：grid [auto 1fr auto]；hover 边框加深+贴面阴影；禁用降透明。 */
+/* 条目卡片（.mxA-card 同值移植）：grid [auto 1fr auto]；hover 边框加深+贴面阴影；禁用降透明。
+   P7（H2）：卡根可聚焦（role=button + tabindex=0），键盘焦点环走 :focus-visible（accent
+   outline + offset，禁硬编码；不得退化为 :focus——鼠标点击也出环即语义错误）。 */
 .grp__row {
   display: grid;
   grid-template-columns: auto 1fr auto;
@@ -3058,6 +3253,11 @@ const scopeNoteHead = computed<string>(() => {
 .grp__row:hover {
   border-color: var(--color-border-strong);
   box-shadow: var(--elevation-1);
+}
+
+.grp__row:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 /* 禁用卡降透明（rowStateClass 仍产出 grp__row--off/--disabled 类名，仅 --off 保留视觉钩子；
