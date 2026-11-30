@@ -585,7 +585,8 @@ watch(open, async (v) => {
 
 @media (prefers-reduced-motion: reduce) {
   .think-row__tr-seg.fade-seg,
-  .think-row__shimmer {
+  .think-row__shimmer,
+  .think-row__dots span {
     animation: none;
   }
 }

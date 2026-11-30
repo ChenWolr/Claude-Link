@@ -502,6 +502,15 @@ watch([expanded, jsonText], () => {
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .tool-row__dots span,
+  .tool-row__dots span:nth-child(2),
+  .tool-row__dots span:nth-child(3) {
+    animation: none;
+    animation-delay: 0s;
+  }
+}
+
 .tool-row__done {
   color: var(--color-accent-strong);
   font-weight: 700;

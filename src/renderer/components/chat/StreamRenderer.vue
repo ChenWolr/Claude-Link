@@ -74,4 +74,10 @@ function onContentContextMenu(e: MouseEvent): void {
     opacity: 0;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .cursor {
+    animation: none;
+  }
+}
 </style>
