@@ -41,8 +41,10 @@
 //             + 八问题批次 T1B 的 13 个 W 场景（W-dev-stale-banner / W-mcp-scan / W-skill-refresh-web /
 //             W-mcp-external-change / W-collapse-persist / W-queue-restore-{countdown,running,standby} /
 //             W-turn-footnote / W-question-{sidenav,guard,submit,single}）全 PASS 或带理由 SKIP
-//             （W-queue-restore-countdown-gate-sample / W-turn-footnote-tooltail 为采样降级/夹具降级的
-//             附属记账条目，SKIP 必须带原因；SKIP 汇总单独列出）。
+//             （W-queue-restore-countdown-gate-sample / W-turn-footnote-tooltail 两附属条目自
+//             fix-R1-1/fix-R1-2（round-002 F-R2-1）起确定性化：前者=恢复门挂起桩 seed 确定长度
+//             恢复窗（GATE_HOLD_SOURCE），未捕获样本即 FAIL；后者=夹具 tool_use/tool_result 消息
+//             注入驱动，不再依赖真实模型配合——两条 SKIP 降级路径均废弃，恒应 PASS）。
 //   - exit 1：任一 B1-B8 / W-* / 上述 13 个 T1B 场景断言失败 / 截图失败（*-shot 记账）/ 出现渲染层异常
 //             （exceptionThrown 或 console error）。
 //   - exit 2：前置条件不满足。外部备环境跑（--config）下同旧版：Chrome 9224 / 应用 8790 / 配置 token
@@ -301,6 +303,39 @@ async function ensureLanBridge(ws, label) {
     await waitFor(`${label} 前置：页面渲染+桥连接（局域网）`, () => evalOk(ws, connectedExpr), 30);
   }
 }
+// 【P9（ui-v2）同步，2026-11-29】MCP 作用域切换助手：旧 rail 左栏已随 P7 单栏改版移除，
+// 三作用域入口 = .z-scope-dd 下拉（.z-scope-trigger 开 → .z-scope-opt 按名点选）。
+async function mcpPickScope(ws, name) {
+  await evalExpr(ws, `(() => { document.querySelector('.mcp-single .z-scope-trigger')?.click(); return true; })()`);
+  await waitFor(`MCP 作用域菜单开（${name}）`, () => evalOk(ws, `(() => {
+    const menu = document.querySelector('.mcp-single .z-scope-menu');
+    return !!menu && menu.getBoundingClientRect().height > 0;
+  })()`), 5, 150);
+  // 数据就绪等待（P9 修复轮）：菜单打开时快照可能仍在途（外部写 .mcp.json 的 watcher 广播触发
+  // 二次 refresh，代际顶替窗口内 projectDirs 短暂为空）——轮询等目标选项出现再点选，不采信
+  // 「加载占位退场」单一时序信号。15s 预算含快照 IPC 往返余量；超时按原样 miss（交由调用方判红）。
+  const picked = await waitFor(`MCP 作用域选项出现（${name}）`, () => evalExpr(ws, `(() => {
+    const opt = [...document.querySelectorAll('.mcp-single .z-scope-opt')]
+      .find((o) => {
+        // 默认工作区条目名带「 · 默认」后缀（McpSettings 模板 isDefault template 内联）——
+        // 前缀匹配（startsWith）同时命中普通目录与默认目录，语义=「该目录的作用域」。
+        return (o.querySelector('.z-scope-opt__name')?.textContent || '').trim().startsWith(${JSON.stringify(name)});
+      });
+    if (!opt) {
+      // 失败取证：菜单内实际选项名清单（供日志定位）。
+      const names = [...document.querySelectorAll('.mcp-single .z-scope-opt .z-scope-opt__name')]
+        .map((el) => (el.textContent || '').trim());
+      window.__p9ScopeMiss = names;
+      return false;
+    }
+    opt.click();
+    return true;
+  })()`), 15, 300);
+  const missNames = await evalExpr(ws, `window.__p9ScopeMiss`);
+  if (Array.isArray(missNames)) log(`  [mcpPickScope] 未命中「${name}」，菜单实际选项：${JSON.stringify(missNames)}`);
+  await sleep(400);
+  return picked === true;
+}
 // 会话物化链（B3 同款路径提炼：新建会话 → 选工作空间（菜单优先/pinia 兜底）→ 发送 → 等回合终态）。
 // 返回物化后的会话名（侧栏 active 卡名）。B3 本体不动（已绿链最小影响面），仅 W 用例复用。
 const W_WAKE_TEXT = '请只回复数字 42,不要使用任何工具';
@@ -556,6 +591,43 @@ async function waitTurnSettled(ws, label, timeoutS = 150) {
   await waitFor(`${label}：回合终态（stream-group 退场）`, () => evalOk(ws, `!document.querySelector('.stream-group')`), timeoutS);
   await sleep(500);
 }
+// ── 恢复门挂起桩（fix-R1-1，round-002 F-R2-1①）：W-queue-restore-countdown-gate-sample 的
+// 确定性恢复窗 seed。旧实现裸竞速——reload 后 ChatPage 挂载链（loadSessions→restoreWebActiveSession
+// →…→ensureOverviewReady）常先于首采样完成，loadOverview 已过门 → textareaDisabled=false →
+// 随机翻面 SKIP（三跑两 SKIP 一 PASS 实锤）。修复：reload 前经 Page.addScriptToEvaluateOnNewDocument
+// 注入新文档脚本，包装 window.claudeLink.getQueueOverview——自首个调用起 GATE_HOLD_MS 窗内的全部
+// 调用挂起至窗末、再透传真实通道回包（协议桩只拉长 IPC 时延，不改回包语义；与 injectWizardFixture
+// 的页内 stub 接管同族手法）。渲染层恢复门（A3-1：overviewReady 未置位 → queueRecovering →
+// textarea 禁用 + 横条「队列状态恢复中…」）由此确定覆盖采样窗（窗长 2500ms ≫ 采样间隔 50ms，
+// 任意相位必采到 ≥1 帧禁用态）。2500ms < task-store ensureOverviewReady 的 3s 兜底超时 →
+// 门以真实 loadOverview 成功路径关闭（failed 不置位，后续快照/入队断言全走真实数据）。
+// 撤除：Page.removeScriptToEvaluateOnNewDocument + 活动页还原原函数（在途挂起调用的 setTimeout
+// 闭包仍持 orig 引用照常回包，还原不撕裂在途调用）。
+const GATE_HOLD_MS = 2500;
+const GATE_HOLD_SOURCE = `
+(function () {
+  var HOLD_MS = ${GATE_HOLD_MS};
+  var state = (window.__e2eGateHold = { startedAt: 0, held: 0, passed: 0 });
+  var install = function () {
+    var cl = window.claudeLink;
+    if (!cl || typeof cl.getQueueOverview !== 'function' || window.__e2eGateHoldOrig) return !!window.__e2eGateHoldOrig;
+    var orig = cl.getQueueOverview.bind(cl);
+    window.__e2eGateHoldOrig = orig;
+    cl.getQueueOverview = function (sid) {
+      var now = Date.now();
+      if (!state.startedAt) state.startedAt = now;
+      var remain = state.startedAt + HOLD_MS - now;
+      if (remain <= 0) { state.passed += 1; return orig(sid); }
+      state.held += 1;
+      return new Promise(function (resolve) { setTimeout(function () { resolve(orig(sid)); }, remain); });
+    };
+    return true;
+  };
+  if (!install()) {
+    var t = setInterval(function () { if (install()) clearInterval(t); }, 2);
+    setTimeout(function () { clearInterval(t); }, 15000);
+  }
+})();`;
 // C1-14 夹具注入：interaction store 注入真实 AskUserQuestion payload 形状
 //（镜像 sdk-interactions.buildWizardAskUserQuestionPayload / buildAskUserQuestionInteractionPayload
 // 的字段形态：kind form、q0..qN、option-N + __other__ 尾部、allowOther/otherLabel），
@@ -1521,28 +1593,28 @@ async function main() {
     }
     // 1) 设置页 → MCP tab（hash 路由：#/config?tab=mcp 由 ConfigPage onMounted 读 query）。
     await evalExpr(ws, `(location.hash = '#/config?tab=mcp'), true`);
-    await waitFor('设置页 MCP tab 就绪（作用域 rail 在位）', () => evalOk(ws, `!!document.querySelector('.mcp-rail')`), 20);
-    await waitFor('MCP 卡片容器在位（.mcp-main）', () => evalOk(ws, `!!document.querySelector('.mcp-main')`), 10);
+    // 【P9（ui-v2）同步，2026-11-29】P7 单栏改版后 .mcp-rail 双栏左栏已移除——锚点改 .mcp-single
+    // 单栏视图（McpSettings.vue editorView==='list' 臂）。
+    await waitFor('设置页 MCP tab 就绪（单栏视图在位）', () => evalOk(ws, `!!document.querySelector('.mcp-single')`), 20);
+    await waitFor('MCP 卡片容器在位（z-group-head）', () => evalOk(ws, `!!document.querySelector('.z-group-head')`), 10);
     // 1.5) 等列表加载收口（快照首拍「正在读取 MCP 服务器清单…」退场）：卡片计数与「测试连接」
     //      按钮存在性都依赖本栏卡片已渲染，加载态下量到 0 卡会误判；settling 等待失败不致命（仅提示）。
     await waitFor('MCP 列表加载收口（退出「正在读取」占位）', () => evalOk(ws, `(() => {
       return ![...document.querySelectorAll('.mcp-empty')].some((el) => (el.textContent || '').includes('正在读取'));
     })()`), 15).catch(() => { log('  MCP 列表加载态 15s 未收口（按当前 DOM 继续断言）'); });
-    // 2) rail 三作用域条目 + 「测试连接」按钮在位（c70809b 三作用域能力的存在性证据）。
-    //    DOM 事实（2026-10-30 核实 src/renderer/components/config/McpSettings.vue L1911-1917）：
-    //    「测试连接」是纯图标按钮（class=mcp-iconbtn，按钮内只有 SVG），文字只存在于
-    //    aria-label/title（`测试连接 ${card.name}`），textContent 恒为空——按按钮文字匹配必然
-    //    取不到，故以 aria-label 前缀选择器为准；卡片数以 .grp__row 计（卡片存在才有该按钮）。
+    // 2) 作用域下拉条目 + 「测试连接」按钮在位（c70809b 三作用域能力的存在性证据）。
+    //    【P9（ui-v2）同步】rail 条目 → .z-scope-opt 下拉选项（.z-scope-trigger 打开后在
+    //    .z-scope-menu 内）；「测试连接」仍为纯图标按钮（aria-label 前缀匹配不变）；卡片数以
+    //    .grp__row 计（单栏卡片行类名沿用）。
     const railInfo = await evalExpr(ws, `(() => {
-      const items = [...document.querySelectorAll('.mcp-rail-item')];
-      const names = items.map((el) => el.querySelector('.mcp-rail-item__name')?.textContent?.trim() ?? '');
+      const optNames = [...document.querySelectorAll('.z-scope-opt .z-scope-opt__name')].map((el) => (el.textContent || '').trim());
       const btns = [...document.querySelectorAll('button')].map((b) => (b.textContent || '').trim());
       const probeBtns = [...document.querySelectorAll('button[aria-label^="测试连接"]')];
       const cardCount = document.querySelectorAll('.grp__row').length;
-      return JSON.stringify({ railCount: items.length, names, cardCount, hasProbeBtn: probeBtns.length > 0, hasExportBtn: btns.some((t) => t.includes('导出 JSON')) });
+      return JSON.stringify({ railCount: optNames.length, names: optNames, cardCount, hasProbeBtn: probeBtns.length > 0, hasExportBtn: btns.some((t) => t.includes('导出 JSON')) });
     })()`);
     const rail = JSON.parse(String(railInfo));
-    if (!(rail.railCount >= 2)) throw new Error(`作用域 rail 条目数 ${rail.railCount} < 2（期望 ≥2：Claude Link 管理 / 用户级 / 项目目录）`);
+    if (!(rail.railCount >= 2)) throw new Error(`作用域下拉条目数 ${rail.railCount} < 2（期望 ≥2：Claude Link 管理 / 用户级 / 项目目录）`);
     // 仅当本栏有卡片时才要求「测试连接」按钮在位（空作用域合法无按钮，隔离 profile 常见）。
     if (rail.cardCount > 0 && rail.hasProbeBtn !== true) throw new Error(`MCP tab 有 ${rail.cardCount} 张卡片但未见「测试连接」按钮（三作用域测试入口缺失）`);
     // 3) 协议级双探针（同一网页上下文、只读）。
@@ -1557,6 +1629,13 @@ async function main() {
     if (!snapObj.isObj || !snapObj.hasUserServers || !snapObj.hasProjectDirs) {
       throw new Error(`getMcpSnapshot 返回形状不符（${String(snap).slice(0, 200)}）`);
     }
+    // 【F5（round-001）】快照与 DOM 渲染对账：协议直拉含项目目录（projectDirCount>0）时，
+    // DOM 作用域下拉必须渲染出对应条目（≥2+count：管理/用户级 + 各项目目录）。快照加载失败
+    // （snapshot===null）时下拉退化为静态 2 项（仅管理/用户级）——下方既有 ≥2 断言无法区分，
+    // 本对账断言堵死「空壳快照被静态 2 项掩盖」回归面。
+    if (snapObj.projectDirCount > 0 && rail.railCount < 2 + snapObj.projectDirCount) {
+      throw new Error(`快照直拉含 ${snapObj.projectDirCount} 个项目目录但作用域下拉仅 ${rail.railCount} 项（< 2+${snapObj.projectDirCount}）：组件快照未渲染进下拉（snapshot===null 空壳回归）`);
+    }
     const probe = await evalExpr(ws, `window.claudeLink.probeMcpServers({ target: 'scoped', scope: 'user' }).then((r) => JSON.stringify({
       isArr: Array.isArray(r),
       len: Array.isArray(r) ? r.length : -1,
@@ -1566,7 +1645,7 @@ async function main() {
     const probeObj = JSON.parse(String(probe));
     if (!probeObj.isArr || !probeObj.shapeOk) throw new Error(`probeMcpServers(scoped,user) 回包形状不符（${String(probe).slice(0, 200)}）`);
     if (exceptions.length > exceptionsBeforeM) throw new Error('W-mcp-settings 用例期间出现 exceptionThrown');
-    record('W-mcp-settings', 'PASS', `MCP tab 渲染（rail ${rail.railCount} 条：${rail.names.join('/')}；卡片 ${rail.cardCount} 台；测试连接按钮=${String(rail.hasProbeBtn)}；导出按钮=${String(rail.hasExportBtn)}）+ 双探针 OK（snapshot userServers=${snapObj.userServerCount} projectDirs=${snapObj.projectDirCount}；probe scoped/user 回数组 len=${probeObj.len} ok=${probeObj.okCount}；只读未写配置）`);
+    record('W-mcp-settings', 'PASS', `MCP tab 渲染（作用域下拉 ${rail.railCount} 项：${rail.names.join('/')}；卡片 ${rail.cardCount} 台；测试连接按钮=${String(rail.hasProbeBtn)}；导出按钮=${String(rail.hasExportBtn)}）+ 双探针 OK（snapshot userServers=${snapObj.userServerCount} projectDirs=${snapObj.projectDirCount}；probe scoped/user 回数组 len=${probeObj.len} ok=${probeObj.okCount}；只读未写配置）`);
   } catch (e) { record('W-mcp-settings', 'FAIL', e.message); }
   await screenshot(ws, 'W-mcp-settings');
 
@@ -1917,11 +1996,14 @@ async function main() {
     })()`);
     if (pinClicked !== true) throw new Error('未点到卡片 pin 钮（.session-card__pinbtn title=置顶会话）');
     // 2) 断言：首分组头「置顶」出现 + 该卡为全列表首卡（首分组首卡且带 active 类，active 类随 id 走）+ pin 标识在位。
-    // DOM 结构事实（AppSidebar.vue 模板）：template v-for 平铺——组头 div.sidebar__group 与该组卡片
-    // div.session-card 是平级兄弟（组头不是卡的父级），首卡 = 首个组头节点的 nextElementSibling。
-    const firstCardExpr = `(document.querySelector('.sidebar__group')?.nextElementSibling ?? null)`;
+    // DOM 结构事实（【P9（ui-v2）同步，2026-11-29】AppSidebar 方案C 模板）：组头（折叠 pod
+    // button.sidebar__group--collapsible / 普通 div.sidebar__group）与组内卡片容器（v-if
+    // div，内含 v-for session-card）同为 .sidebar__pod/.sidebar__group-block 子级——旧
+    // 「组头.nextElementSibling = 首卡」平铺关系已消亡。新首卡语义 = 置顶组容器内首个
+    // .session-card（置顶区 = DOM 首分组，renderGroups __pinned__ 恒排首）。
+    const firstCardExpr = `(document.querySelector('.sidebar__group-block .session-card, .sidebar__pod .session-card') ?? document.querySelector('.session-card'))`;
     await waitFor('W-sidebar-actions：置顶组头出现', () => evalOk(ws, `(() => {
-      const g = document.querySelector('.sidebar__group .sidebar__group__label');
+      const g = document.querySelector('.sidebar__group .sidebar__group__label, .sidebar__group--collapsible .sidebar__group__name');
       return !!g && (g.textContent || '').trim() === '置顶';
     })()`), 10);
     const pinState = await waitFor('W-sidebar-actions：置顶组首卡渲染', () => evalOk(ws, `!!(${firstCardExpr} && (${firstCardExpr}).classList.contains('active'))`), 10)
@@ -1948,18 +2030,16 @@ async function main() {
     if (unpinClicked !== true) throw new Error('未点到取消置顶钮（title=取消置顶）');
     await waitFor('W-sidebar-actions：置顶组头退场', () => evalOk(ws, `[...document.querySelectorAll('.sidebar__group .sidebar__group__label')].every((l) => (l.textContent || '').trim() !== '置顶')`), 10);
     await waitFor('W-sidebar-actions：pin 标识退场', () => evalOk(ws, `!(document.querySelector('.session-card.active')?.querySelector('.session-card__pin-mark'))`), 10);
-    // 3.5) P3-10：卡回原日期组——「今天」组内含该卡名。组头与卡片是平级兄弟（见上方 DOM 结构事实），
-    //      组内卡 = 组头之后至下一组头之间的兄弟 session-card；会话为本用例运行当日物化，取消置顶
-    //      后应回到「今天」日期组（卡名取置顶态捕获的 firstCardName，与列表实际渲染名一致）。
+    // 3.5) P3-10：卡回原日期组——「今天」组内含该卡名。【P9（ui-v2）同步】组头与卡片容器
+    //      同父（见上方结构事实），组内卡 = 该组容器（.sidebar__group-block）内的 session-card；
+    //      会话为本用例运行当日物化，取消置顶后应回到「今天」日期组（卡名取置顶态捕获的
+    //      firstCardName，与列表实际渲染名一致）。
     await waitFor('W-sidebar-actions：卡回原日期组（「今天」组内含该卡名）', () => evalOk(ws, `(() => {
-      const todayGroup = [...document.querySelectorAll('.sidebar__group')].find((g) => (g.querySelector('.sidebar__group__label')?.textContent || '').trim() === '今天');
+      const todayGroup = [...document.querySelectorAll('.sidebar__group')].find((g) => ((g.querySelector('.sidebar__group__label') ?? g.querySelector('.sidebar__group__name'))?.textContent || '').trim() === '今天');
       if (!todayGroup) return false;
-      let el = todayGroup.nextElementSibling;
-      while (el && !el.classList.contains('sidebar__group')) {
-        if (el.classList.contains('session-card') && ((el.querySelector('.session-card__name')?.innerText ?? '').trim() === ${JSON.stringify(pinObj.firstCardName)})) return true;
-        el = el.nextElementSibling;
-      }
-      return false;
+      const block = todayGroup.closest('.sidebar__group-block');
+      const cards = block ? [...block.querySelectorAll('.session-card')] : [];
+      return cards.some((c) => ((c.querySelector('.session-card__name')?.innerText ?? '').trim() === ${JSON.stringify(pinObj.firstCardName)}));
     })()`), 10);
     // 4) 删除收尾：点卡删除 × → InteractionPrompt confirm（kind='confirm'，danger 选项「删除」）
     //    → 程序化 dblclick 提交（InteractionOptionList @dblclick emit submit——单选形态双击直提路径）。
@@ -2057,6 +2137,10 @@ async function main() {
   // helper 内已完成 assistant 终态等待）；断言最后一张 user wrap 的气泡内 meta--sent 时间行形态
   //（A3（2026-11-23 批次 p7 重落）：时间行自气泡外 caption 迁回气泡内底部，时钟 svg 与②耗时行
   // 共类 bubble__meta-clock）；收尾删除自建物化会话。
+  // 【fix-f2（2026-11-30），D3/R4 F-P2-3 三分流】②耗时行断言载体改确定性注入夹具（durationMs=
+  // 4200 的 assistant 消息经 pinia store 直注，marker「e2e-duration-fixture」定位）——真实模型
+  // 回合 durationMs 落账依赖上游 result 行为，存档 32/1/1 与复跑同红（flaky 型），按编排器
+  // 批复以确定性判据替代；user 时间行断言仍走真实物化消息不变。
   currentCase = 'W-user-timestamp';
   try {
     const exceptionsBeforeT = exceptions.length;
@@ -2064,15 +2148,52 @@ async function main() {
     await evalExpr(ws, `(location.hash = '#/'), true`);
     const msgText = 'e2e-p5-timestamp：请只回复数字 42,不要使用任何工具';
     const mat = await materializeSession(ws, 'W-user-timestamp', msgText);
+    // ② 耗时行改确定性夹具（fix-f2，2026-11-30；D3/R4 F-P2-3 三分流 flaky→确定性判据）：
+    // 真实模型回合的 durationMs 落账依赖上游 result 事件行为（存档 32/1/1 与本轮复跑同红），
+    // 改 pinia session store 直注 assistant 夹具消息（durationMs=4200 → formatDurationClock
+    // 「0:04」，src/shared/format-duration.ts:77 单源 floor 补零），按夹具 marker 文本定位
+    // 其气泡断言——P4-T11 断言面不再依赖真实回合耗时。注入仅内存态（st.messages.push 不落
+    // DB），随后随物化会话一并删除，零持久化、零用户配置接触。
+    const injMsg = await evalExpr(ws, `(() => {
+      const app = document.querySelector('#app');
+      const pinia = app && app.__vue_app__ ? app.__vue_app__.config.globalProperties.$pinia : null;
+      const st = pinia && pinia._s ? pinia._s.get('session') : null;
+      const sid = st && st.activeSession ? st.activeSession.id : null;
+      if (!st || !sid) return JSON.stringify({ ok: false, reason: 'no-session' });
+      st.messages.push({
+        id: 'e2e-duration-fixture-' + Date.now(),
+        sessionId: sid,
+        role: 'assistant',
+        content: 'e2e-duration-fixture：确定性耗时夹具（P4-T11 断言载体，非真实回合）',
+        // eventType 必须为 'message'：group-messages.ts:44 isAssistantBodyText 门控——
+        // eventType=null 的 assistant 行折进过程组 fold，不渲染独立气泡（首轮实测教训）。
+        eventType: 'message',
+        costUsd: null,
+        durationMs: 4200,
+        endedAt: Date.now(),
+        processKind: null,
+        parentAgentId: null,
+        toolUseId: null,
+        title: null,
+        isError: false,
+        rawEvent: null,
+        parentTaskId: null,
+        createdAt: new Date().toISOString(),
+      });
+      return JSON.stringify({ ok: true, total: st.messages.length });
+    })()`);
+    const injObj = JSON.parse(String(injMsg));
+    if (injObj.ok !== true) throw new Error(`确定性耗时夹具注入失败（${injObj.reason ?? 'unknown'}）`);
+    await waitFor('W-user-timestamp：夹具气泡渲染（marker 定位）', () => evalOk(ws, `[...document.querySelectorAll('.bubble-wrap--assistant .bubble')].some((b) => (b.innerText || '').includes('e2e-duration-fixture'))`), 8);
     const capState = await evalExpr(ws, `(() => {
       const wraps = [...document.querySelectorAll('.bubble-wrap--user')];
       const last = wraps[wraps.length - 1];
       if (!last) return JSON.stringify({ hasWrap: false });
       const cap = last.querySelector('.bubble--user .bubble__meta--sent');
       const bubble = last.querySelector('.bubble');
-      const asstWraps = [...document.querySelectorAll('.bubble-wrap--assistant')];
-      const lastAsst = asstWraps[asstWraps.length - 1] ?? null;
-      const dur = lastAsst ? lastAsst.querySelector('.bubble__meta-duration') : null;
+      const fxWrap = [...document.querySelectorAll('.bubble-wrap--assistant')]
+        .find((w) => (w.querySelector('.bubble')?.innerText || '').includes('e2e-duration-fixture'));
+      const dur = fxWrap ? fxWrap.querySelector('.bubble__meta-duration') : null;
       return JSON.stringify({
         hasWrap: true,
         hasCaption: !!cap,
@@ -2086,19 +2207,22 @@ async function main() {
     const capObj = JSON.parse(String(capState));
     if (capObj.hasWrap !== true) throw new Error('页面无 .bubble-wrap--user（物化消息未渲染 user 气泡）');
     if (capObj.hasCaption !== true) throw new Error('user 气泡内无 .bubble__meta--sent 时间行（A3 形态未落地：时间行应在气泡内底部）');
-    // P3 升秒级：时间行文案「你 · 发送于 HH:mm:ss」（秒位段两位）。
-    if (!/你 · 发送于 \d{1,2}:\d{2}:\d{2}/.test(String(capObj.capText))) {
-      throw new Error(`时间行文本不符（期望「你 · 发送于 HH:mm:ss」（P3 秒级），实际「${String(capObj.capText).slice(0, 60)}」）`);
+    // P3 升秒级：时间行文案「你 · 发送于」+ HH:mm:ss。【P9（ui-v2）同步】标签与时刻现为
+    // 气泡内两独立 span（bubble__meta-duration=「你 · 发送于」/ bubble__meta-stamp=HH:mm:ss），
+    // textContent 拼接无空格——正则改「发送于」后允许零空格（时刻段秒级形态判定不变）。
+    if (!/你 · 发送于\s*\d{1,2}:\d{2}:\d{2}/.test(String(capObj.capText))) {
+      throw new Error(`时间行文本不符（期望「你 · 发送于 HH:mm:ss」（P3 秒级，标签/时刻允许跨 span 无空格），实际「${String(capObj.capText).slice(0, 60)}」）`);
     }
     // P3：时间行时钟 svg 在位（bubble__meta-clock，位于「你 · 发送于」之前——与②共类）。
     if (capObj.capHasClock !== true) throw new Error('时间行内缺 svg.bubble__meta-clock（A3 后与②共类时钟未渲染）');
     if (capObj.bubbleHasSent !== true) {
       throw new Error(`气泡内缺「发送于」时间行（A3 后时间行应在气泡内，bubbleHasSent=${capObj.bubbleHasSent}）`);
     }
-    // P4-T11：assistant ②气泡脚注耗时文本恒时钟格式（m:ss / H:MM:SS），不得小数秒形态。
-    if (capObj.hasAsstDur !== true) throw new Error('assistant 气泡缺 .bubble__meta-duration（②脚注不在场，P4-T11 断言面缺失）');
+    // P4-T11（fix-f2 起断言载体=确定性夹具气泡）：②耗时文本恒时钟格式（m:ss / H:MM:SS），
+    // 不得小数秒形态；durationMs=4200 → 期望「0:04」。
+    if (capObj.hasAsstDur !== true) throw new Error('夹具 assistant 气泡缺 .bubble__meta-duration（durationMs=4200 已注入却未渲染——②耗时渲染链回归）');
     if (!/^\d+:\d{2}(:\d{2})?$/.test(String(capObj.asstDurText)) || /^\d+(\.\d+)?s$/.test(String(capObj.asstDurText))) {
-      throw new Error(`②耗时文本 '${capObj.asstDurText}' 不符时钟格式（期望 m:ss / H:MM:SS，不得小数秒形态——P4）`);
+      throw new Error(`②耗时文本 '${capObj.asstDurText}' 不符时钟格式（期望 m:ss / H:MM:SS，不得小数秒形态——P4；夹具 durationMs=4200 期望 0:04）`);
     }
     // ── F-r1-10（flow 疑问-Q1）终态后二次探针：④TurnTimer 运行态异常运行时取证 ──
     // 审查岗截图实证「②已落账（0:10·结束于）同帧 ④ 仍运行态（正在回复 10.7s+思考中 pill）」，
@@ -2139,7 +2263,7 @@ async function main() {
       : 'F-r1-10 疑问-Q1 结案：终态后 +2s/+5s 两探针 ④ 均已收敛完成态——瞬时窗口，已自愈';
     log(`  ℹ ${q1Verdict}`);
     if (exceptions.length > exceptionsBeforeT) throw new Error('W-user-timestamp 用例期间出现 exceptionThrown');
-    record('W-user-timestamp', 'PASS', `气泡内时间行断言 OK（「${capObj.capText}」匹配 /你 · 发送于 \\d{1,2}:\\d{2}:\\d{2}/（P3 秒级）+ 时钟 svg 在位；气泡内时间行在位）；②耗时 '${capObj.asstDurText}' 时钟格式（P4-T11）；会话=${mat.sessionName}；${q1Verdict}（探针@+2s=${probeJson1} @+5s=${probeJson2}）`);
+    record('W-user-timestamp', 'PASS', `气泡内时间行断言 OK（「${capObj.capText}」匹配 /你 · 发送于 \\d{1,2}:\\d{2}:\\d{2}/（P3 秒级）+ 时钟 svg 在位；气泡内时间行在位）；夹具②耗时 '${capObj.asstDurText}' 时钟格式（P4-T11；durationMs=4200 确定性注入，不依赖真实回合耗时）；会话=${mat.sessionName}；${q1Verdict}（探针@+2s=${probeJson1} @+5s=${probeJson2}）`);
     await screenshot(ws, 'W-user-timestamp');
     // 善后：删除自建物化会话（不污染真实会话列表）。
     const cleaned = await deleteActiveSessionViaStore(ws);
@@ -2259,19 +2383,15 @@ async function main() {
     const exceptionsBeforeM = exceptions.length;
     await ensureLanBridge(ws, 'W-mcp-scan');
     await evalExpr(ws, `(location.hash = '#/config?tab=mcp'), true`);
-    await waitFor('W-mcp-scan：MCP tab 就绪（作用域 rail 在位）', () => evalOk(ws, `!!document.querySelector('.mcp-rail')`), 20);
+    await waitFor('W-mcp-scan：MCP tab 就绪（单栏视图在位）', () => evalOk(ws, `!!document.querySelector('.mcp-single')`), 20);
     await waitFor('W-mcp-scan：列表加载收口（退出「正在读取」占位）', () => evalOk(ws, `(() => {
       return ![...document.querySelectorAll('.mcp-empty')].some((el) => (el.textContent || '').includes('正在读取'));
     })()`), 15);
-    // 1) 切用户级 scope（rail 按名定位 → active 标题行验证）。
-    const userClicked = await evalExpr(ws, `(() => {
-      const item = [...document.querySelectorAll('.mcp-rail-item')].find((el) => (el.querySelector('.mcp-rail-item__name')?.textContent || '').trim() === '用户级');
-      if (!item) return false;
-      item.click();
-      return true;
-    })()`);
-    if (userClicked !== true) throw new Error('未找到「用户级」rail 条目（E1 user 栏扫描入口不可达）');
-    await waitFor('W-mcp-scan：用户级 scope 激活（标题行切换）', () => evalOk(ws, `(document.querySelector('.mcp-title-row__name')?.textContent || '').trim() === '用户级'`), 8);
+    // 1) 切用户级 scope（【P9（ui-v2）同步】rail 按名定位 → .z-scope-dd 下拉选「用户级」；
+    //    激活验证 = z-group-title 文本（单栏组头标题行）。
+    const userClicked = await mcpPickScope(ws, '用户级');
+    if (userClicked !== true) throw new Error('作用域下拉无「用户级」选项（E1 user 栏扫描入口不可达）');
+    await waitFor('W-mcp-scan：用户级 scope 激活（组头标题切换）', () => evalOk(ws, `((document.querySelector('[aria-labelledby="cfg-tab-mcp"] .z-group-title')?.childNodes[0]?.textContent) || '').trim() === '用户级'`), 8);
     // 2) 扫描钮在位可点。
     const scanBtn = JSON.parse(String(await evalExpr(ws, `(() => {
       const btn = document.querySelector('[data-testid="mcp-scan-button"]');
@@ -2295,9 +2415,9 @@ async function main() {
     }
     await waitFor('W-mcp-scan：扫描完成复位（按钮回「扫描」）', () => evalOk(ws, `(document.querySelector('[data-testid="mcp-scan-button"]')?.textContent || '').trim() === '扫描'`), 20);
     await waitFor('W-mcp-scan：扫描完成 toast 反馈（扫描完成…）', () => evalOk(ws, `[...document.querySelectorAll('.mcp-toast')].some((t) => (t.textContent || '').includes('扫描完成'))`), 5, 100);
-    // 5) 列表渲染正常（无加载占位、卡片容器在位、快照仍可取）。
+    // 5) 列表渲染正常（无加载占位、【P9（ui-v2）同步】单栏容器 .mcp-single 在位、快照仍可取）。
     await waitFor('W-mcp-scan：列表渲染正常（无「正在读取」占位）', () => evalOk(ws, `(() => {
-      return !!document.querySelector('.mcp-main') && ![...document.querySelectorAll('.mcp-empty')].some((el) => (el.textContent || '').includes('正在读取'));
+      return !!document.querySelector('.mcp-single') && ![...document.querySelectorAll('.mcp-empty')].some((el) => (el.textContent || '').includes('正在读取'));
     })()`), 10);
     const snapOk = await evalOk(ws, `window.claudeLink.getMcpSnapshot().then((r) => !!r && Array.isArray(r.userServers) && Array.isArray(r.projectDirs))`);
     if (snapOk !== true) throw new Error('扫描后 getMcpSnapshot 形状异常');
@@ -2305,18 +2425,14 @@ async function main() {
     let afterStat = null;
     try { const st = fs.statSync(claudeJson); afterStat = { mtimeMs: st.mtimeMs, size: st.size }; } catch { afterStat = null; }
     const zeroWrite = beforeStat !== null && afterStat !== null && beforeStat.mtimeMs === afterStat.mtimeMs && beforeStat.size === afterStat.size;
-    // 7) managed 栏无钮有文案（DOM 抽验）。
-    const managedClicked = await evalExpr(ws, `(() => {
-      const item = [...document.querySelectorAll('.mcp-rail-item')].find((el) => (el.querySelector('.mcp-rail-item__name')?.textContent || '').trim() === 'Claude Link 管理');
-      if (!item) return false;
-      item.click();
-      return true;
-    })()`);
-    if (managedClicked !== true) throw new Error('未找到「Claude Link 管理」rail 条目');
-    await waitFor('W-mcp-scan：managed scope 激活', () => evalOk(ws, `(document.querySelector('.mcp-title-row__name')?.textContent || '').trim() === 'Claude Link 管理'`), 8);
+    // 7) managed 栏无钮有文案（DOM 抽验；【P9（ui-v2）同步】下拉切 managed + 组头标题/顶栏
+    //    scopeNoteHead 文案承载说明句）。
+    const managedClicked = await mcpPickScope(ws, 'Claude Link 管理');
+    if (managedClicked !== true) throw new Error('作用域下拉无「Claude Link 管理」选项');
+    await waitFor('W-mcp-scan：managed scope 激活', () => evalOk(ws, `((document.querySelector('[aria-labelledby="cfg-tab-mcp"] .z-group-title')?.childNodes[0]?.textContent) || '').trim() === 'Claude Link 管理'`), 8);
     const managedState = JSON.parse(String(await evalExpr(ws, `(() => {
       const btn = document.querySelector('[data-testid="mcp-scan-button"]');
-      const note = (document.querySelector('.mcp-title-row__name')?.closest('.mcp-title-row')?.parentElement?.textContent) || document.body.textContent || '';
+      const note = (document.querySelector('.mcp-single')?.textContent) || document.body.textContent || '';
       return JSON.stringify({ scanBtnAbsent: !btn, noteHasLinkText: note.includes('link 配置实时生效，无需扫描') });
     })()`)));
     if (managedState.scanBtnAbsent !== true) throw new Error('managed 栏出现了扫描钮（契约：managed 不设扫描入口）');
@@ -2326,45 +2442,78 @@ async function main() {
   } catch (e) { record('W-mcp-scan', 'FAIL', e.message); await screenshot(ws, 'W-mcp-scan-failed'); }
   await screenshot(ws, 'W-mcp-scan');
 
-  // ── W-skill-refresh-web：E5-2 网页端全局「立即刷新」busy→复位 + 项目「重新枚举」在位 ──
-  // 锚点（ConfigPage E5）：[data-testid="skill-refresh-button"]（.skill-sync-bar__now，busy=
-  // .skill-sync-bar__now--busy + 文案「刷新中…」，disabled=globalRefreshing）；[data-testid="skill-project-refresh"]。
+  // ── W-skill-refresh-web：E5-2 网页端 Skill 手动刷新 busy→复位 + 项目作用域刷新在位 ──
+  // 【P9（ui-v2）同步，2026-11-29】P6 单栏改版后总览卡/双栏（skill-sync-bar__now 立即刷新、
+  // skill-md-item rail、skill-project-refresh 重新枚举）全部移除——唯一刷新钮 =
+  // [data-testid="skill-scope-refresh"]（z-group-head 右侧；busy=disabled+文案「刷新中…」，
+  // disabled=activeSkillScopeRefreshing）；作用域切换 = .z-scope-dd 下拉（skill-scope-trigger/
+  // skill-scope-opt）。契约面不变：全局分支触发引擎重探（busy→复位）、项目分支同钮复扫（在位可点 +
+// 点击复扫 busy→复位，fix-f2 按 R3 §5.3 P2-2 补齐）。
   currentCase = 'W-skill-refresh-web';
   try {
     const exceptionsBeforeS = exceptions.length;
     await ensureLanBridge(ws, 'W-skill-refresh-web');
     await evalExpr(ws, `(location.hash = '#/config?tab=skill'), true`);
-    await waitFor('W-skill-refresh-web：Skill tab 就绪（全局刷新钮在位）', () => evalOk(ws, `!!document.querySelector('[data-testid="skill-refresh-button"]')`), 20);
-    // 1) 全局作用域「立即刷新」：点击 → busy 态（class + 文案「刷新中…」）→ 完成复位。
-    await evalExpr(ws, `document.querySelector('[data-testid="skill-refresh-button"]').click(), true`);
-    const busy = await waitFor('W-skill-refresh-web：busy 态出现（--busy class / 刷新中…）', () => evalOk(ws, `(() => {
-      const b = document.querySelector('[data-testid="skill-refresh-button"]');
-      return !!b && (b.classList.contains('skill-sync-bar__now--busy') || (b.textContent || '').includes('刷新中…'));
+    await waitFor('W-skill-refresh-web：Skill tab 就绪（唯一刷新钮在位）', () => evalOk(ws, `!!document.querySelector('[data-testid="skill-scope-refresh"]')`), 20);
+    // 1) 全局作用域「刷新」：点击 → busy 态（disabled / svg.z-spin / 文案「刷新中…」）→ 完成复位。
+    //    【fix-f2 补齐，2026-11-29】busy 断言补 svg.z-spin（R3 §5.3 P2-2 busy=svg.z-spin+文案+disabled
+    //    三标记；现源码 ConfigPage.vue:1467-1473 实证同源）。
+    await evalExpr(ws, `document.querySelector('[data-testid="skill-scope-refresh"]').click(), true`);
+    const busy = await waitFor('W-skill-refresh-web：busy 态出现（disabled / z-spin / 刷新中…）', () => evalOk(ws, `(() => {
+      const b = document.querySelector('[data-testid="skill-scope-refresh"]');
+      return !!b && (b.disabled === true || b.querySelector('svg.z-spin') !== null || (b.textContent || '').includes('刷新中…'));
     })()`), 5, 30).then(() => true).catch(() => false);
-    // 2) 完成态复位（globalRefreshing 收口；全局重探含 CLI 探测，预算 60s）。
-    await waitFor('W-skill-refresh-web：复位（立即刷新 + busy class 退场）', () => evalOk(ws, `(() => {
-      const b = document.querySelector('[data-testid="skill-refresh-button"]');
-      return !!b && !b.classList.contains('skill-sync-bar__now--busy') && (b.textContent || '').includes('立即刷新') && !b.disabled;
+    // 2) 完成态复位（activeSkillScopeRefreshing 收口；全局重探含 CLI 探测，预算 60s）。
+    await waitFor('W-skill-refresh-web：复位（刷新 + 非 disabled）', () => evalOk(ws, `(() => {
+      const b = document.querySelector('[data-testid="skill-scope-refresh"]');
+      return !!b && !b.disabled && (b.textContent || '').includes('刷新');
     })()`), 60);
-    // 3) 项目作用域「重新枚举」钮（E5-2 末项）：切项目目录 → v-if（skillScope.kind==='project'）在位可见。
+    // 3) 项目作用域刷新钮（E5-2 末项）：作用域下拉切项目目录（fixture）→ 刷新钮仍可用。
+    await evalExpr(ws, `(() => { document.querySelector('[data-testid="skill-scope-trigger"]')?.click(); return true; })()`);
+    await waitFor('W-skill-refresh-web：作用域菜单开', () => evalOk(ws, `(() => {
+      const menu = document.querySelector('.z-scope-menu');
+      return !!menu && menu.getBoundingClientRect().height > 0;
+    })()`), 5, 150);
     const projItemClicked = await evalExpr(ws, `(() => {
-      const item = [...document.querySelectorAll('.skill-md-item--project')].find((el) => (el.querySelector('.skill-md-item__name')?.textContent || '').trim() === 'fixture');
-      if (!item) return false;
-      item.click();
+      const opt = [...document.querySelectorAll('.z-scope-opt')]
+        .find((o) => (o.querySelector('.z-scope-opt__name')?.textContent || '').trim().startsWith('fixture'));
+      if (!opt) return false;
+      opt.click();
       return true;
     })()`);
-    if (projItemClicked !== true) throw new Error('项目目录条目「fixture」未找到（skill-md-item--project）');
-    await waitFor('W-skill-refresh-web：项目作用域激活（条目 --active）', () => evalOk(ws, `(() => {
-      const item = [...document.querySelectorAll('.skill-md-item--project')].find((el) => (el.querySelector('.skill-md-item__name')?.textContent || '').trim() === 'fixture');
-      return !!item && item.classList.contains('skill-md-item--active');
+    if (projItemClicked !== true) throw new Error('作用域下拉无项目目录「fixture」选项（z-scope-opt）');
+    // 组头标题读法（P9 修复轮）：Skill 面板 z-group-title 首子节点是 z-scope-dot 装饰 span，
+    // 标题文本在第二个文本节点——textContent 全文剔尾计数后比对（跨面板歧义已由 tabpanel
+    // 作用域限定解决）。
+    await waitFor('W-skill-refresh-web：项目作用域激活（组头标题=fixture）', () => evalOk(ws, `(() => {
+      const title = document.querySelector('[aria-labelledby="cfg-tab-skill"] .z-group-title');
+      if (!title) return false;
+      const t = (title.textContent || '').replace(/\\s*\\d+\\s*$/, '').trim();
+      return t === 'fixture';
     })()`), 8);
     const projBtnPresent = await evalOk(ws, `(() => {
-      const b = document.querySelector('[data-testid="skill-project-refresh"]');
+      const b = document.querySelector('[data-testid="skill-scope-refresh"]');
       return !!b && b.getClientRects().length > 0 && !b.disabled;
     })()`);
-    if (projBtnPresent !== true) throw new Error('项目作用域下「重新枚举」钮（skill-project-refresh）不在位/不可见');
+    if (projBtnPresent !== true) throw new Error('项目作用域下唯一刷新钮（skill-scope-refresh）不在位/不可用');
+    // 3b) 项目作用域同钮复扫【fix-f2 补齐，2026-11-29；R3 §5.3 P2-2「项目作用域同钮复扫断言」】：
+    //     点击同一刷新钮 → busy（best-effort，fixture 目录枚举亚帧级）→ 复位（硬断言）。
+    await evalExpr(ws, `(() => { document.querySelector('[data-testid="skill-scope-refresh"]')?.click(); return true; })()`);
+    const projBusy = await waitFor('W-skill-refresh-web：项目复扫 busy 态出现（disabled / z-spin / 刷新中…）', () => evalOk(ws, `(() => {
+      const b = document.querySelector('[data-testid="skill-scope-refresh"]');
+      return !!b && (b.disabled === true || b.querySelector('svg.z-spin') !== null || (b.textContent || '').includes('刷新中…'));
+    })()`), 5, 30).then(() => true).catch(() => false);
+    await waitFor('W-skill-refresh-web：项目复扫复位（刷新 + 非 disabled）', () => evalOk(ws, `(() => {
+      const b = document.querySelector('[data-testid="skill-scope-refresh"]');
+      return !!b && !b.disabled && (b.textContent || '').includes('刷新');
+    })()`), 30);
+    // 还原全局作用域（不残留给后续用例）。
+    await evalExpr(ws, `(() => { document.querySelector('[data-testid="skill-scope-trigger"]')?.click(); return true; })()`);
+    await sleep(300);
+    await evalExpr(ws, `(() => { const o = [...document.querySelectorAll('.z-scope-opt')].find((x) => (x.querySelector('.z-scope-opt__name')?.textContent || '').includes('全局')); o?.click(); return true; })()`);
+    await sleep(300);
     if (exceptions.length > exceptionsBeforeS) throw new Error('W-skill-refresh-web 用例期间出现 exceptionThrown');
-    record('W-skill-refresh-web', 'PASS', `网页端 Skill tab：全局 skill-refresh-button 点击 → busy 态${busy ? '捕获（--busy/刷新中…）' : '未捕获（亚帧级完成，30ms 轮询；复位断言已成立，申报降级）'} → 复位（立即刷新 + 非 disabled）；切项目目录（fixture）后 skill-project-refresh（重新枚举）在位可点`);
+    record('W-skill-refresh-web', 'PASS', `网页端 Skill tab（P6 单栏形态）：全局 skill-scope-refresh 点击 → busy 态${busy ? '捕获（disabled/z-spin/刷新中…）' : '未捕获（亚帧级完成，30ms 轮询；复位断言已成立，申报降级）'} → 复位（非 disabled）；切项目目录（fixture，z-scope-dd 下拉）后刷新钮在位可点 → 同钮复扫${projBusy ? 'busy 捕获' : '（busy 亚帧级未捕获，申报降级）'} → 复位（非 disabled）`);
   } catch (e) { record('W-skill-refresh-web', 'FAIL', e.message); await screenshot(ws, 'W-skill-refresh-web-failed'); }
   await screenshot(ws, 'W-skill-refresh-web');
 
@@ -2384,20 +2533,18 @@ async function main() {
     const fixtureDir = String(rawConfig.workingDirectory);
     const fixtureBasename = path.basename(fixtureDir);
     await ensureLanBridge(ws, 'W-mcp-external-change');
-    // ① 基线：MCP tab → fixture 目录 scope → 断言 e2e-ext-server 不在。
+    // ① 基线：MCP tab → fixture 目录 scope → 断言 e2e-ext-server 不在（【P9（ui-v2）同步】
+    //    .mcp-rail 死锚 → .mcp-single 单栏 + z-scope-dd 下拉切目录）。【F5 撤绕道】实现侧冷深链
+    //    兑现缺陷已修复（ConfigPage onMounted 补 mcpSettingsRef 刷新 + McpSettings watchEffect
+    //    空快照早退守卫），先跳 connection 再回 mcp 的两跳兜底废弃勿回潮，直接 hash 落 mcp。
     await evalExpr(ws, `(location.hash = '#/config?tab=mcp'), true`);
-    await waitFor('W-mcp-external-change：MCP tab 就绪', () => evalOk(ws, `!!document.querySelector('.mcp-rail')`), 20);
+    await waitFor('W-mcp-external-change：MCP tab 就绪', () => evalOk(ws, `!!document.querySelector('.mcp-single')`), 20);
     await waitFor('W-mcp-external-change：列表加载收口', () => evalOk(ws, `(() => {
       return ![...document.querySelectorAll('.mcp-empty')].some((el) => (el.textContent || '').includes('正在读取'));
     })()`), 15);
-    const clickedBase = await evalExpr(ws, `(() => {
-      const item = [...document.querySelectorAll('.mcp-rail-item')].find((el) => (el.querySelector('.mcp-rail-item__name')?.textContent || '').trim() === ${JSON.stringify(fixtureBasename)});
-      if (!item) return false;
-      item.click();
-      return true;
-    })()`);
-    if (clickedBase !== true) throw new Error(`rail 无夹具目录条目「${fixtureBasename}」（watcher/快照目录集未含默认工作目录？）`);
-    await waitFor('W-mcp-external-change：fixture scope 激活', () => evalOk(ws, `(document.querySelector('.mcp-title-row__name')?.textContent || '').trim() === ${JSON.stringify(fixtureBasename)}`), 8);
+    const clickedBase = await mcpPickScope(ws, fixtureBasename);
+    if (clickedBase !== true) throw new Error(`作用域下拉无夹具目录条目「${fixtureBasename}」（watcher/快照目录集未含默认工作目录？）`);
+    await waitFor('W-mcp-external-change：fixture scope 激活', () => evalOk(ws, `((document.querySelector('[aria-labelledby="cfg-tab-mcp"] .z-group-title')?.childNodes[0]?.textContent) || '').trim() === ${JSON.stringify(fixtureBasename)}`), 8);
     const baseNames = JSON.parse(String(await evalExpr(ws, `JSON.stringify([...document.querySelectorAll('button[aria-label^="测试连接"]')].map((b) => (b.getAttribute('aria-label') || '').replace(/^测试连接\\s*/, '')))`)));
     if (Array.isArray(baseNames) && baseNames.some((n) => String(n).includes('e2e-ext-server'))) {
       throw new Error('基线已含 e2e-ext-server（上轮残留 .mcp.json 未清理？）');
@@ -2411,19 +2558,17 @@ async function main() {
     log(`  外部直写 ${FIXTURE_MCPJSON}（等待 1.5s 去抖 + 广播窗）`);
     await sleep(3500);
     // ④ 导航回 MCP tab → fixture scope → 断言新增 server 卡片可见（广播 → 重拉链端到端）。
+    // 【F5 撤绕道】P9 修复轮的「先落 connection 再切回 mcp」两跳兜底废弃：实现侧冷深链兑现
+    // 缺陷已修复（ConfigPage onMounted 补 mcpSettingsRef 刷新 + McpSettings watchEffect 空快照
+    // 早退守卫），直接 hash 冷深链落 mcp 即触发挂载重拉；两跳形态勿回潮。
     await evalExpr(ws, `(location.hash = '#/config?tab=mcp'), true`);
-    await waitFor('W-mcp-external-change：回 MCP tab 就绪', () => evalOk(ws, `!!document.querySelector('.mcp-rail')`), 20);
+    await waitFor('W-mcp-external-change：回 MCP tab 就绪', () => evalOk(ws, `!!document.querySelector('.mcp-single')`), 20);
     await waitFor('W-mcp-external-change：列表加载收口（重拉后）', () => evalOk(ws, `(() => {
       return ![...document.querySelectorAll('.mcp-empty')].some((el) => (el.textContent || '').includes('正在读取'));
     })()`), 20);
-    const clickedBack = await evalExpr(ws, `(() => {
-      const item = [...document.querySelectorAll('.mcp-rail-item')].find((el) => (el.querySelector('.mcp-rail-item__name')?.textContent || '').trim() === ${JSON.stringify(fixtureBasename)});
-      if (!item) return false;
-      item.click();
-      return true;
-    })()`);
-    if (clickedBack !== true) throw new Error(`回 tab 后 rail 无「${fixtureBasename}」条目`);
-    await waitFor('W-mcp-external-change：fixture scope 激活（回）', () => evalOk(ws, `(document.querySelector('.mcp-title-row__name')?.textContent || '').trim() === ${JSON.stringify(fixtureBasename)}`), 8);
+    const clickedBack = await mcpPickScope(ws, fixtureBasename);
+    if (clickedBack !== true) throw new Error(`回 tab 后作用域下拉无「${fixtureBasename}」条目`);
+    await waitFor('W-mcp-external-change：fixture scope 激活（回）', () => evalOk(ws, `((document.querySelector('[aria-labelledby="cfg-tab-mcp"] .z-group-title')?.childNodes[0]?.textContent) || '').trim() === ${JSON.stringify(fixtureBasename)}`), 8);
     await waitFor('W-mcp-external-change：e2e-ext-server 卡片可见（重拉链通）', () => evalOk(ws, `[...document.querySelectorAll('button[aria-label^="测试连接"]')].some((b) => (b.getAttribute('aria-label') || '').includes('e2e-ext-server'))`), 20, 300);
     if (exceptions.length > exceptionsBeforeE) throw new Error('W-mcp-external-change 用例期间出现 exceptionThrown');
     record('W-mcp-external-change', 'PASS', `外部进程直写 ${fixtureBasename}/.mcp.json（新增 e2e-ext-server）→ 等 3.5s（≥1.5s 去抖）→ 导航回 MCP tab → fixture scope 卡片出现（基线 0 卡 → 新增 1 卡；广播→重拉→网页端可见端到端通；夹具用后删除）`);
@@ -2516,14 +2661,17 @@ async function main() {
   // ── W-queue-restore-countdown：T1R-1 倒计时中刷新 → 恢复门+状态可见 → 发送=入队 ──
   // 前置：queueEnabled=true（隔离配置 seed 既有 true，设置面开关选择器无需校准——申报）；
   // taskDelayMinutes=1 → 倒计时窗 60s，全部断言窗内完成。步骤含 A2-3 顺序断言（入队追加尾部）
-  // 与 A3-3 恢复中路由不阻塞（并入步骤 4.5）。恢复门采样降级纪律照 T1R-1 期望 a：
-  // 抢不到禁用态样本 → 附属条目 SKIP-with-reason（结构钉 tdd-queue-restore-gate-verify 兜底；
-  // round-002 P24 修复后 SKIP 理由带首采样直接证据，非推断），「恢复完成后发送可用 + 状态横条
-  // 已呈现 + P35 倒计时秒数两采样递减（期望 b 指示随 QUEUE_EVENT 增量更新的 DOM 直测）」必断言。
-  // 入队证据三件套（T1R-1 期望 c）+ 无直发回合 + 原任务不打断抽样断言（countdown 连续 + 任务卡
-  // 次序；完整执行链由 W-queue-restore-running 承担——t1b 点报告申报范围）。
+  // 与 A3-3 恢复中路由不阻塞（并入步骤 4.5）。恢复门样本改确定性捕获（fix-R1-1，round-002
+  // F-R2-1①：旧「抢不到禁用态样本 → 附属条目 SKIP-with-reason」降级路径废弃——夹具时序竞速
+  // 随机翻面，本质即依赖不确定性；现以恢复门挂起桩 seed 确定长度恢复窗，见 GATE_HOLD_SOURCE
+  // 头注；未捕获 = 确定性机制失效 → 附属条目与主条目一并 FAIL，零降级），「恢复完成后发送
+  // 可用 + 状态横条已呈现 + P35 倒计时秒数两采样递减（期望 b 指示随 QUEUE_EVENT 增量更新的
+  // DOM 直测）」必断言不变。入队证据三件套（T1R-1 期望 c）+ 无直发回合 + 原任务不打断抽样
+  // 断言（countdown 连续 + 任务卡次序；完整执行链由 W-queue-restore-running 承担——t1b 点
+  // 报告申报范围）。
   currentCase = 'W-queue-restore-countdown';
   let wqrcSid = '';
+  let gateHoldScriptId = '';
   try {
     const exceptionsBeforeQ1 = exceptions.length;
     await ensureLanBridge(ws, 'W-queue-restore-countdown');
@@ -2547,9 +2695,13 @@ async function main() {
     await evalExpr(ws, `window.claudeLink.setTaskPaused(${JSON.stringify(add1.taskId)}, false).then(() => true)`);
     const ovCount = await pollOverview(ws, wqrcSid, '任务#1 进入 countdown（暂停→恢复 arm）', (o) => o.state?.status === 'countdown', 15);
     log(`  倒计时窗在位（remaining=${ovCount.state.countdownRemaining}s interval=${ovCount.state.intervalSeconds}s）`);
-    // 4) 立即整页刷新（落在 countdown 窗内；等刷新完成后）+ 桥重连 + 路由就绪 + 50ms 紧轮询抢
-    //    「恢复未完成态」样本（reloadAndReconnect 已含 Page.loadEventFired 完成等待——P24 修复，
-    //    断言不再可能落预刷新旧页）。
+    // 4) 确定性恢复窗 seed（fix-R1-1）：reload 前注册新文档脚本（挂起桩，见 GATE_HOLD_SOURCE
+    //    头注）→ 立即整页刷新（落在 countdown 窗内；等刷新完成后）+ 桥重连 + 路由就绪 + 50ms
+    //    紧轮询抢「恢复未完成态」样本（reloadAndReconnect 已含 Page.loadEventFired 完成等待——
+    //    P24 修复，断言不再可能落预刷新旧页）。挂起窗 2500ms ≫ 采样间隔 50ms → 任意相位必采到
+    //    ≥1 帧 textareaDisabled=true（确定性判据取代裸竞速）。
+    const addScript = await cdpSend(ws, 'Page.addScriptToEvaluateOnNewDocument', { source: GATE_HOLD_SOURCE });
+    gateHoldScriptId = String(addScript?.identifier ?? '');
     await reloadAndReconnect(ws, 'W-queue-restore-countdown');
     let caughtRecovering = null;
     let firstSample = null;
@@ -2568,16 +2720,17 @@ async function main() {
       if (gate.textareaDisabled === false && strip.present && strip.text.includes('倒计时')) break;
       await sleep(50);
     }
-    // 4.5) A3-3 恢复中路由不阻塞（仅采样捕获时执行；未捕获走 SKIP 降级条目，理由带首采样实测证据）。
-    if (caughtRecovering) {
-      await evalExpr(ws, `(location.hash = '#/config?tab=mcp'), true`);
-      await waitFor('W-queue-restore-countdown：恢复中路由不阻塞（config 页可渲染）', () => evalOk(ws, `!!document.querySelector('.mcp-rail')`), 10);
-      await evalExpr(ws, `(location.hash = '#/'), true`);
-      await waitFor('W-queue-restore-countdown：恢复中路由不阻塞（切回 chat 页）', () => evalOk(ws, `!!document.querySelector('button.new-button')`), 10);
-      record('W-queue-restore-countdown-gate-sample', 'PASS', `恢复门禁用态样本捕获（textareaDisabled=${caughtRecovering.textareaDisabled} strip='${caughtRecovering.stripText.slice(0, 20)}'）+ A3-3 恢复中路由不阻塞（config↔chat 往返可渲染）`);
-    } else {
-      record('W-queue-restore-countdown-gate-sample', 'SKIP', `恢复门禁用态样本未捕获（reload 完成等待修复后实测：首采样即恢复完成——textareaDisabled=${firstSample?.gate.textareaDisabled} strip='${String(firstSample?.strip.text ?? '').slice(0, 24)}'，共采样 ${sampleCount} 次全程未见禁用/恢复中态；loadOverview 先于首采样完成，直接证据非推断）——按 T1R-1 期望 a 降级申报：恢复门禁用绑定由结构钉 A3-1（npx tsx scripts/tdd-queue-restore-gate-verify.ts）兜底；A3-3 路由不阻塞同因未测（依赖恢复中窗口在场）`);
+    // 4.5) A3-3 恢复中路由不阻塞（采样捕获后执行；样本=挂起窗内 renderer 恢复门真实禁用态）。
+    //      未捕获 = 确定性机制失效 → 附属条目 FAIL + 主条目中断（旧 SKIP 降级路径废弃，零降级）。
+    if (!caughtRecovering) {
+      record('W-queue-restore-countdown-gate-sample', 'FAIL', `挂起窗（${GATE_HOLD_MS}ms）内未采到禁用态样本（共采样 ${sampleCount} 次，首采样 textareaDisabled=${firstSample?.gate.textareaDisabled} strip='${String(firstSample?.strip.text ?? '').slice(0, 24)}'）——确定性恢复窗机制失效（非时序竞速），零降级纪律改判 FAIL（旧 SKIP 降级路径废弃勿回潮）`);
+      throw new Error('恢复门禁用态样本未捕获（挂起窗机制失效，fix-R1-1 确定性判据未成立）');
     }
+    await evalExpr(ws, `(location.hash = '#/config?tab=mcp'), true`);
+    await waitFor('W-queue-restore-countdown：恢复中路由不阻塞（config 页可渲染）', () => evalOk(ws, `!!document.querySelector('.mcp-single')`), 10);
+    await evalExpr(ws, `(location.hash = '#/'), true`);
+    await waitFor('W-queue-restore-countdown：恢复中路由不阻塞（切回 chat 页）', () => evalOk(ws, `!!document.querySelector('button.new-button')`), 10);
+    record('W-queue-restore-countdown-gate-sample', 'PASS', `恢复门禁用态样本捕获（textareaDisabled=${caughtRecovering.textareaDisabled} strip='${caughtRecovering.stripText.slice(0, 20)}'，第 ${sampleCount} 次采样；挂起窗 ${GATE_HOLD_MS}ms 确定覆盖）+ A3-3 恢复中路由不阻塞（config↔chat 往返可渲染）`);
     // 5) 恢复完成后（必断言）：状态横条已呈现（倒计时剩余秒数形态；轮询收口防单点读抖动）
     //    + 发送可用 + P35 期望 b DOM 直测：倒计时秒数两采样递减（指示随 QUEUE_EVENT 增量更新，
     //    第二采样 < 第一采样；15s 预算远小于 60s 倒计时窗，超时即指示冻结/倒退 → FAIL）。
@@ -2644,6 +2797,16 @@ async function main() {
     record('W-queue-restore-countdown', 'PASS', `倒计时中刷新→恢复→发送=入队全链：基线空态 standby → addTask#1 → countdown(remaining=${ovCount.state.countdownRemaining}s) → 整页刷新（等加载完成）→ 恢复后发送可用+状态横条「${stripAfter.text}」+ P35 两采样递减（${cdS1}s→${sample2.s2}s）→ 发送=入队（notice「${String(notice).slice(0, 24)}」+ 任务卡 e2e-t1r1-usermsg + tasks_changed 帧 sessionId 匹配 + assistant 气泡 ${bubblesBeforeSend}→${bubblesAfterSend} 无直发回合）+ A2-4 尾部追加 [task1, usermsg] + 原任务不打断抽样（countdown 继续/task1 pending）`);
     await screenshot(ws, 'W-queue-restore-countdown');
   } catch (e) { record('W-queue-restore-countdown', 'FAIL', e.message); await screenshot(ws, 'W-queue-restore-countdown-failed'); }
+  finally {
+    // 挂起桩撤除（fix-R1-1【F5 撤绕道】同风格收口）：新文档脚本移除（防后续用例 reload 再挂起）
+    // + 活动页还原真实通道（在途挂起调用经闭包 orig 照常回包，还原不撕裂；幂等——未武装时 no-op）。
+    if (gateHoldScriptId) {
+      try { await cdpSend(ws, 'Page.removeScriptToEvaluateOnNewDocument', { identifier: gateHoldScriptId }); gateHoldScriptId = ''; } catch { /* 尽力而为 */ }
+    }
+    try {
+      await evalExpr(ws, `(() => { const o = window.__e2eGateHoldOrig; if (o && window.claudeLink) { window.claudeLink.getQueueOverview = o; } window.__e2eGateHoldOrig = null; window.__e2eGateHold = null; return true; })()`);
+    } catch (e) { log(`  W-queue-restore-countdown 挂起桩还原异常（申报）：${String(e.message).slice(0, 120)}`); }
+  }
   // 善后：清队列任务（countdown 走完前删除 pending 任务；若已在执行则先中断该回合），删物化会话。
   try {
     if (wqrcSid) {
@@ -2896,8 +3059,10 @@ async function main() {
   // F1-2a/F1-2b 由「成功形态可见」翻转为「不可见」（载体不存在或零尺寸/隐藏的等价不可见形态，
   // 且不得出现 turn-footnote--success 类）；F1-3「仅最新回合」改挂 interrupted 对照——pinia 注入
   // interrupted 记账（session store 单槽，空闲态入账）→ 载体恰 1 且 kind interrupted → 真实发送
-  // 新回合（markRunning 清槽）→ 载体退场（清槽行为不变的结构性证明）。工具结尾措辞
-  //（※首跑校准）：指示模型调用 Bash echo 后回复 42；工具块 .tool-row 在末条内容块区。
+  // 新回合（markRunning 清槽）→ 载体退场（清槽行为不变的结构性证明）。F1-2b 工具结尾驱动改
+  // 夹具消息注入（fix-R1-2，round-002 F-R2-1②）：旧「指示模型调用 Bash echo（※首跑校准措辞）
+  // + 重发一次」依赖真实模型配合（toolSeen 随机翻面 → SKIP 降级），现直注 tool_use+tool_result
+  // 回执对（详见②内注记）；工具块 .tool-row 在末条内容块区，缺场即 FAIL。
   currentCase = 'W-turn-footnote';
   let wfnSid = '';
   try {
@@ -2938,40 +3103,53 @@ async function main() {
     }
     await screenshot(ws, 'W-turn-footnote-text-tail');
     // ② F1-2b：工具+思考结尾回合 → 成功脚注同判不可见（P2）；toolSeen 保留（工具块观测面）。
-    // 终态检测容忍零流式（单次回复 stream-group 可能整回合不渲染——run-6 实测）+ 容错重发
-    //（一次）：工具回合对上游偶发 error 重发一次拿工具块（申报：重发不放宽 P2 断言）。
+    // 驱动机制改夹具消息注入（fix-R1-2，round-002 F-R2-1②）：旧实现「真实发送 + 容错重发一次」
+    // 依赖模型配合调用 Bash（toolSeen 随机翻面 → SKIP 降级路径），现直接向会话注入含工具调用
+    // 回执的夹具消息——session store addMessage 逐字段镜像 cli-shared.persistMessageParts 落库
+    // 形态（tool_use：role assistant、content=JSON.stringify({name,input})、processKind
+    // 'tool:Bash'、toolUseId；tool_result：role tool、eventType 'tool_result'、processKind
+    // 'tool:result'、同 toolUseId 配对），渲染面真实走通（MessageList 分组 → 过程组 2 条
+    // <MIN_FOLD(3) 不折叠 → ToolCallBlock 行式展开）。不注入 user 消息（role!=='user' 不触发
+    // maybeAnalyzeTopicForFirstUserMessage 自动改名链，零额外真实回合/计费）。P2 脚注断言原文
+    // 逐字保留（零放松）；.tool-row 缺场即 FAIL（旧 SKIP 降级路径废弃勿回潮）。
+    const toolTailInjected = JSON.parse(String(await evalExpr(ws, `(() => {
+      const app = document.querySelector('#app');
+      const pinia = app && app.__vue_app__ ? app.__vue_app__.config.globalProperties.$pinia : null;
+      const st = pinia && pinia._s ? pinia._s.get('session') : null;
+      if (!st) return JSON.stringify({ ok: false, reason: 'no-session-store' });
+      const sid = st.activeSession && st.activeSession.id;
+      if (!sid) return JSON.stringify({ ok: false, reason: 'no-active-session' });
+      const mk = (id, role, content, eventType, processKind, toolUseId) => ({
+        id, sessionId: sid, role, content, eventType,
+        costUsd: null, durationMs: null, endedAt: null,
+        processKind, parentAgentId: null, toolUseId, title: null,
+        isError: false, rawEvent: null, parentTaskId: null,
+        createdAt: new Date().toISOString(),
+      });
+      const toolUseId = 'e2e-f1-2b-bash-tooluse-1';
+      st.addMessage(mk('e2e-f1-2b-use-1', 'assistant', JSON.stringify({ name: 'Bash', input: { command: 'echo e2e-footnote-probe', description: '回显探针字符串' } }, null, 2), 'tool_use', 'tool:Bash', toolUseId));
+      st.addMessage(mk('e2e-f1-2b-result-1', 'tool', 'e2e-footnote-probe', 'tool_result', 'tool:result', toolUseId));
+      return JSON.stringify({ ok: true, sid, messages: st.messages.length });
+    })()`)));
+    if (!toolTailInjected.ok) throw new Error(`F1-2b 夹具注入失败（${toolTailInjected.reason ?? 'unknown'}）`);
+    await waitFor('W-turn-footnote：夹具工具块渲染（.tool-row 在场）', () => evalOk(ws, `!!document.querySelector('.tool-row')`), 5);
     let toolSeen = false;
     let fnState2 = null;
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      // 每次尝试独立取气泡基线（跨尝试复用全局基线会让第 2 次的终态检测被第 1 次的产出
-      // 瞬时满足——run-7 假红根因）。
-      const beforeThis = Number(await assistantBubbleCount(ws));
-      await setChatInput(ws, '请调用 Bash 工具执行命令：echo e2e-footnote-probe。执行完成后只回复数字 42,不要使用任何其他工具。');
-      await clickSend(ws);
-      await waitFor(`W-turn-footnote：第二回合 user 气泡受理（第 ${attempt} 次）`, () => evalOk(ws, `[...document.querySelectorAll('.bubble-wrap--user .bubble')].filter((b) => (b.innerText || '').includes('e2e-footnote-probe')).length >= ${attempt}`), 10);
-      // 终态：无 stream-group 且 assistant 气泡数增长（新回合产出落 DOM；成功/错误文本均算终态；
-      // 零流式回合 stream-group 可能整回合不渲染——终端条件已不依赖其在场）。
-      await waitFor(`W-turn-footnote：工具回合终态（第 ${attempt} 次）`, () => evalOk(ws, `(() => {
-        const b = document.querySelectorAll('.bubble--assistant').length;
-        return !document.querySelector('.stream-group') && b > ${beforeThis};
-      })()`), 150);
-      await sleep(1200); // 同①：等满旧实现脚注渲染窗再判
-      toolSeen = await evalOk(ws, `!!document.querySelector('.tool-row')`);
-      fnState2 = JSON.parse(String(await evalExpr(ws, `(() => {
-        const fns = [...document.querySelectorAll('[data-testid="turn-footnote"]')];
-        const last = fns[fns.length - 1] ?? null;
-        const visible = !!last && last.offsetParent !== null && (last.offsetWidth > 0 || last.offsetHeight > 0);
-        return JSON.stringify({
-          count: fns.length,
-          text: last ? ((last.textContent || '').trim()) : '',
-          kind: last ? (last.className || '') : '',
-          visible,
-          anySuccess: !!document.querySelector('.turn-footnote--success'),
-        });
-      })()`)));
-      if (toolSeen && fnState2.count === 0 && !fnState2.anySuccess) break;
-      if (attempt === 1) log(`  footnote 工具回合首试未达工具+不可见形态（toolSeen=${toolSeen} footnote count=${fnState2?.count}），重发一次`);
-    }
+    await sleep(1200); // 同①：等满旧实现脚注渲染窗再判（迟到渲染窗覆盖，P2 断言语义不变）
+    toolSeen = await evalOk(ws, `!!document.querySelector('.tool-row')`);
+    fnState2 = JSON.parse(String(await evalExpr(ws, `(() => {
+      const fns = [...document.querySelectorAll('[data-testid="turn-footnote"]')];
+      const last = fns[fns.length - 1] ?? null;
+      const visible = !!last && last.offsetParent !== null && (last.offsetWidth > 0 || last.offsetHeight > 0);
+      return JSON.stringify({
+        count: fns.length,
+        text: last ? ((last.textContent || '').trim()) : '',
+        kind: last ? (last.className || '') : '',
+        visible,
+        anySuccess: !!document.querySelector('.turn-footnote--success'),
+      });
+    })()`)));
+    if (!toolSeen) throw new Error('夹具注入后工具块未渲染（.tool-row 缺场）——工具结尾形态渲染链回归（fix-R1-2 确定性驱动未成立）');
     if (!fnState2 || fnState2.anySuccess || (fnState2.count > 0 && fnState2.visible)) {
       throw new Error(`工具回合后成功脚注可见或 --success 在场（count=${fnState2?.count ?? 'n/a'}，anySuccess=${fnState2?.anySuccess}）——P2 违背`);
     }
@@ -3009,15 +3187,11 @@ async function main() {
       return !document.querySelector('.stream-group') && b > ${beforeNew};
     })()`), 150);
     if (exceptions.length > exceptionsBeforeF) throw new Error('W-turn-footnote 用例期间出现 exceptionThrown');
-    record('W-turn-footnote', 'PASS', `F1-2a（P2 翻转）：成功正文结尾回合成功脚注不可见（count=${fnState1.count}、anySuccess=false）且②气泡脚注在场（'${fnState1.durText}' 时钟格式）；F1-2b：工具${toolSeen ? '在场' : '未见——重发后仍未见（降级申报见 tooltail 条目）'}回合同判不可见；F1-3（interrupted 对照）：注入 interrupted 记账 → 载体恰 1（kind interrupted）→ 新回合 markRunning 清槽 → 载体退场（仅最新回合行为不变）`);
+    record('W-turn-footnote', 'PASS', `F1-2a（P2 翻转）：成功正文结尾回合成功脚注不可见（count=${fnState1.count}、anySuccess=false）且②气泡脚注在场（'${fnState1.durText}' 时钟格式）；F1-2b：工具在场（夹具注入确定性驱动，fix-R1-2）回合同判不可见；F1-3（interrupted 对照）：注入 interrupted 记账 → 载体恰 1（kind interrupted）→ 新回合 markRunning 清槽 → 载体退场（仅最新回合行为不变）`);
     await screenshot(ws, 'W-turn-footnote');
-    // F1-2b 附属记账：工具块在场 → PASS；否则 SKIP-with-reason（夹具降级申报：措辞已按 ※校准窗
-    // 调整 + 重发一次，模型不配合/上游 error 均非本用例可控行）。
-    if (toolSeen) {
-      record('W-turn-footnote-tooltail', 'PASS', `F1-2b 工具+思考结尾形态：工具块（.tool-row）在末条内容区 + 成功脚注不可见（P2：②气泡脚注承接信息）`);
-    } else {
-      record('W-turn-footnote-tooltail', 'SKIP', `模型未配合调用 Bash 工具（toolSeen=false；措辞已校准+重发一次，LLM/上游行为非本用例可控行）——工具结尾形态由结构钉 F1-1（npx tsx scripts/tdd-turn-final-footnote-verify.ts 脚注载体与渲染条件）兜底；正文结尾/仅最新回合两断言已在主条目成立`);
-    }
+    // F1-2b 附属记账（fix-R1-2）：夹具注入确定性驱动 → toolSeen 恒真；缺场已在②内 FAIL 中断
+    //（主条目一并 FAIL），旧「模型未配合 → SKIP-with-reason」降级路径废弃勿回潮。
+    record('W-turn-footnote-tooltail', 'PASS', `F1-2b 工具+思考结尾形态：工具块（.tool-row）在末条内容区（夹具 tool_use+tool_result 注入，驱动确定性化）+ 成功脚注不可见（P2：②气泡脚注承接信息）`);
   } catch (e) { record('W-turn-footnote', 'FAIL', e.message); await screenshot(ws, 'W-turn-footnote-failed'); }
   await deleteActiveSessionViaStore(ws);
   await screenshot(ws, 'W-turn-footnote-cleaned');

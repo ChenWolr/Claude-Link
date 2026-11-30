@@ -58,11 +58,12 @@
 //   先等 .fp-overlay 卸载清场（R2-F14），点击再带重试环保底。
 //
 // 退出协议（对齐 cdp-*-e2e 约定）：
-//   exit 0：全部布局断言 + A1/A2/A3/E1/E2/E6/G2/I7/B4 场景断言 + D1/A3-5/C1-13 场景组通过
-//         （G1/G3/G4/R1/R2 五组整组 SKIP——功能未落盘，留独立任务（slate/UI13 债）；逐组理由见
-//           main() 内 R2-H 留痕。R2-H 甄别证据：banner 页级常显（ConfigPage.vue:780-784）、
-//           role=tablist/tabpanel 与 cfg-tab-web 全文件零命中、字号控件=select（:937）、font-seg 与
-//           session-link__r1 git log -S 全史零命中——五组锚面均属从未落盘功能，非行为回归。）
+//   exit 0：全部布局断言 + A1/A2/A3/E1/E2/E6/G2/G3/I7/B4 场景断言 + D1/A3-5/C1-13 场景组通过
+//         （P9 ui-v2 2026-11-29 更新：G3 前提已随 P4/P8 落盘，解除 SKIP 恢复执行（断言体已迁移到
+//           新锚 nav.snav__scroll / settings-nav-back / settings-frame 深链）；G1/G4/R1/R2 四组整组
+//           SKIP——G1 前提被 P4 永久退役（CLI 横幅迁入侧栏胶囊→诊断弹窗，页面级横幅不存在），
+//           G4 挂点已落盘但 Enter/IME 运行时面重写归独立任务，R1/R2 所钉 session-link__r1/__r2
+//           形态 git log -S 全史零命中（从未落盘）；逐组理由见 main() 内 P9/R2-H 留痕。）
 //   exit 1：断言失败（实现回归）
 //   exit 2：前置条件不满足（ISO 自举失败 / out/ 产物缺失或过期）——「无法执行」，不算通过
 //
@@ -257,39 +258,57 @@ async function setViewport(ws, width, height) {
 }
 
 async function readRects(ws) {
+  // P9（ui-v2 2026-11-29）同步：旧 .workbench/.stage 锚已随 P4 设置页改版移除——
+  // 配置页舞台 = .settings-frame（workspace-main--config 内嵌），内容列 = .settings-col。
   return evalExpr(ws, `(() => {
-    const r = (sel) => { const el = document.querySelector(sel); if (!el) return null; const b = el.getBoundingClientRect(); return { w: b.width, h: b.height, top: b.top, bottom: b.bottom }; };
-    return { workbench: r('.workbench'), stage: r('.stage'), composer: r('.chat-composer') };
+    const r = (sel) => { const el = document.querySelector(sel); if (!el) return null; const b = el.getBoundingClientRect(); return { w: b.width, h: b.height, top: b.top, bottom: b.bottom, left: b.left, right: b.right }; };
+    return { frame: r('.settings-frame'), main: r('.workspace-main'), col: r('.settings-col'), composer: r('.chat-composer') };
   })()`);
 }
 
 async function enterConfig(ws) {
   // 【p5c 加固申报，2026-11-20】原盲垫 800ms 单次判定在冷启动慢时假红（本轮实测 3 跑 2 中招
   // 「未进入配置页」exit 2——路由挂载 >800ms 即误判前置失败）。改轮询等待 ≤8s（同文件
-  // enterConfigWait/R2-H plumbing 加固先例），判定语义不变（仍要求 .workbench 在场）。
+  // enterConfigWait/R2-H plumbing 加固先例），判定语义不变（仍要求舞台在场——P9 ui-v2 同步：
+  // 旧 .workbench 锚已移除，现行锚 = .settings-frame）。
   await evalExpr(ws, `document.querySelector('.settings-link')?.click(), true`);
   const deadline = Date.now() + 8000;
   for (;;) {
-    const ok = await evalExpr(ws, `!!document.querySelector('.workbench')`);
+    const ok = await evalExpr(ws, `!!document.querySelector('.settings-frame')`);
     if (ok) return true;
     if (Date.now() > deadline) {
       // 点 settings-link 重试一次再等一轮（首点可能落在路由切换窗口内落空）。
       await evalExpr(ws, `document.querySelector('.settings-link')?.click(), true`);
       await sleep(800);
-      return evalExpr(ws, `!!document.querySelector('.workbench')`);
+      return evalExpr(ws, `!!document.querySelector('.settings-frame')`);
     }
     await sleep(300);
   }
 }
 async function enterChat(ws) {
-  await evalExpr(ws, `(() => {
+  // 【P9（ui-v2）加固，2026-11-29】P4 三态侧栏后，/config 路由臂（AppSidebar isConfigRoute
+  // 首臂）既无 .session-link 也无 .new-button——从设置页回聊天唯一用户路径 = 「返回会话」钮
+  // （router.push('/')）。补该兜底：钮点 > hash 直改（真实用户路径优先），并等待路由真正落位
+  // （原盲垫 800ms 在重负载首启会不够——同 enterConfig 轮询加固先例）。
+  const how = await evalExpr(ws, `(() => {
+    const b = document.querySelector('[data-testid="settings-nav-back"]');
+    if (b) { b.click(); return 'snav-back'; }
     const l = document.querySelector('.session-link');
-    if (l) { l.click(); return true; }
+    if (l) { l.click(); return 'link'; }
     const nb = document.querySelector('.new-button');
-    if (nb) { nb.click(); return true; }
-    return false;
+    if (nb) { nb.click(); return 'newbtn'; }
+    location.hash = '#/';
+    return 'hash';
   })()`);
-  await sleep(800);
+  void how;
+  const deadline = Date.now() + 8000;
+  for (;;) {
+    const onChat = await evalExpr(ws, `location.hash === '#/' || location.hash === ''`);
+    if (onChat) break;
+    if (Date.now() > deadline) break;
+    await sleep(300);
+  }
+  await sleep(400);
 }
 
 async function main() {
@@ -330,37 +349,72 @@ async function main() {
 
   // 进入配置页（默认视口 1200×800）。
   const onConfig = await enterConfig(ws);
-  precondition(onConfig, '未进入配置页（.workbench 不存在）。exit 2。');
+  precondition(onConfig, '未进入配置页（.settings-frame 不存在）。exit 2。');
 
-  // ── L1：还原 1200×800 —— 工作区高度填满（无底部大留白）──
-  await check('L1 还原 1200×800：.workbench 高度填满 .stage（底部无大留白）', async () => {
+  // P9（ui-v2 2026-11-29）同步：P4 改版后契约锚点迁移——舞台=.settings-frame（workspace-main
+  // --config 内嵌 padding 8px 8px 8px 0），连接页内容列=.settings-col.is-conn-layout（max 980px，
+  // 非旧 800px 统一契约）。L1/L2/L3 断言语义随新结构重锚（高度填满/不 letterbox/聊天 800 契约）。
+  const frameFillsMain = (r, tag) => {
+    if (!r.frame || !r.main) throw new Error(`${tag}：settings-frame/workspace-main 矩形缺失`);
+    const gaps = {
+      top: Math.abs(r.frame.top - (r.main.top + 8)),
+      bottom: Math.abs(r.main.bottom - 8 - r.frame.bottom),
+      right: Math.abs(r.main.right - 8 - r.frame.right),
+    };
+    log(`     ${tag} 填满实测 Δtop=${gaps.top.toFixed(1)} Δbottom=${gaps.bottom.toFixed(1)} Δright=${gaps.right.toFixed(1)}`);
+    if (gaps.top > 4 || gaps.bottom > 4 || gaps.right > 4) {
+      throw new Error(`${tag}：settings-frame 未填满 workspace-main 内嵌区（Δtop=${gaps.top.toFixed(1)} Δbottom=${gaps.bottom.toFixed(1)} Δright=${gaps.right.toFixed(1)} > 4px，letterbox/溢出回归）`);
+    }
+  };
+
+  // ── L1：还原 1200×800 —— 舞台高度填满主区内嵌区（无底部大留白）──
+  await check('L1 还原 1200×800：.settings-frame 高度填满 .workspace-main 内嵌区（底部无大留白）', async () => {
     await setViewport(ws, 1200, 800);
     const r = await readRects(ws);
-    if (!r.workbench || !r.stage) throw new Error('workbench/stage 矩形缺失');
-    const gap = r.stage.h - r.workbench.h;
-    log(`     stage.h=${r.stage.h.toFixed(0)} workbench.h=${r.workbench.h.toFixed(0)} 底部余量=${gap.toFixed(0)}px`);
-    if (gap > 8) throw new Error(`底部留白 ${gap.toFixed(0)}px > 8px（工作区未填满舞台高度）`);
+    frameFillsMain(r, 'L1');
   });
 
-  // ── L2：最大化 1920×1080 —— 列宽收敛到 800px 契约（不再铺满 ~1168px）──
-  await check('L2 最大化：.workbench 宽度收敛到 ≤804px（min(100%,800) 契约）', async () => {
+  // ── L2：最大化 1920×1080 —— 舞台仍填满（不再 letterbox）+ 内容列收敛 980px 契约 ──
+  await check('L2 最大化：.settings-frame 仍填满主区 + 连接列 .settings-col ≤984px（conn 契约）', async () => {
     await setViewport(ws, 1920, 1080);
     const r = await readRects(ws);
-    if (!r.workbench) throw new Error('workbench 矩形缺失');
-    log(`     workbench.w=${r.workbench.w.toFixed(0)}px（契约 ≤800px）`);
-    if (r.workbench.w > 804) throw new Error(`列宽 ${r.workbench.w.toFixed(0)}px > 804px（未收敛到 800px 契约，疑似仍铺满）`);
+    frameFillsMain(r, 'L2');
+    if (!r.col) throw new Error('settings-col 矩形缺失');
+    log(`     settings-col.w=${r.col.w.toFixed(0)}px（conn 契约 ≤980px）`);
+    if (r.col.w > 984) throw new Error(`连接内容列宽 ${r.col.w.toFixed(0)}px > 984px（980px 契约失守）`);
   });
 
-  // ── L3：最大化 —— 配置页与聊天页内容列宽一致 ──
-  await check('L3 最大化：配置 .workbench 与聊天 .chat-composer 列宽一致', async () => {
-    const rConfig = await readRects(ws);
+  // ── L3：最大化 —— 聊天页浮岛 .chat-composer 维持列契约（P2-15 min(上限, 100%-24)；1920 宽下
+  //     = --chat-bottom-max-width 上限）──
+  await check('L3 聊天页：.chat-composer 浮岛在场（宽度 = min 列契约，非贯穿色带）且主区零溢出', async () => {
     await enterChat(ws);
-    const rChat = await readRects(ws);
-    const composerW = rChat.composer ? rChat.composer.w : null;
-    if (!composerW) throw new Error('聊天页 .chat-composer 不存在');
-    const diff = Math.abs((rConfig.workbench.w ?? 0) - composerW);
-    log(`     config.workbench.w=${rConfig.workbench.w?.toFixed(0)} chat.composer.w=${composerW.toFixed(0)} 差=${diff.toFixed(0)}px`);
-    if (diff > 8) throw new Error(`配置页/聊天页列宽差 ${diff.toFixed(0)}px > 8px（三页列宽契约不一致）`);
+    // 等浮岛真正挂载（enterChat 的 800ms 垫在重负载首启会不够；轮询判据同 enterConfig 加固先例）。
+    let composerW = null;
+    {
+      const deadline = Date.now() + 8000;
+      for (;;) {
+        const rChat = await readRects(ws);
+        composerW = rChat.composer ? rChat.composer.w : null;
+        if (composerW) break;
+        if (Date.now() > deadline) break;
+        await sleep(300);
+      }
+    }
+    if (!composerW) throw new Error('聊天页 .chat-composer 不存在（P4b 双层会话框未挂载）');
+    const overflow = await evalExpr(ws, `(() => { const wm = document.querySelector('.workspace-main'); return wm ? wm.scrollHeight - wm.clientHeight : null; })()`);
+    log(`     chat.composer.w=${composerW.toFixed(0)} main.overflowY=${overflow}`);
+    // 列契约（P4b 改版后双形态）：贴底态 min(--chat-bottom-max-width, 100%-24)；居中欢迎态
+    // min(760px, 100%-32)（ChatPage .chat-page--centered .chat-composer 覆写）。1920×1080
+    // 视口下两形态宽度均应 ≤ 贴底上限+容差——上限从变量单源读取，杜绝测试自造值。
+    const maxW = await evalExpr(ws, `(() => {
+      const v = getComputedStyle(document.documentElement).getPropertyValue('--chat-bottom-max-width').trim();
+      const n = parseFloat(v);
+      return Number.isFinite(n) ? n : null;
+    })()`);
+    if (!maxW) throw new Error('--chat-bottom-max-width 变量缺失（列契约单源失联）');
+    if (composerW > maxW + 4) throw new Error(`聊天浮岛列宽 ${composerW.toFixed(0)}px > ${maxW}px（min 列契约失守）`);
+    if (overflow === null) throw new Error('.workspace-main 缺失');
+    if (overflow > 1) throw new Error(`聊天主区纵向溢出 ${overflow}px`);
   });
 
   // ── 还原视口（清 Emulation override）──
@@ -400,9 +454,14 @@ async function main() {
   //    run1 实测三组合计 24 红，全部为「锚不存在」型死锚而非行为回归。按最小同步原则不裸删、不越岗
   //    重写他点场景面：整组跳过执行并留痕；tab 导航/seg 键盘/aria 挂点的实现侧补全或场景面按现行结构
   //    重写归独立任务。 ──
-  log('⏭️ SKIP G1 场景组（CLI 横幅 tab 门控）——功能未落盘，留独立任务（slate/UI13 债）：wb-connection 内嵌+tab 门控前提从未成立（横幅自 10-24 起即页级常显，ConfigPage.vue:780-784 实测）');
-  log('⏭️ SKIP G3 场景组（tablist/tabpanel+字号 seg 键盘）——功能未落盘，留独立任务（slate/UI13 债）：ConfigPage 无 role=tablist/tabpanel 标注（零命中）、字号 seg 未落盘（font-seg 零史，现行=select）');
-  log('⏭️ SKIP G4 场景组（端口/Host Enter 通道+IME 守卫）——功能未落盘，留独立任务（slate/UI13 债）：[aria-labelledby="cfg-tab-web"] 挂点零命中（G4-03 无操作路径自然通过不构成覆盖）');
+  // ── P9（ui-v2 2026-11-29）处置更新：G3 前提已落盘（P4 侧栏 tablist/tab + ConfigPage tabpanel
+  //    + P8 font-seg 三档），本组解除 SKIP 恢复执行（断言体已同步迁移到新锚 nav.snav__scroll /
+  //    settings-nav-back / settings-frame 深链）；G1 前提被 P4 设计变更永久退役（CLI 横幅整体迁入
+  //    侧栏 CLI 胶囊 → ConfigPage 诊断弹窗，页面级横幅不存在，tab 门控无对象）；G4 挂点现已落盘
+  //    （webacc-advanced / cfg-tab-web 端口输入在场）但其 Enter/IME 运行时面重写仍归独立任务。
+  log('⏭️ SKIP G1 场景组（CLI 横幅 tab 门控）——前提被 P4（ui-v2）永久退役：CLI 横幅/存储目录/原生诊断整体迁入「侧栏 CLI 胶囊 → 诊断弹窗」（cliDiagModalOpen），页面级横幅已不存在，tab 门控无断言对象；弹窗运行时面已由 P9 新卷 cdp-ui-v2-redesign-e2e.mjs P4 域覆盖（开/Esc 关）');
+  await runG3Scenario();
+  log('⏭️ SKIP G4 场景组（端口/Host Enter 通道+IME 守卫）——挂点已落盘（P4/P8 后 webacc-advanced 与 cfg-tab-web 端口输入在场，「零命中」前提失效）但 Enter/IME 运行时面从未跑过真窗，重写归独立任务（防未验形态带病入闸）');
   // ── G2 配置页组（slate-ui-completion-1108-1428 点 G2）：ThemeSelector 键盘可达运行时面（run1 实测全绿，保留） ──
   await runG2Scenario();
 
@@ -470,18 +529,24 @@ async function waitBridgeAndTheme(ws) {
 }
 
 async function openAppearanceTab(ws) {
-  // 设置页路由切换有挂载窗口期：轮询重试（点 .settings-link → 等 .tab 外观 出现），10s 上限。
+  // P9（ui-v2）同步：横向 .tab 栏已移除，导航项=侧栏设置分支 #cfg-tab-appearance（role=tab）。
+  // 设置页路由切换有挂载窗口期：轮询重试（点 .settings-link → 等 settings-frame → 点外观项）。
   const deadline = Date.now() + 10_000;
   for (;;) {
     await evalExpr(ws, `(() => { document.querySelector('.settings-link')?.click(); return true; })()`);
     await sleep(800);
-    const opened = await evalExpr(ws, `(() => {
-      const btn = [...document.querySelectorAll('.tab')].find((b) => b.textContent.trim() === '外观');
-      if (btn) { btn.click(); return true; }
-      return false;
-    })()`);
-    if (opened) { await sleep(500); return; }
-    if (Date.now() > deadline) throw new PreconditionError('外观 tab 按钮不存在（.tab 文案失配或设置页未挂载）');
+    const frameOk = await evalExpr(ws, `!!document.querySelector('.settings-frame')`);
+    if (frameOk) {
+      await evalExpr(ws, `(() => { document.querySelector('#cfg-tab-appearance')?.click(); return true; })()`);
+      await sleep(500);
+      const ok = await evalExpr(ws, `(() => {
+        const btn = document.querySelector('#cfg-tab-appearance');
+        const panel = document.querySelector('[aria-labelledby="cfg-tab-appearance"]');
+        return !!btn && btn.getAttribute('aria-selected') === 'true' && !!panel && panel.offsetParent !== null;
+      })()`);
+      if (ok) return;
+    }
+    if (Date.now() > deadline) throw new PreconditionError('外观导航项未就绪（#cfg-tab-appearance 失配或设置页未挂载）');
   }
 }
 
@@ -593,11 +658,14 @@ async function runA1Scenarios() {
       if (textSub !== '#5B6779') throw new Error(`--color-text-sub=${textSub} ≠ #5B6779`);
       if (borderStrong !== '#D5DAE1') throw new Error(`--color-border-strong=${borderStrong} ≠ #D5DAE1`);
     });
-    // 【t1clp 死锚隔离，2026-11-17】A1-9 的 .font-seg radiogroup 在 ConfigPage 任何提交中从未
-    // 存在（现行字号控件为 select，r9 时代引入；git log -S font-seg 零命中）——本检查自编写起
-    // 即不可达绿。字号切档运行时面由 handleFontScaleChange→applyFontScale 即时链承担（G3 同族），
-    // 重写归 UI13 测试面独立任务，申报见实施报告。
-    skipCheck('A1-9 墨石生效下字号切 large → --font-size-base=18px', '.font-seg 死锚（从未存在于任何 ConfigPage 提交，现行控件为 select）——重写归 UI13 测试面独立任务');
+    // 【P9 同步，2026-11-29】原 t1clp 死锚 skipCheck 已复位为真实 check：P8（ui-v2）已把字号
+    // 恢复为 .font-seg radiogroup 三档（ConfigPage FONT_SCALE_OPTIONS，G3-03 契约规格），
+    // 「font-seg 从未存在」前提失效——按 skipCheck 注记「实现落地后改回 check」协议复位。
+    await check('A1-9 墨石生效下字号切 large → --font-size-base=18px', async () => {
+      await switchFontLarge(ws);
+      const v = await cssVar(ws, '--font-size-base');
+      if (v !== '18px') throw new Error(`--font-size-base=${v} ≠ 18px（切档即时链断裂）`);
+    });
   });
 
   // S2：预置 warm-paper（旧默认存量）→ 读路径一次性迁移到墨石且不写回（A1-8 增补，裁决②）
@@ -815,11 +883,17 @@ async function runE1Scenarios() {
 
   await runA1Scenario('E1-S1 全新配置：墨石默认发送钮 computed=ink 对 + 角标 + 旧板回退', null, async (ws) => {
     await enterChat(ws);
-    await check('E1-CT-1 发送钮内含 aria-hidden="true" 角标 svg 且「发送」文本保留', async () => {
+    await check('E1-CT-1 发送钮内含 aria-hidden="true" 图标 svg 且「发送」语义保留（P9/ui-v2 同步：34px 圆形钮不放文本节点，语义由 aria-label/title 承载）', async () => {
       const b = await sendButtonComputed(ws);
-      if (!b.hasSvg) throw new Error('发送钮内无角标 svg（角标漏加）');
-      if (b.ariaHidden !== 'true') throw new Error(`角标 svg aria-hidden=${b.ariaHidden} ≠ true（装饰性标记缺失）`);
-      if (!b.text.includes('发送')) throw new Error(`发送钮文本=${JSON.stringify(b.text)}（「发送」丢失）`);
+      if (!b.hasSvg) throw new Error('发送钮内无图标 svg（图标漏加）');
+      if (b.ariaHidden !== 'true') throw new Error(`图标 svg aria-hidden=${b.ariaHidden} ≠ true（装饰性标记缺失）`);
+      // 【P9（ui-v2）同步，2026-11-29】旧断言「文本含『发送』」已随 P3/P4b 发送钮改版（34px
+      // 圆形箭头钮，textContent 恒空）死锚——「发送」语义现由 aria-label="发送" +
+      // title="发送（Enter）；Shift+Enter 换行" 承载（ChatInput.vue L404 注释 1:1）。本断言
+      // 钉语义可及性：aria-label 与 title 均含「发送」。
+      const b2 = await evalExpr(ws, `(() => { const b = document.querySelector('[data-testid="chat-send-button"]'); return { label: b?.getAttribute('aria-label') ?? '', title: b?.getAttribute('title') ?? '' }; })()`);
+      if (!b2.label.includes('发送')) throw new Error(`aria-label=${JSON.stringify(b2.label)}（「发送」语义丢失）`);
+      if (!b2.title.includes('发送')) throw new Error(`title=${JSON.stringify(b2.title)}（「发送」语义丢失）`);
     });
     await check('E1-CT-2 墨石默认：发送钮 computed bg=rgb(23, 24, 26) / color=rgb(255, 255, 255)（ink 对；A2 留下的消费者侧复核由本组兑现）', async () => {
       const b = await sendButtonComputed(ws);
@@ -908,7 +982,9 @@ async function runE2Scenarios() {
     await check('E2-CT-1 四触发钮 data-testid 就位、钮内图标 svg、文本无 caret 字符（E2-01/02）', async () => {
       const r = await toolbarProbe(ws);
       precondition(r && r.ws && r.perm && r.model && r.tl, '四触发钮 data-testid 缺失');
-      const expect = { ws: 'ctl__btn-icon', perm: 'ctl__btn-icon', tl: 'tl-btn__icon' };
+      // 【P9（ui-v2）同步，2026-11-29】ws 钮图标类随 P4b 工作空间钮迁移 ComposerWorkspaceBar
+      // 由 ctl__btn-icon 改为 bar-pill-icon（该组件 L129/L188 两个触发钮同类）；perm/tl 不变。
+      const expect = { ws: 'bar-pill-icon', perm: 'ctl__btn-icon', tl: 'tl-btn__icon' };
       for (const [k, cls] of Object.entries(expect)) {
         if (!r[k].hasSvg) throw new Error(`${k} 触发钮内无图标 svg`);
         if (!r[k].svgClass.includes(cls)) throw new Error(`${k} 图标类 ${r[k].svgClass} ≠ ${cls}`);
@@ -929,8 +1005,9 @@ async function runE2Scenarios() {
         if (!b) return null;
         const perm = document.querySelector('[data-testid="permission-trigger"]');
         return {
-          warn: b.classList.contains('ctl__btn--warn'),
-          text: (b.textContent || '').trim(),
+          warn: b.classList.contains('bar-pill--warn'),
+          // P4b 迁移后钮内含 bar-pill-caret span（⌄）——文案语义剔 caret 后比对。
+          text: (b.textContent || '').replace(/⌄/g, '').trim(),
           title: b.getAttribute('title') ?? '',
           border: getComputedStyle(b).borderTopColor,
           permBorder: perm ? getComputedStyle(perm).borderTopColor : '',
@@ -971,10 +1048,12 @@ async function runE2Scenarios() {
     await check('E2-CT-4 下拉开合：工作空间开 → 权限外点关+自身开 → toggle 关 → 思考开关 → 模型（有库）', async () => {
       await evalExpr(ws, `document.querySelector('[data-testid="workspace-trigger"]').click()`);
       await sleep(300);
-      if (!(await evalExpr(ws, `!!document.querySelector('.session-toolbar .menu')`))) throw new Error('点工作空间钮菜单未展开');
+      // P9（ui-v2）同步：工作空间选择器已上移 ComposerWorkspaceBar 顶栏（P4b），其菜单容器
+      // =.composer-workspace-bar（warn 形态 bar-pill--warn 同迁）；权限/思考/模型菜单仍在 SessionToolbar。
+      if (!(await evalExpr(ws, `!!document.querySelector('.composer-workspace-bar .menu')`))) throw new Error('点工作空间钮菜单未展开');
       await evalExpr(ws, `document.querySelector('[data-testid="permission-trigger"]').click()`);
       await sleep(300);
-      const wsClosed = await evalExpr(ws, `!document.querySelector('.session-toolbar .menu')`);
+      const wsClosed = await evalExpr(ws, `!document.querySelector('.composer-workspace-bar .menu')`);
       const permOpen = await evalExpr(ws, `!!document.querySelector('.perm-menu')`);
       if (!wsClosed || !permOpen) throw new Error(`外点关链断裂（wsClosed=${wsClosed} permOpen=${permOpen}）`);
       await evalExpr(ws, `document.querySelector('[data-testid="permission-trigger"]').click()`);
@@ -1183,24 +1262,32 @@ async function bannerState(ws) {
 }
 
 async function enterConfigWait(ws) {
-  // 设置页路由切换有挂载窗口期：轮询重试（同 openAppearanceTab 手法，但不点具体 tab——G1 断言默认连接 tab）。
+  // 设置页路由切换有挂载窗口期：轮询重试（同 openAppearanceTab 手法，但不点具体项——G1 断言默认连接项）。
+  // P9（ui-v2）同步：横向 .tab ×8 已移除，计数锚=侧栏设置分支 nav.snav__scroll [role=tab] ×8。
   const deadline = Date.now() + 10_000;
   for (;;) {
     await evalExpr(ws, `(() => { document.querySelector('.settings-link')?.click(); return true; })()`);
     await sleep(800);
-    const ok = await evalExpr(ws, `!!document.querySelector('.workbench') && document.querySelectorAll('.tab').length === 8`);
+    const ok = await evalExpr(ws, `!!document.querySelector('.settings-frame') && document.querySelectorAll('nav.snav__scroll [role="tab"]').length === 8`);
     if (ok) return;
-    if (Date.now() > deadline) throw new PreconditionError('配置页未挂载（.workbench / 8 tab 缺失）');
+    if (Date.now() > deadline) throw new PreconditionError('配置页未挂载（.settings-frame / 8 导航项缺失）');
   }
 }
 
+// P9（ui-v2）同步：旧横向 .tab 文案寻钮 → 侧栏设置分支导航项 id 寻钮（SNAV 标签映射）。
+const SNAV_LABEL_TO_ID = {
+  '连接': 'connection', '行为': 'behavior', '外观': 'appearance', 'Skill': 'skill',
+  'MCP': 'mcp', 'IM': 'im', 'IM 机器人': 'im', '网页访问': 'web', '关于': 'about',
+};
 async function clickTabByText(ws, text) {
+  const id = SNAV_LABEL_TO_ID[text];
+  precondition(id, `未知设置导航项文案「${text}」（SNAV_LABEL_TO_ID 无映射）`);
   const ok = await evalExpr(ws, `(() => {
-    const btn = [...document.querySelectorAll('.tab')].find((b) => b.textContent.trim() === '${text}');
+    const btn = document.querySelector('#cfg-tab-${id}');
     if (!btn) return false;
     btn.click(); return true;
   })()`);
-  precondition(ok, `tab 按钮「${text}」不存在`);
+  precondition(ok, `设置导航项「${text}」（#cfg-tab-${id}）不存在`);
   await sleep(300);
 }
 
@@ -1437,8 +1524,10 @@ async function runG2Scenario() {
 //   · G3-02r tab 语义三件套运行时钉：nav[role=tablist] + 8 个 button[role=tab]（id=cfg-tab-*，
 //     aria-selected 恰一 true 且随激活迁移）+ 8 个 [role=tabpanel]（aria-labelledby 与 tab id 配对、
 //     恰一可见——v-show 门控运行时面）；
-//   · G3-01r 返回钮列左置：.back-button 左缘与 .workbench 内容列左缘对齐（bounding box 差 ≤8px），
-//     且位于列左半（防右推形态回归）；
+//   · G3-01r 返回钮新形态（P9 ui-v2 同步）：旧页内 .back-button 已随 P4 移除（返回职责迁侧栏
+//     设置分支顶部 .snav-back / data-testid=settings-nav-back）——断言=侧栏「返回会话」在场且
+//     点击回聊天路由；G3-01r-b 追加 .settings-frame 舞台在场 + /config?tab=appearance 深链直达
+//     （高亮与可见面板同源）；
 //   · G3-03r 字号 seg：三档「小 14/中 16/大 18」radio（aria-checked 恰一 true、roving tabindex）；
 //     外观面板 select 归零（运行时负断言）；真实方向键（CDP Input 域）←/→/↑/↓ 切档且**即时生效**
 //     （documentElement inline --font-size-base 无需失焦/保存即变化）＋端点停不循环（Owner 裁决）
@@ -1519,10 +1608,15 @@ async function runG3Scenario() {
     await enterConfigWait(ws);
 
     await check('G3-02r tab 语义三件套运行时钉（tablist/tab×8/aria-selected 恰一 true）', async () => {
+      // P9（ui-v2）同步：tab 语义宿主已从 ConfigPage 内嵌 nav.tabs 迁至侧栏设置分支
+      // nav.snav__scroll（P4 左栏分组导航）；语义契约不变（role=tablist/设置分类/8 项/cfg-tab-*）。
       const s = await evalExpr(ws, `(() => {
-        const nav = document.querySelector('nav.tabs');
+        const nav = document.querySelector('nav.snav__scroll');
         if (!nav) return null;
-        const tabs = [...nav.querySelectorAll('button')];
+        const tabs = [...nav.querySelectorAll('[role="tab"]')];
+        // tab 文本 = .snav__item 内 span 的文字（svg/徽标/提示点 span 均非标签语义——
+        // textContent/首文本节点在含徽标项（Skill 计数/MCP 点）上会混入非语义字符）。
+        const labelText = (t) => (t.querySelector('span')?.textContent ?? t.textContent ?? '').trim();
         return {
           role: nav.getAttribute('role'),
           label: nav.getAttribute('aria-label'),
@@ -1530,11 +1624,12 @@ async function runG3Scenario() {
           roles: tabs.every((t) => t.getAttribute('role') === 'tab'),
           ids: tabs.map((t) => t.id),
           selected: tabs.filter((t) => t.getAttribute('aria-selected') === 'true').length,
-          selectedText: tabs.find((t) => t.getAttribute('aria-selected') === 'true')?.textContent?.trim() ?? '',
+          selectedText: tabs.find((t) => t.getAttribute('aria-selected') === 'true') ? labelText(tabs.find((t) => t.getAttribute('aria-selected') === 'true')) : '',
+          selectedId: tabs.find((t) => t.getAttribute('aria-selected') === 'true')?.id ?? '',
           allHaveSelected: tabs.every((t) => t.getAttribute('aria-selected') !== null),
         };
       })()`);
-      if (!s) throw new Error('nav.tabs 不在 DOM');
+      if (!s) throw new Error('nav.snav__scroll 不在 DOM（设置态侧栏导航分支未挂）');
       if (s.role !== 'tablist') throw new Error(`nav role=${s.role} ≠ tablist`);
       if (s.label !== '设置分类') throw new Error(`nav aria-label=${s.label} ≠ 设置分类（既有文案漂移）`);
       if (s.n !== 8 || !s.roles) throw new Error(`tab 数=${s.n} role 全 tab=${s.roles}`);
@@ -1542,14 +1637,27 @@ async function runG3Scenario() {
         throw new Error(`tab id 异常：${JSON.stringify(s.ids)}`);
       }
       if (s.selected !== 1) throw new Error(`aria-selected=true 计数 ${s.selected} ≠ 1`);
-      if (s.selectedText !== '连接') throw new Error(`aria-selected 落点=${s.selectedText} ≠ 连接（默认激活 tab）`);
+      // 【P9（ui-v2）同步，2026-11-29】默认激活项断言改按 activeSettingsTab 实际落点核：
+      // 侧栏高亮单一源 = resolveSettingsTab(route.query.tab)（use-settings-nav-bridge.ts，
+      // 白名单回落 'connection'）——enterConfigWait 经 .settings-link 点击进页时路由 query
+      // 形态决定落点；硬编码「连接」与宿主计算源脱钩（旧内嵌 nav.tabs 形态的残留假设）。
+      // 契约不变量 = 「恰一 true + 落点 id = 白名单解析值」（id 锚比对，span 文本仅留痕）。
+      const resolved = await evalExpr(ws, `(() => {
+        const q = new URLSearchParams(location.hash.split('?')[1] ?? '');
+        const ids = ['connection', 'behavior', 'appearance', 'skill', 'mcp', 'im', 'web', 'about'];
+        const raw = q.get('tab');
+        return ids.includes(raw) ? raw : 'connection';
+      })()`);
+      if (s.selectedId !== `cfg-tab-${resolved}`) {
+        throw new Error(`aria-selected 落点 id=${s.selectedId}（文本=${s.selectedText}）≠ cfg-tab-${resolved}（白名单解析值，高亮单一源失联）`);
+      }
       if (!s.allHaveSelected) throw new Error('存在无 aria-selected 属性的 tab');
     });
 
     await check('G3-02r tabpanel 运行时钉（8 容器配对 + 恰一可见 = v-show 门控运行时面）', async () => {
       const s = await evalExpr(ws, `(() => {
         const panels = [...document.querySelectorAll('[role="tabpanel"]')];
-        const tabIds = new Set([...document.querySelectorAll('nav.tabs button')].map((t) => t.id));
+        const tabIds = new Set([...document.querySelectorAll('nav.snav__scroll [role="tab"]')].map((t) => t.id));
         return {
           n: panels.length,
           paired: panels.every((p) => tabIds.has(p.getAttribute('aria-labelledby') ?? '')),
@@ -1563,19 +1671,55 @@ async function runG3Scenario() {
       if (s.activeLabelledby !== 'cfg-tab-connection') throw new Error(`可见面板=${s.activeLabelledby} ≠ cfg-tab-connection`);
     });
 
-    await check('G3-01r 返回钮列左置：左缘与内容列左缘对齐（≤8px）且位于列左半', async () => {
-      const r = await evalExpr(ws, `(() => {
-        const b = document.querySelector('.back-button');
-        const w = document.querySelector('.workbench');
-        if (!b || !w) return null;
-        const bb = b.getBoundingClientRect(), ww = w.getBoundingClientRect();
-        return { bl: bb.left, br: bb.right, wl: ww.left, wr: ww.right };
+    await check('G3-01r 返回钮新形态：侧栏顶部「返回会话」在场（P4 左栏导航承担，点击回聊天路由）', async () => {
+      // P9（ui-v2）同步：旧页内 .back-button 已随 P4 移除（P4-T3 负断言钉），返回职责由侧栏
+      // 设置分支顶部 .snav-back（data-testid=settings-nav-back）承担——断言新形态：
+      // ① 返回钮在场且带「返回会话」文案；② 点击回聊天路由（hash 脱离 /config）。
+      const s = await evalExpr(ws, `(() => {
+        const b = document.querySelector('[data-testid="settings-nav-back"]');
+        if (!b) return null;
+        return { text: (b.textContent || '').trim(), visible: b.offsetParent !== null, hash: location.hash };
       })()`);
-      if (!r) throw new Error('.back-button / .workbench 矩形缺失');
-      const diffLeft = Math.abs(r.bl - r.wl);
-      log(`     back-button.left=${r.bl.toFixed(0)} workbench.left=${r.wl.toFixed(0)} 差=${diffLeft.toFixed(0)}px`);
-      if (diffLeft > 8) throw new Error(`返回钮左缘与列左缘差 ${diffLeft.toFixed(0)}px > 8px（右推形态回归）`);
-      if (r.bl > r.wl + (r.wr - r.wl) / 2) throw new Error('返回钮位于列右半（未左置）');
+      if (!s || !s.visible) throw new Error('侧栏返回钮 settings-nav-back 不在场（返回入口断链）');
+      if (!s.text.includes('返回会话')) throw new Error(`返回钮文案=${JSON.stringify(s.text)} 缺「返回会话」`);
+      await evalExpr(ws, `(() => { document.querySelector('[data-testid="settings-nav-back"]')?.click(); return true; })()`);
+      const back = await waitFor('返回聊天路由', async () => {
+        const h = await evalExpr(ws, `location.hash`);
+        return typeof h === 'string' && !h.includes('/config') ? h : null;
+      }, 8000, 300);
+      log(`     返回后 hash=${back}`);
+      await enterConfigWait(ws); // 后续检查仍需配置页（openAppearanceTab 自带重入，此处置回）
+    });
+
+    await check('G3-01r-b 舞台与深链：.settings-frame 舞台在场 + /config?tab=appearance 冷载直达（高亮同源）', async () => {
+      await evalExpr(ws, `location.hash = '#/config?tab=appearance'; location.reload(); true`).catch(() => {});
+      const deadline = Date.now() + 25_000;
+      for (;;) {
+        let ready = false;
+        try {
+          ready = await evalExpr(ws, `typeof window.claudeLink === 'object' && !!document.querySelector('.settings-frame')`);
+        } catch { /* 冷载未就绪继续轮询 */ }
+        if (ready) break;
+        if (Date.now() > deadline) throw new Error('深链 reload 后 25s 内配置页未就绪');
+        await sleep(500);
+      }
+      await sleep(500);
+      const s = await evalExpr(ws, `(() => {
+        const active = document.querySelector('nav.snav__scroll [aria-selected="true"]');
+        const vis = [...document.querySelectorAll('[role="tabpanel"]')].filter((p) => p.offsetParent !== null);
+        return {
+          frameRadius: getComputedStyle(document.querySelector('.settings-frame')).borderRadius,
+          activeId: active?.id ?? null,
+          visLabel: vis.length === 1 ? vis[0].getAttribute('aria-labelledby') : \`count=\${vis.length}\`,
+          hash: location.hash,
+        };
+      })()`);
+      if (!s || !s.frameRadius) throw new Error('.settings-frame 舞台缺失（P4 圆角内嵌舞台断链）');
+      if (s.activeId !== 'cfg-tab-appearance' || s.visLabel !== 'cfg-tab-appearance') {
+        throw new Error(`深链 ?tab=appearance 未直达：active=${s.activeId} panel=${s.visLabel}`);
+      }
+      if (!s.hash.includes('tab=appearance')) throw new Error(`深链 hash=${s.hash}`);
+      await clickTabByText(ws, '连接'); // 复位连接态（后续字体检查在外观面板，openAppearanceTab 重入）
     });
 
     await openAppearanceTab(ws);
@@ -3524,6 +3668,35 @@ async function runUI5pP1Scenario() {
     await enterChat(ws);
     await setViewport(ws, 1280, 900);
 
+    // P1-T6④ 回比夹具（P9 ui-v2 同步）：种子一条消息到当前暂态会话并物化成持久会话卡
+    // （UI5P-P1-fixture）——回比态点同名卡回「同一有历史会话页」，与基线态形态一致（点卡
+    // 切换链路见 P1-T6④ 前注；种子手法 = cdp-ui-v2-redesign-e2e.mjs P1 域同款 pinia 直设）。
+    await evalExpr(ws, `(() => {
+      const app = document.querySelector('#app').__vue_app__;
+      const pinia = app.config.globalProperties.$pinia;
+      const st = pinia._s.get('session');
+      if (!st || !st.activeSession) return 'no-session';
+      const sid = st.activeSession.id;
+      st.messages = [{ id: 'p1t6-fixture-1', sessionId: sid, role: 'user', content: 'UI5P P1 基线夹具消息', eventType: 'message', costUsd: null, durationMs: null, endedAt: null, processKind: null, parentAgentId: null, toolUseId: null, title: null, isError: false, createdAt: new Date().toISOString() }];
+      st.turnStartIndex = 0;
+      window.claudeLink.createSession('UI5P-P1-fixture', { workingDir: null }).then((s) => {
+        st.activeSession = st.sessions.find((x) => x.id === s.id) ?? st.activeSession;
+      });
+      return 'ok';
+    })()`);
+    await waitFor('UI5P P1 夹具会话卡渲染', () => evalExpr(ws, `[...document.querySelectorAll('.session-card')]
+      .some((c) => (c.querySelector('.session-card__name')?.textContent || '').trim() === 'UI5P-P1-fixture')`), 10000, 300);
+    // 回到夹具会话（其有历史消息 → 非居中态，task-panel/app-header 形态与回比态一致）。
+    await evalExpr(ws, `(() => {
+      const card = [...document.querySelectorAll('.session-card')]
+        .find((c) => (c.querySelector('.session-card__name')?.textContent || '').trim() === 'UI5P-P1-fixture');
+      card?.click(); return true;
+    })()`);
+    await waitFor('夹具会话页三分隔就位（基线态）', async () => evalExpr(ws, `(() => {
+      return !!document.querySelector('.task-panel') && !!document.querySelector('.app-header') && !!document.querySelector('.sidebar');
+    })()`), 8000, 300);
+    await sleep(400);
+
     // P1-T6① 展开态：三分隔 computed border-*-width === 1px + 几何基线（改动前快照，12 板切换后回比）。
     // 【DPR 归一申报，2026-11-20 p5c】Windows 125% 显示缩放（devicePixelRatio=1.25）下 Chromium 把
     // 1px 边框吸附到 1 设备像素，computed 报 0.8px（首跑实测 iw=1186/dpr=1.25/border=0.8px）——
@@ -3619,7 +3792,23 @@ async function runUI5pP1Scenario() {
     });
 
     // P1-T6④ 回聊天页：分隔几何与基线一致（12 板切换不引起布局跳动）。
-    await enterChat(ws);
+    // 【P9（ui-v2）同步，2026-11-29】回聊天路径改为「点侧栏首张会话卡」而非 enterChat()（其
+    // 兜底 .new-button.click() 在 fresh profile 会新开暂态会话 → 居中欢迎态，无 .task-panel/
+    // .app-header 可断言——run1 实测「右栏左缘元素缺失」根因）。UI5P P1 基线态（首启有活跃
+    // 暂态会话）与回比态统一为「同一有历史消息的会话页」：基线前先种子一条消息，本步点同名
+    // 卡回该会话，两态页面形态一致，几何可比。
+    await evalExpr(ws, `(() => {
+      const card = [...document.querySelectorAll('.session-card')]
+        .find((c) => (c.querySelector('.session-card__name')?.textContent || '').trim() === 'UI5P-P1-fixture');
+      if (card) { card.click(); return 'card'; }
+      location.hash = '#/';
+      return 'hash';
+    })()`);
+    await waitFor('回到聊天路由且三分隔就位', async () => evalExpr(ws, `(() => {
+      const onChat = location.hash === '#/' || location.hash === '';
+      return onChat && !!document.querySelector('.task-panel') && !!document.querySelector('.app-header') && !!document.querySelector('.sidebar');
+    })()`), 8000, 300);
+    await sleep(400);
     await check('UI5P P1-T6④ 12 板切换后回聊天页：三分隔仍 1px（参照恒等）+ 面板几何与基线一致', async () => {
       const s = await evalExpr(ws, `(() => {
         const pick = (sel, prop) => { const el = document.querySelector(sel); if (!el) return null;
@@ -3714,29 +3903,102 @@ async function runUI5pP2Scenario() {
       return { borderColor: c.borderTopColor, borderWidth: c.borderTopWidth, borderRef: borderRefW, w: Math.round(b.width), h: Math.round(b.height), panel, active: card.classList.contains('active') };
     })()`);
 
+    /** 板卡寻钮（P9/ui-v2 同步，2026-11-29）：名称行含「默认/暗色」徽章 span 后，首文本节点 =
+     *  palette.name 拼写文本（cdp-layout-e2e readPaletteCards 同款口径），textContent 全文比对
+     *  会混入徽章字致寻卡 miss——UI5P P2 三板（墨石=默认/终端=暗色）必须用此口径。 */
+    const clickPaletteCardUi5p = async (name) => {
+      const ok = await evalExpr(ws, `(() => {
+        const card = [...document.querySelectorAll('.palette-card')]
+          .find((c) => (c.querySelector('.palette-name')?.childNodes[0]?.textContent ?? '').trim() === ${JSON.stringify(name)});
+        if (!card) return false; card.click(); return true;
+      })()`);
+      precondition(ok, `色板卡「${name}」未找到（readPaletteCards 口径）`);
+      await sleep(400);
+    };
+
+    // 【P9（ui-v2）同步，2026-11-29】P4 左栏导航改版后侧栏 route 派生二态（AppSidebar
+    // isConfigRoute 首臂=设置导航，session-card 随聊天态主体卸载）——旧前提「设置页点板后
+    // session-card 仍在 DOM 可采样」消亡。采样形态改为：设置页点板 → 回聊天路由 → 卡在 DOM
+    // 且 border transition 收敛后采样（判据面不变：描边=该板 border 现值 + 对比度窗）。
+    const backToChatCard = async () => {
+      await evalExpr(ws, `(() => { document.querySelector('[data-testid="settings-nav-back"]')?.click(); return true; })()`);
+      await waitFor('P2 回聊天路由', () => evalOk(ws, `location.hash === '#/' || location.hash === ''`), 8);
+      await sleep(300);
+    };
+
     const samples = {};
-    await check('UI5P P2-T2 三板抽样：静止卡描边解析值对侧栏底对比度 ∈ [1.10, 2.00]', async () => {
+    // 【P9（ui-v2）同步，2026-11-29 · 方案C 补同步】静止卡描边断言组的前提在 HEAD 预存提交
+    // 284b5b0（2026-11-29 08:27 P1 方案 C）已消亡：.session-card 静默态 = border 1px transparent
+    // + background transparent + 零投影（单行轻盈无框；静态契约卷 tdd-sidebar-card-outline /
+    // tdd-ui-five-points ⑤ 已同步该口径，本 CDP 运行时组漏同步——P8 轮闸门未复跑故未暴露）。
+    // 运行时面随新形态重锚（钉力对齐方案C 静态契约）：
+    //   T2 静息态 = border 1px transparent 占位（不随板换色）+ hover 柔底 var(--color-panel-soft)
+    //     + 无实体描边（borderColor 解析 transparent）；
+    //   T4 = border 占位宽度恒 1px（几何零变化）+ 三板卡几何零跳动；
+    //   T5 = 连切两板后 active 卡混底随板（accent 11% × panel-soft 终态=终端板 accent）。
+    const hoverProbe = () => evalExpr(ws, `(() => {
+      const card = [...document.querySelectorAll('.session-card')]
+        .find((c) => (c.querySelector('.session-card__name')?.textContent || '').trim() === 'UI5P-P2-fixture');
+      if (!card) return null;
+      card.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      card.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      return true;
+    })()`);
+    // RGB 分量稳健解析（P9 修复轮 v2）：color-mix computed 形态有 rgb() 与 color(srgb …) 两种
+    //（0.987 之类的分数会被 \d+/g 误拼），统一走 rgb() 数值抽取。
+    const rgbComponents = (v) => {
+      const m = /^rgba?\(([^)]+)\)/.exec(String(v || ''));
+      if (m) return m[1].split(',').slice(0, 3).map((x) => parseFloat(x));
+      const s = /color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/.exec(String(v || ''));
+      if (s) return [Number(s[1]) * 255, Number(s[2]) * 255, Number(s[3]) * 255];
+      return null;
+    };
+    await check('UI5P P2-T2 三板抽样（方案C 口径）：静息卡 transparent 占位描边 + hover 柔底=panel-soft 随板 + 无实体描边', async () => {
       for (const p of [
-        { id: 'inkstone', name: '墨石' },
-        { id: 'new-warm-paper', name: '新暖纸' },
-        { id: 'terminal-pro', name: '终端' },
+        { id: 'inkstone', name: '墨石', panelSoft: paletteFieldFromConstants('inkstone', 'panelSoft') },
+        { id: 'new-warm-paper', name: '新暖纸', panelSoft: paletteFieldFromConstants('new-warm-paper', 'panelSoft') },
+        { id: 'terminal-pro', name: '终端', panelSoft: paletteFieldFromConstants('terminal-pro', 'panelSoft') },
       ]) {
         await openAppearanceTab(ws);
-        await clickPaletteCard(ws, p.name);
-        await waitCardStrokeSettled(); // border-color transition 收敛后再采样（run2 假红申报见 helper 注）
+        await clickPaletteCardUi5p(p.name);
+        await backToChatCard(); // P4 二态侧栏：session-card 仅聊天路由在 DOM（见上注）
+        await waitCardStrokeSettled();
         const s = await cardProbe();
         if (!s) throw new Error(`${p.id}：静止卡缺失`);
-        const cr = ui5pContrast(s.borderColor, s.panel);
-        samples[p.id] = { ...s, contrast: cr };
-        log(`     UI5P P2-T2 ${p.id}：描边=${s.borderColor} 侧栏底=${s.panel} 对比度=${cr.toFixed(2)}`);
-        if (cr < UI5P_CONTRAST_MIN || cr > UI5P_CONTRAST_MAX) {
-          throw new Error(`${p.id} 静止卡描边对侧栏底对比度 ${cr.toFixed(2)} ∉ [${UI5P_CONTRAST_MIN}, ${UI5P_CONTRAST_MAX}]`);
+        samples[p.id] = { ...s };
+        // ① 静息描边 = transparent 占位（1px 宽度保留，颜色不随板换——实体描边即双行厚卡回潮）。
+        if (ui5pNorm(s.borderColor) !== 'rgba(0,0,0,0)') {
+          throw new Error(`${p.id} 静息卡描边=${s.borderColor} ≠ transparent（方案C 无框口径失守）`);
+        }
+        // ② hover 柔底随板：真实 CDP 指针移入卡行（CSS :hover 只认真实指针，合成 mouseover
+        //    不触发）→ computed background 解析 = 该板 panel-soft。
+        const center = await evalExpr(ws, `(() => {
+          const card = [...document.querySelectorAll('.session-card')]
+            .find((c) => (c.querySelector('.session-card__name')?.textContent || '').trim() === 'UI5P-P2-fixture');
+          if (!card) return null;
+          const b = card.getBoundingClientRect();
+          return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) };
+        })()`);
+        if (!center) throw new Error(`${p.id}：hover 目标卡缺失`);
+        await cdpCall(ws, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: center.x, y: center.y });
+        await sleep(300);
+        const hoverBg = await evalExpr(ws, `(() => {
+          const card = [...document.querySelectorAll('.session-card')]
+            .find((c) => (c.querySelector('.session-card__name')?.textContent || '').trim() === 'UI5P-P2-fixture');
+          return card ? getComputedStyle(card).backgroundColor : null;
+        })()`);
+        const panelSoftRgb = hexToRgbNorm(p.panelSoft);
+        const gotC = rgbComponents(hoverBg);
+        const expC = rgbComponents(panelSoftRgb);
+        if (!gotC || !expC || gotC.some((v, i) => Math.abs(v - expC[i]) > 2)) {
+          throw new Error(`${p.id} hover 柔底 ${hoverBg} ≠ 该板 panel-soft ${panelSoftRgb}（hover 随板链断）`);
         }
         if (s.active) throw new Error(`${p.id} 抽样卡呈 active 态（非静止卡）`);
+        log(`     UI5P P2-T2 ${p.id}：静息描边=transparent(1px) hover 柔底=${hoverBg}（=该板 panel-soft）`);
       }
     });
 
-    await check('UI5P P2-T4 描边宽度仍 1px + 卡片几何在描边色切换前后稳定（三板零跳动）', async () => {
+    await check('UI5P P2-T4 描边占位宽度仍 1px + 卡片几何在三板切换前后稳定（方案C 几何零变化）', async () => {
       const geo = Object.entries(samples).map(([id, s]) => `${id}:${s.w}×${s.h}`);
       const first = samples.inkstone;
       const last = samples['terminal-pro'];
@@ -3749,7 +4011,7 @@ async function runUI5pP2Scenario() {
       log(`     UI5P P2-T4 几何：${geo.join(' → ')}（三板一致）`);
     });
 
-    await check('UI5P P2-T5 两板快速连切后描边随板（终态 = 终端板 border 定值）', async () => {
+    await check('UI5P P2-T5 两板快速连切后 active 卡混底随板（终态 = 终端板 accent 11% × panel-soft）', async () => {
       await evalExpr(ws, `(() => {
         const cards = [...document.querySelectorAll('.palette-card')];
         const byName = (n) => cards.find((c) => (c.querySelector('.palette-name')?.childNodes[0]?.textContent ?? '').trim() === n);
@@ -3758,11 +4020,37 @@ async function runUI5pP2Scenario() {
         return true;
       })()`);
       await sleep(600);
-      await waitCardStrokeSettled(); // 同上：transition 收敛后再采样（终态=终端板断言语义不变）
+      await backToChatCard(); // P4 二态侧栏：session-card 仅聊天路由在 DOM（P2-T2 前注同源）
+      await waitCardStrokeSettled();
       const s = await cardProbe();
       if (!s) throw new Error('连切后静止卡缺失');
-      const expect = hexToRgbNorm(paletteFieldFromConstants('terminal-pro', 'border'));
-      if (ui5pNorm(s.borderColor) !== expect) throw new Error(`连切后描边 ${s.borderColor} ≠ 终端板 border ${expect}（旧板残留）`);
+      // 静息描边占位在连切后仍 transparent（不随板换色——方案C 静态契约同口径）。
+      if (ui5pNorm(s.borderColor) !== 'rgba(0,0,0,0)') {
+        throw new Error(`连切后静息描边 ${s.borderColor} ≠ transparent（占位被换色）`);
+      }
+      // active 卡混底随板：夹具卡切为 active 后，混底 = accent 11% × panel-soft（终端板）。
+      await evalExpr(ws, `(() => {
+        const card = [...document.querySelectorAll('.session-card')]
+          .find((c) => (c.querySelector('.session-card__name')?.textContent || '').trim() === 'UI5P-P2-fixture');
+        card?.click();
+        return true;
+      })()`);
+      await sleep(400);
+      const activeBg = await evalExpr(ws, `(() => {
+        const card = [...document.querySelectorAll('.session-card')]
+          .find((c) => (c.querySelector('.session-card__name')?.textContent || '').trim() === 'UI5P-P2-fixture');
+        if (!card) return null;
+        return { cls: card.classList.contains('active'), bg: getComputedStyle(card).backgroundColor, panelSoft: (() => { const i = document.createElement('i'); i.style.color = 'var(--color-panel-soft)'; document.documentElement.appendChild(i); const v = getComputedStyle(i).color; i.remove(); return v; })(), accent: (() => { const i = document.createElement('i'); i.style.color = 'var(--color-accent)'; document.documentElement.appendChild(i); const v = getComputedStyle(i).color; i.remove(); return v; })() };
+      })()`);
+      if (!activeBg?.cls) throw new Error('夹具卡未进入 active 态（点击切换链断）');
+      // 混底 = 11% accent × panel-soft：与 CSS color-mix 同式合成校验（alpha 合成式），非逐通道硬编码。
+      const mix = (fg, bg, a) => fg.map((c, i) => Math.round(c * a + bg[i] * (1 - a)));
+      const gotC = rgbComponents(activeBg.bg);
+      const expC = mix(rgbComponents(activeBg.accent), rgbComponents(activeBg.panelSoft), 0.11);
+      if (!gotC || !expC || expC.some((v) => Number.isNaN(v))) throw new Error(`active 混底解析失败：bg=${activeBg.bg} accent=${activeBg.accent} panelSoft=${activeBg.panelSoft}`);
+      const close = expC.every((v, i) => Math.abs(v - gotC[i]) <= 2);
+      if (!close) throw new Error(`active 混底 rgb(${gotC.map((v) => Math.round(v)).join(',')}) ≠ accent 11%×panel-soft rgb(${expC.map((v) => Math.round(v)).join(',')})（连切竞态/旧板残留）`);
+      log(`     UI5P P2-T5 active 混底=rgb(${gotC.map((v) => Math.round(v)).join(',')})（accent ${activeBg.accent} 11% × panel-soft）`);
     });
   } finally {
     if (proc?.pid) await killT1clpBoot(proc);
@@ -4641,7 +4929,8 @@ async function runUI5pP2829Scenario() {
     const ws = boot.ws;
     precondition(await enterConfig(ws), 'P5c 未进入配置页');
     await check('UI5P P5-T28 一键探测：结果表 4 行 = 2 绿 2 红 + 绿行 latencyMs 数值 + 红行 error 摘要', async () => {
-      await evalExpr(ws, `[...document.querySelectorAll('.tab')].find((b) => (b.textContent || '').trim() === '行为')?.click(), true`);
+      // P9（ui-v2）同步：横向 .tab 已移除 → 侧栏设置分支导航项点击（行为）。
+      await evalExpr(ws, `(() => { document.querySelector('#cfg-tab-behavior')?.click(); return true; })()`);
       await waitFor('翻译引擎节渲染（检查连通性按钮在场）', () => evalOk(ws, `(() => {
         const sec = document.querySelector('.tr-eng-section');
         return !!sec && sec.offsetParent !== null && [...sec.querySelectorAll('.tr-probe-row .test-btn')].some((b) => (b.textContent || '').includes('检查连通性'));
