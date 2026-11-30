@@ -130,8 +130,10 @@ const defaultConfig: StoredConfig = {
   // 同型。令牌刻意不进 defaults/本形状：独立键 webAccessToken（getWebAccessToken/setWebAccessToken
   // 直存直读），config:get 等公开读路径永不携带。
   webAccess: { enabled: false, port: WEB_ACCESS_DEFAULT_PORT, allowedHosts: [] },
-  // S5：Skill 自动同步默认开（与渲染层 defaultConfig 同值；读路径 ?? true 双保险，老配置零迁移）。
-  skillAutoSync: true,
+  // P6（2026-11-29 ui-v2）：Skill 自动同步已彻底停用，默认 false（与渲染层 defaultConfig 同值）。
+  // 字段定义保留仅为兼容存量 config.json——watcher 侧无条件跳过自动 CLI 重探
+  //（src/main/index.ts triggerGlobalProbe 恒 () => true），旧配置残留 true 亦不触发。
+  skillAutoSync: false,
   // AI 回复翻译引擎组（2026-11-20 第三轮 R6）：出厂种子五条（bing-web/alibaba-web/qq-transmart/
   // sogou-web/youdao-web，全 enabled 全直连）——零配置零 key 零费用开箱即译。种子常量单一真相源
   // 在 shared/translation-core.ts（与渲染层共用）；读路径 sanitize（getConfig →
@@ -372,8 +374,10 @@ export function getConfig(): AppConfig {
     // 老配置缺键读出默认值不报错、不迁移不升版（同 mcpServers 先例；运行时旧库该键
     // 实际可能缺失/任意，故按 any 读入再 sanitize）。
     webAccess: sanitizeWebAccessConfig((config as any).webAccess),
-    // S5：Skill 自动同步开关——老配置缺键读出默认开（?? true，行为与无开关时一致，零迁移）。
-    skillAutoSync: config.skillAutoSync ?? true,
+    // P6（2026-11-29 ui-v2）：Skill 自动同步开关——老配置缺键读出默认关（?? false）；旧配置残留
+    // true 亦不再触发自动重探（watcher 侧无条件跳过，见 src/main/index.ts），本字段仅为兼容存量保留，
+    // 不再被任何运行时路径消费为「开」。
+    skillAutoSync: config.skillAutoSync ?? false,
     // AI 回复翻译引擎组（2026-11-20 第三轮 R6）：脏值清洗（kind 白名单外丢弃/enabled 非 bool→
     // true/order 非有限整数按序重排；越集 kind 条目静默剔除——p7/W4 起白名单五 kind 终态），
     // 老配置缺键读出出厂种子不报错、不迁移不升版（同 webAccess 先例）。

@@ -2188,7 +2188,17 @@ void (async () => {
     const stops = (idx.match(/stopCommandSourceWatcher\(\);/g) || []).length;
     assert.ok(stops >= 2, `window-all-closed 与 before-quit 都应停止 watcher（实际 ${stops}）`);
     assert.ok(/getUserHome:\s*effectiveUserHome/.test(idx), '用户级根锚点应注入 effectiveUserHome（禁裸 homedir 口径）');
-    assert.ok(/runGlobalCommandProbe\(mainWindow\)\s*:\s*false|runGlobalCommandProbe\(mainWindow\)\s*\)/.test(idx), 'index.ts 应透传探测启动结果（发现1）');
+    // D4（R3 P2-1/watch8）：旧正则 /runGlobalCommandProbe(mainWindow).../ 仅被 index.ts:265 注释行
+    // 文本命中（node 实证剥注释即失配），语义覆盖空洞——改钉 D2 现语义两条正向锚：
+    assert.ok(/triggerGlobalProbe: \(\) => true,/.test(idx), 'watcher 无条件跳过（D2）');
+    assert.ok(idx.includes('runGlobalCommandProbe(mainWindow);'), '启动直调保留');
+    // 剥注释自证：新钉不得依赖 :265 注释文本——在测试内以字符串变换模拟剔除该注释行后重跑同断言。
+    const idxNoComment = idx
+      .split(/\r?\n/)
+      .filter((l) => !l.includes('mainWindow ? runGlobalCommandProbe(mainWindow) : false'))
+      .join('\n');
+    assert.ok(/triggerGlobalProbe: \(\) => true,/.test(idxNoComment), '剥注释后 watcher 无条件跳过钉仍绿（D2）');
+    assert.ok(idxNoComment.includes('runGlobalCommandProbe(mainWindow);'), '剥注释后启动直调钉仍绿');
     const backend = readFileSync(path.join('src', 'main', 'modules', 'sdk-backend.ts'), 'utf8');
     assert.ok(/export function ensureGlobalCommandProbeFresh/.test(backend), 'D6 应导出节流重试');
     assert.ok(/lastGlobalProbeAttemptAt = Date\.now\(\)/.test(backend), 'runGlobalCommandProbe 应推进尝试时刻（成败都计节流窗口）');

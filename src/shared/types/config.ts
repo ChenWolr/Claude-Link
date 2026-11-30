@@ -132,10 +132,8 @@ export interface AppConfig {
   // defaultConfig 有默认值。token 刻意不在此形状内：存 electron-store 独立键 webAccessToken
   //（与 providerProfiles 先例一致），config:get 永不携带。
   webAccess: WebAccessConfig;
-  // S5（2026-10-22 six-issues §7.1）：Skill 自动同步开关，默认 true。仅控制 skills 目录 watcher
-  // 变更触发的全局重探（index.ts triggerGlobalProbe 注入回调处每次触发现读配置守卫，拨动即刻生效、
-  // 无需重启）；关闭后目录变化需手动「立即刷新」（COMMANDS_REFRESH_GLOBAL 通道）。
-  // 启动时初始全局探测与 ensureGlobalCommandProbeFresh 空快照兜底不受此开关影响（保底能力不变）。
+  // P6（2026-11-29 ui-v2）：已彻底停用自动同步，默认 false（兼容存量字段保留）；watcher
+  // triggerGlobalProbe 恒跳过，重探仅经手动单作用域刷新与会话开启探测（README 同步）。
   skillAutoSync: boolean;
   // AI 回复翻译引擎组（R6；形状见上方 TranslationConfig）。可选字段是刻意的：主进程 getConfig
   // sanitize 恒产出该键（sanitizeTranslationConfig 兜底种子），渲染层 defaultConfig（config-store）

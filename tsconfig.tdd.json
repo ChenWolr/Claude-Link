@@ -52,6 +52,14 @@
     "scripts/tdd-git-branch-core-verify.ts",
     "scripts/tdd-composer-git-branch-verify.ts",
     "scripts/tdd-translation-display-instance-verify.ts",
+    "scripts/tdd-ui-v2-p1-welcome-workspace-verify.ts",
+    "scripts/tdd-ui-v2-p2-sidebar-hover-ops-verify.ts",
+    "scripts/tdd-ui-v2-p3-input-footer-verify.ts",
+    "scripts/tdd-ui-v2-p4-settings-nav-shell-verify.ts",
+    "scripts/tdd-ui-v2-p5-connection-dual-card-verify.ts",
+    "scripts/tdd-ui-v2-p6-skill-zcode-verify.ts",
+    "scripts/tdd-ui-v2-p7-mcp-zcode-verify.ts",
+    "scripts/tdd-ui-v2-p8-other-tabs-verify.ts",
     "src/renderer/env.d.ts"
   ]
 }
