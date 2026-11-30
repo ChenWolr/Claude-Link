@@ -16,8 +16,8 @@
 //     行为组：输出层与 mcpDialog 层 handle 各自 release 幂等、互不干扰）。
 // 行为组形态对齐 tdd-esc-stack-verify（use-esc-stack 纯 composable tsx 直测，createRequire
 // 引入——本脚本入 tsconfig.tdd.json 闸门，禁裸 require）。
-// 运行：npx tsx scripts/tdd-activity-f1-f5-verify.ts（登记 scripts/selftest-static-list.txt +
-// tsconfig.tdd.json）
+// 运行：npx tsx scripts/tdd-activity-f1-f5-verify.ts（未登记 scripts/selftest-static-list.txt
+// ——npx tsx 手跑；tsconfig.tdd.json 已含〔2026-11-30 实查 :24〕）
 // 红线：readTaskOutput IPC 三处同步（preload api.ts / web-bridge.ts）零触碰，本脚本不断言该链。
 // P6-B 契约迁移 2026-11-21（同 MOD-P6-1 族）：F4-04 实时正文交互钉由 @click="onLiveTextClick"
 // 迁至 @contextmenu="onLiveTextContextMenu"（左键零动作、右键菜单唯一入口；TaskQueuePanel.vue

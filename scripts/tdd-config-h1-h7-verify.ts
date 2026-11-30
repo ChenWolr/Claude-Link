@@ -66,9 +66,9 @@
 //   行为规范 = docs/ui-completion/10-behavior-specs.md §H4；实现细节 =
 //   docs/ui-completion/impl/H-config-integrations-impl.md §4；裁决 = 计划 §2 H 组
 //   「H4 移植 tip 样式必须剔除 #fcfaf5/#e8c8c8 硬编码」）：
-//   H4-01 同步条两态长文案收进可聚焦 ⓘ（真 button + aria-label）+ role="tooltip" 气泡；
-//         两态文案逐字保留且分化条件不变（载体 hint span → 气泡；外层 span 保留
-//         skill-sync-bar__hint 类名——tdd-skill-refresh ⑥ 样式类钉与两文案 includes 钉保全）。
+//   H4-01【P6 ui-v2 2026-11-29 同步：自动同步停用，同步条（ⓘ/两态 hint）整体移除——本节收口为
+//         负向钉：skill-sync-bar/skill-info-btn/两态文案/v-model 代码面零残留 + PERSISTED_FIELDS
+//         字段兼容存量保留镜像】。
 //   H4-02 气泡显隐双触发（:hover 与 :focus-within 配对，沿 McpSettings .tip 先例）；
 //         负断言：不得仅 :hover（hover-only 独立规则块即红）。
 //   H4-03 开关成功 toast 逐字骨架：公共字面「同名 Skill 跨作用域联动，新会话生效」+「已启用」
@@ -79,10 +79,8 @@
 //         checkbox 不发 change——门控天然防误弹，toast 无绕过路径）。
 //   H4-05 toast 自动消失 ≤4s：showToast 既有 setTimeout 定时清除形态保持（现值 3000ms ≤
 //         4000ms）；负断言：常驻/仅手动清除形态即红。
-//   H4-06（点指令完成判定）移植样式四块齐备（.tip/.tip .bubble/显隐/.skill-info-btn 族）且
-//         零硬编码 hex（token 化：--color-text 底 / panel·text mix 字色 / elevation-3 /
-//         radius token）；#fcfaf5/#e8c8c8 全文件零出现（McpSettings b/code 规则不移植）；
-//         .skill-sync-bar__hint 原字号/色值规则保留 + 追加 inline-flex 承载。
+//   H4-06【P6 同步】Skill 样式段零硬编码 hex（token 化持续成立）；#fcfaf5/#e8c8c8 全文件
+//         零出现（McpSettings b/code 规则不移植）；.tip/.skill-info-btn 样式随载体移除零残留。
 // 覆盖（H5）（slate-ui-completion-1108-1428 round-001 点 H5；用例正本 = 同卷 H5 节 H5-01~H5-04；
 //   行为规范 = docs/ui-completion/10-behavior-specs.md §H5；实现细节 =
 //   docs/ui-completion/impl/H-config-integrations-impl.md §5；裁决 = 统一确认体系
@@ -636,13 +634,15 @@ check('H3-04c 重置写响应式 ref 本体（赋值目标与 ref 声明一一�
   assert.ok(script.includes("const search = ref('')") && script.includes("const filter = ref<'all' | 'on' | 'off'>('all')"), 'search/filter ref 声明形态漂移（重置目标非响应式 ref 本体）');
 });
 
-// ══ H4：Skill 反馈补全（ⓘ 气泡 + 开关 toast；impl §4 / tests H4 节 H4-01~05）══
-// 切片：同步条 div（无嵌套 div，首个 </div> 即闭）、showToast 函数体、ConfigPage 样式区
-// 新增 .tip 族四块、.skill-sync-bar__hint 规则块。
-const syncBarAnchorAt = cpTemplate.indexOf('data-testid="skill-sync-bar"');
-const syncBarDivAt = syncBarAnchorAt === -1 ? -1 : cpTemplate.lastIndexOf('<div', syncBarAnchorAt);
-const syncBarCloseAt = syncBarAnchorAt === -1 ? -1 : cpTemplate.indexOf('</div>', syncBarAnchorAt);
-const syncBarSlice = syncBarDivAt === -1 || syncBarCloseAt === -1 ? '' : cpTemplate.slice(syncBarDivAt, syncBarCloseAt + '</div>'.length);
+// ══ H4：Skill 反馈补全（P6 ui-v2 2026-11-29 同步：自动同步同步条（ⓘ 气泡/两态 hint）随
+// 自动同步停用整体移除——H4-01/02/06 的同步条载体钉收口为负向钉；开关 toast（H4-03）与
+// 禁用门控（H4-04）/showToast 定时清除（H4-05）保全不变）══
+// 切片：showToast 函数体、handleSkillToggle 整函数体、ConfigPage 样式区。
+const cpCodeNoCommentsH4 = cpFile
+  .slice(0, cpFile.indexOf('<style'))
+  .replace(/<!--[\s\S]*?-->/g, '')
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/^[ \t]*\/\/.*$/gm, '');
 const showToastBody = jsFnBody(cpScript, 'showToast');
 // handleSkillToggle 参数表含内联类型标注（skill: { … }），jsFnBody 的首 `{` 深度计数会截断在
 // 类型标注（函数体断言不可达）——H4 小节改用「到首个行首 } 」整函数体切片；共用 jsFnBody 与
@@ -650,47 +650,28 @@ const showToastBody = jsFnBody(cpScript, 'showToast');
 const h4ToggleAt = cpScript.indexOf('function handleSkillToggle(');
 const handleSkillToggleFullBody = h4ToggleAt === -1 ? '' : cpScript.slice(h4ToggleAt, cpScript.indexOf('\n}', h4ToggleAt) + 2);
 const cpStyle = cpFile.slice(cpFile.indexOf('<style'));
-const tipBlock = blockFrom(cpStyle, '\n.tip {');
-const bubbleBlock = blockFrom(cpStyle, '.tip .bubble {');
-const tipShowBlock = blockFrom(cpStyle, '.tip:hover .bubble');
-const infoBtnBlock = blockFrom(cpStyle, '.skill-info-btn {');
-const syncHintBlock = blockFrom(cpStyle, '.skill-sync-bar__hint {');
 const H4_TOAST_COMMON = '同名 Skill 跨作用域联动，新会话生效';
 
-console.log('── H4-01 同步条 ⓘ + 气泡结构（两态文案逐字；外层保留 skill-sync-bar__hint 类名）──');
-check('H4-01a ⓘ 为真 button + aria-label「自动同步说明」（skill-info-btn 载体在同步条切片内）', () => {
-  assert.ok(syncBarSlice !== '', '同步条切片锚失效（data-testid="skill-sync-bar"）');
-  assert.ok(syncBarSlice.includes('<button type="button" class="skill-info-btn" aria-label="自动同步说明">'), '同步条缺可聚焦 ⓘ 按钮（真 button + aria-label）');
-  assert.ok(syncBarSlice.includes('aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>'), 'ⓘ 内联 SVG 图形漂移（McpSettings 1772 同款逐字）');
+console.log('── H4-01 自动同步同步条整体移除（P6 负向钉：ⓘ/两态 hint/v-model 零残留）──');
+check('H4-01a 同步条与 ⓘ 载体零残留（skill-sync-bar / skill-info-btn 代码面零命中——自动同步已停用）', () => {
+  assert.ok(!cpCodeNoCommentsH4.includes('skill-sync-bar'), 'skill-sync-bar 代码残留（自动同步 UI 应随 P6 移除）');
+  assert.ok(!cpCodeNoCommentsH4.includes('skill-info-btn'), 'skill-info-btn ⓘ 载体残留');
+  assert.ok(!cpCodeNoCommentsH4.includes('aria-label="自动同步说明"'), '自动同步说明 aria-label 残留');
 });
-check('H4-01b 两态长文案收进 role="tooltip" 气泡且分化条件不变', () => {
-  assert.ok(syncBarSlice.includes('<span class="bubble" role="tooltip">'), '气泡容器缺失（role="tooltip"）');
-  assert.ok(syncBarSlice.includes("{{ store.config.skillAutoSync ? '监听 ~/.claude/skills 与全局工作目录 .claude/skills，变化自动重新探测' : '已暂停自动同步，目录变化需手动刷新' }}"), '两态文案/分化条件漂移（skillAutoSync 三元逐字）');
+check('H4-01b 两态长文案与 v-model 零残留（skillAutoSync 开关绑定 / 气泡 role="tooltip"）', () => {
+  assert.ok(!cpCodeNoCommentsH4.includes('监听 ~/.claude/skills'), '「监听 ~/.claude/skills」假承诺文案残留');
+  assert.ok(!cpCodeNoCommentsH4.includes('已暂停自动同步'), '「已暂停自动同步」文案残留');
+  assert.ok(!cpCodeNoCommentsH4.includes('目录变化自动重新探测'), '「目录变化自动重新探测」文案残留');
+  assert.ok(!cpCodeNoCommentsH4.includes('v-model="store.config.skillAutoSync"'), 'skillAutoSync 开关 v-model 残留');
 });
-check('H4-01c 文案载体已换（裸 hint 直排形态消失：两态文案全文件各恰 1 次且在同步条内）', () => {
-  assert.ok(countOccurrences(cpTemplate, '监听 ~/.claude/skills') === 1, `「监听 ~/.claude/skills」出现 ${countOccurrences(cpTemplate, '监听 ~/.claude/skills')} 次（应恰 1 次）`);
-  assert.ok(countOccurrences(cpTemplate, '已暂停自动同步') === 1, `「已暂停自动同步」出现 ${countOccurrences(cpTemplate, '已暂停自动同步')} 次（应恰 1 次）`);
-  assert.ok(syncBarSlice.includes('监听 ~/.claude/skills'), '两态文案不在同步条切片内');
-});
-check('H4-01d 外层 span 保留 skill-sync-bar__hint 类名（tdd-skill-refresh ⑥ 样式类钉保全）', () => {
-  assert.ok(syncBarSlice.includes('<span class="skill-sync-bar__hint tip">'), '外层 span 未保留 skill-sync-bar__hint 类名（或未挂 tip）');
-});
-check('H4-01e 保全镜像：同步条容器钉与文案 includes 钉维持绿（tdd-skill-refresh ⑥ 同款断言）', () => {
-  assert.ok(/v-if="skillScope\.kind === 'global'" class="skill-sync-bar" data-testid="skill-sync-bar"/.test(cpFile), '同步条容器结构钉漂移');
-  assert.ok(cpFile.includes('监听 ~/.claude/skills 与全局工作目录 .claude/skills') && cpFile.includes('已暂停自动同步'), '两态文案 includes 钉漂移');
-  assert.ok(cpFile.includes('v-model="store.config.skillAutoSync"'), '同步条开关 v-model 绑定漂移');
+check('H4-01c 保全镜像（P6 反转）：PERSISTED_FIELDS 仍含 skillAutoSync（字段兼容存量保留，非 UI 承诺）', () => {
+  assert.ok(/'skillOverrides',\s*'skillAutoSync',/.test(cpFile), 'PERSISTED_FIELDS 缺 skillAutoSync（兼容存量字段应保留）');
 });
 
-console.log('── H4-02 气泡显隐双触发（:hover + :focus-within 配对；键盘可达）──');
-check('H4-02a 显隐触发含键盘路径（focus-within 与 hover 配对同块；opacity/transform 形态）', () => {
-  assert.ok(tipShowBlock !== '', 'hover/focus-within 显隐块缺失');
-  assert.ok(tipShowBlock.includes('.tip:focus-within .bubble'), '显隐触发缺 :focus-within（键盘不可达）');
-  assert.ok(tipShowBlock.includes('opacity: 1') && tipShowBlock.includes('transform: translateY(0)'), '显隐触发块形态漂移（opacity 1 / translateY(0)）');
-});
-check('H4-02b 负断言：不得仅 :hover（hover-only 独立规则块即红）+ ⓘ 载体可聚焦', () => {
-  assert.ok(!cpStyle.includes('.tip:hover .bubble {'), '存在 hover-only 独立规则块（气泡仅 hover 可见，键盘不可达）');
-  assert.ok(infoBtnBlock !== '', '.skill-info-btn 样式块缺失（ⓘ 非可聚焦真按钮载体）');
-  assert.ok(syncBarSlice.includes('<button type="button" class="skill-info-btn"'), 'ⓘ 载体非真 button（不可 Tab 聚焦）');
+console.log('── H4-02 气泡样式零残留（.tip 族随 ⓘ 载体移除；hover-only 气泡规则不得孤立残留）──');
+check('H4-02a .tip/.skill-info-btn 样式块零残留（载体已移除，样式不得空挂）', () => {
+  assert.ok(!cpStyle.includes('.skill-info-btn {'), '.skill-info-btn 样式块残留');
+  assert.ok(!cpStyle.includes('.tip .bubble {'), '.tip .bubble 样式块残留');
 });
 
 console.log('── H4-03 开关成功 toast（页内 showToast 体系；逐字骨架 + 动态名）──');
@@ -734,33 +715,17 @@ check('H4-05b 自动消失时限 ≤4000ms（现值 3000ms 满足 4s 约束）',
   assert.ok(ms > 0 && ms <= 4000, `toast 自动消失时限 ${ms}ms 超出 ≤4000ms 约束`);
 });
 
-console.log('── H4-06（点指令完成判定）移植样式四块 + 零硬编码 hex ──');
-check('H4-06a 四新增样式块齐备（.tip / .tip .bubble / 显隐 / .skill-info-btn 族）', () => {
-  assert.ok(tipBlock !== '' && tipBlock.includes('position: relative') && tipBlock.includes('display: inline-flex'), '.tip 块缺失或形态漂移');
-  assert.ok(bubbleBlock !== '' && bubbleBlock.includes('position: absolute'), '.tip .bubble 块缺失');
-  assert.ok(tipShowBlock !== '', 'hover/focus-within 显隐块缺失');
-  assert.ok(infoBtnBlock !== '' && infoBtnBlock.includes('width: 1.375rem') && cpStyle.includes('.skill-info-btn svg'), '.skill-info-btn 基础块/svg 子规则缺失');
-  assert.ok(/\.skill-info-btn:hover,\s*\.skill-info-btn:focus-visible\s*\{/.test(cpStyle), 'info-btn hover/focus-visible 规则缺失');
-  assert.ok(/\.skill-info-btn:focus-visible\s*\{[\s\S]{0,120}outline: 2px solid var\(--color-accent\)/.test(cpStyle), 'info-btn focus-visible 焦点环缺失');
-});
-check('H4-06b 移植块零硬编码 hex（token 化裁决：#fcfaf5/#e8c8c8 等色值剔除）', () => {
-  const ported = tipBlock + bubbleBlock + tipShowBlock + infoBtnBlock;
-  const hexHit = /#[0-9a-fA-F]{3,8}\b/.exec(ported);
-  assert.ok(hexHit === null, `移植样式块出现硬编码 hex：${hexHit ? hexHit[0] : ''}`);
-});
-check('H4-06c #fcfaf5/#e8c8c8 全文件零出现（b/code 规则未移植进 ConfigPage）', () => {
+console.log('── H4-06（P6 同步）Skill 页样式 token 化持续成立 + 零硬编码 hex ──');
+check('H4-06a/b（保全改钉）：Skill 新样式零硬编码 hex + #fcfaf5/#e8c8c8 全文件零出现', () => {
+  // P6 ui-v2 承袭 H4-06 token 化裁决：Skill 页新样式块（z-toolbar/z-scope/z-resource-list/
+  // z-empty/skill-detail 家族）零硬编码 hex（alert：仅扫 Skill 段落起止锚之间）。
+  const skillStyleStart = cpStyle.indexOf('.skill-zcode {');
+  const skillStyleEnd = cpStyle.indexOf('/* ════════ 关于 tab');
+  const skillStyle = skillStyleStart > -1 && skillStyleEnd > skillStyleStart ? cpStyle.slice(skillStyleStart, skillStyleEnd) : '';
+  assert.ok(skillStyle !== '', 'Skill 样式段定位失败');
+  const hexHit = /#[0-9a-fA-F]{3,8}\b/.exec(skillStyle);
+  assert.ok(hexHit === null, `Skill 样式段出现硬编码 hex：${hexHit ? hexHit[0] : ''}`);
   assert.ok(!cpFile.includes('#fcfaf5') && !cpFile.includes('#e8c8c8'), 'McpSettings 硬编码色值被带入 ConfigPage');
-});
-check('H4-06d 气泡深底浅字走 token（--color-text 底 + panel·text mix 字色 + elevation-3/radius token）', () => {
-  assert.ok(bubbleBlock.includes('background: var(--color-text)'), '气泡底色未走 --color-text');
-  assert.ok(bubbleBlock.includes('color-mix(in srgb, var(--color-panel) 92%, var(--color-text))'), '气泡字色未走 panel/text color-mix');
-  assert.ok(bubbleBlock.includes('var(--elevation-3)') && bubbleBlock.includes('var(--radius-md)'), '气泡阴影/圆角未走 token');
-});
-check('H4-06e .skill-sync-bar__hint 原规则保留 + 追加 inline-flex 承载（防断言钉依赖漂移）', () => {
-  assert.ok(syncHintBlock !== '', '.skill-sync-bar__hint 规则块缺失（tdd-skill-refresh 样式类钉）');
-  assert.ok(syncHintBlock.includes('font-size: 0.6875rem') && syncHintBlock.includes('color: var(--color-text-muted)'), '原字号/色值规则漂移');
-  assert.ok(syncHintBlock.includes('display: inline-flex'), '未追加 display: inline-flex（ⓘ 布局承载缺失）');
-  assert.ok(syncHintBlock.includes('align-items: center') && syncHintBlock.includes('gap: 0.375rem'), '对齐/间距承载缺失');
 });
 
 // ══ H5：IM 微信退出确认（impl §5 / tests H5 节 H5-01~04）══

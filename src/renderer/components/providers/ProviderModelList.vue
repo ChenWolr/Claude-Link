@@ -48,6 +48,11 @@ let anchorEl: HTMLElement | null = null;
 let shakeTimer: number | undefined;
 let animTimer: number | undefined;
 
+// P5（ui-v2）：浮层 Teleport 到 body 后脱离 v-for 行作用域——以 openWinId 反查当前模型行。
+const openModel = computed<ProviderModel | null>(() => (
+  openWinId.value == null ? null : props.models.find((m) => m.id === openWinId.value) ?? null
+));
+
 // v-for 内的函数 ref（同一时刻至多一个实例存活，直接指向当前元素）。
 function setPopRef(el: unknown): void {
   popEl.value = el instanceof HTMLElement ? el : null;
@@ -74,6 +79,27 @@ function closeWinPop(): void {
   openWinId.value = null;
   winError.value = null;
   anchorEl = null;
+  detachScrollHost();
+}
+
+// ── .mscroll 滚动宿主监听（P5-T11）────────────────────────────────
+// 浮层改为 body 级 fixed 后不再随行滚动跟随——滚动即错位，打开时锚定触发钮所在的
+// .mscroll 滚动宿主，滚动即刻自动收起；关闭/卸载双向摘除，防泄漏与重开双触发。
+let scrollHostEl: HTMLElement | null = null;
+function onScrollHostScroll(): void {
+  if (openWinId.value != null) closeWinPop();
+}
+function attachScrollHost(anchor: HTMLElement | null): void {
+  detachScrollHost();
+  const host = anchor?.closest('.mscroll');
+  if (host instanceof HTMLElement) {
+    scrollHostEl = host;
+    host.addEventListener('scroll', onScrollHostScroll, { passive: true });
+  }
+}
+function detachScrollHost(): void {
+  scrollHostEl?.removeEventListener('scroll', onScrollHostScroll);
+  scrollHostEl = null;
 }
 
 function toggleWinPop(m: ProviderModel, e: Event): void {
@@ -86,6 +112,7 @@ function toggleWinPop(m: ProviderModel, e: Event): void {
   winDraft.value = w != null ? String(w) : '';
   winError.value = null;
   anchorEl = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
+  attachScrollHost(anchorEl);
   void nextTick(() => {
     positionWinPop();
     inputEl.value?.focus();
@@ -93,33 +120,27 @@ function toggleWinPop(m: ProviderModel, e: Event): void {
   });
 }
 
-// 浮层锚定在被点徽标正下方（行容器内 absolute，随列表滚动自然跟随）；水平双向夹紧不出
-// 行宽，caret 指向徽标中心；行下方裁切容器空间不足且上方充足时上翻（caret 转底边）。
+// P5（ui-v2）：浮层 Teleport 到 body + position:fixed——基于触发钮 getBoundingClientRect()
+// 视口定位：水平夹紧不出视口（左右 ≥12px），caret 指向徽标中心；底部剩余空间 < 230px
+//（或不足以容纳浮层本体 + 间距）且上方充足时上翻至按钮上方（caret 随 .pop.above 转底边），
+// top 以 ≥10px 夹紧，保证浮层完整落在视口内不被任何卡片裁剪层截断。
 function positionWinPop(): void {
   const pop = popEl.value;
   const anchor = anchorEl;
   if (!pop || !anchor) return;
-  const row = anchor.closest('.mrow');
-  if (!(row instanceof HTMLElement)) return;
-  const rowR = row.getBoundingClientRect();
   const b = anchor.getBoundingClientRect();
-  // 上翻判定的基准不是视口而是最近裁切容器：浮层实际被 .card/.mscroll 的 overflow 裁切，
-  // 视口余量充足但卡片内滚出可见区时，下方弹出仍会被裁掉。
-  const clipEl = anchor.closest('.mscroll') ?? anchor.closest('.card');
-  const clipR = clipEl ? clipEl.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
   const w = pop.offsetWidth;
-  const h = pop.offsetHeight;
-  let left = b.left - rowR.left + b.width / 2 - w / 2;
-  left = Math.max(6, Math.min(left, row.clientWidth - w - 6));
-  let caret = b.left - rowR.left + b.width / 2 - left;
-  caret = Math.max(16, Math.min(caret, w - 16));
+  const h = pop.offsetHeight || 230;
+  const left = Math.max(12, Math.min(window.innerWidth - w - 12, b.right - w));
+  const caret = Math.max(16, Math.min(b.left + b.width / 2 - left, w - 16));
   pop.style.left = `${left}px`;
   pop.style.setProperty('--caret-x', `${caret}px`);
-  if (clipR.bottom - b.bottom < h + 12 && b.top - clipR.top > h + 12) {
-    pop.style.top = `${b.top - rowR.top - 8 - h}px`;
+  const spaceBelow = window.innerHeight - b.bottom;
+  if (spaceBelow < Math.max(230, h + 12) && b.top - 12 > h) {
+    pop.style.top = `${Math.max(10, b.top - h - 8)}px`;
     popAbove.value = true;
   } else {
-    pop.style.top = `${b.bottom - rowR.top + 8}px`;
+    pop.style.top = `${b.bottom + 8}px`;
     popAbove.value = false;
   }
 }
@@ -207,6 +228,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick);
   document.removeEventListener('keydown', onDocKeydown);
   window.removeEventListener('resize', onWinResize);
+  detachScrollHost();
   window.clearTimeout(shakeTimer);
   window.clearTimeout(animTimer);
 });
@@ -272,54 +294,58 @@ async function runRowTest(model: ProviderModel): Promise<void> {
       >
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
       </button>
-      <div
-        v-if="openWinId === m.id"
-        :ref="setPopRef"
-        :class="['pop', 'enter', { shake: shakeTick, above: popAbove }]"
-        role="dialog"
-        aria-label="配置上下文窗口"
-      >
-        <div class="pop-head">
-          <code class="pop-mid">{{ m.id }}</code>
-          <button type="button" class="icon-btn" aria-label="关闭" @click="closeWinPop">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-          </button>
-        </div>
-        <div class="pop-sec">
-          <label class="pop-field-label" for="win-ctx-input">上下文窗口</label>
-          <input
-            id="win-ctx-input"
-            :ref="setInputRef"
-            :value="winDraft"
-            :class="['pop-input', { invalid: winError !== null }]"
-            type="text"
-            inputmode="numeric"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="token 数，留空清除"
-            @input="onWinInput"
-            @keydown.enter.prevent="saveWinPop(m)"
-            @keydown.esc.stop.prevent="closeWinPop"
-          >
-          <p v-if="winError !== null" class="pop-err">{{ winError }}</p>
-          <p v-if="winForkNotice !== null" class="pop-note">{{ winForkNotice }}</p>
-          <div class="pop-pills">
-            <button
-              v-for="preset in WIN_PRESETS"
-              :key="preset.label"
-              type="button"
-              :class="['pill', { 'pill-clear': preset.clear }]"
-              @click="applyWinPreset(preset.value)"
-            >{{ preset.label }}</button>
-          </div>
-        </div>
-        <div class="pop-foot">
-          <button type="button" class="btn" @click="closeWinPop">取消</button>
-          <button type="button" class="btn primary" @click="saveWinPop(m)">保存</button>
-        </div>
-      </div>
     </div>
   </div>
+  <!-- P5（ui-v2）：浮层 Teleport 到 body + position:fixed（原型 win-pop 同位）——逃出
+       .mscroll/.card 裁剪层，底行不浮层不被截断；滚动/缩放自动收起见 script 段监听。 -->
+  <Teleport to="body">
+    <div
+      v-if="openModel"
+      :ref="setPopRef"
+      :class="['pop', 'enter', { shake: shakeTick, above: popAbove }]"
+      role="dialog"
+      aria-label="配置上下文窗口"
+    >
+      <div class="pop-head">
+        <code class="pop-mid">{{ openModel.id }}</code>
+        <button type="button" class="icon-btn" aria-label="关闭" @click="closeWinPop">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="pop-sec">
+        <label class="pop-field-label" for="win-ctx-input">上下文窗口</label>
+        <input
+          id="win-ctx-input"
+          :ref="setInputRef"
+          :value="winDraft"
+          :class="['pop-input', { invalid: winError !== null }]"
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="token 数，留空清除"
+          @input="onWinInput"
+          @keydown.enter.prevent="saveWinPop(openModel)"
+          @keydown.esc.stop.prevent="closeWinPop"
+        >
+        <p v-if="winError !== null" class="pop-err">{{ winError }}</p>
+        <p v-if="winForkNotice !== null" class="pop-note">{{ winForkNotice }}</p>
+        <div class="pop-pills">
+          <button
+            v-for="preset in WIN_PRESETS"
+            :key="preset.label"
+            type="button"
+            :class="['pill', { 'pill-clear': preset.clear }]"
+            @click="applyWinPreset(preset.value)"
+          >{{ preset.label }}</button>
+        </div>
+      </div>
+      <div class="pop-foot">
+        <button type="button" class="btn" @click="closeWinPop">取消</button>
+        <button type="button" class="btn primary" @click="saveWinPop(openModel)">保存</button>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -341,9 +367,8 @@ async function runRowTest(model: ProviderModel): Promise<void> {
   margin-top: 0.75rem;
 }
 
-/* relative：锚定浮层卡的定位容器（浮层随行滚动跟随）。 */
+/* 模型行（P5：浮层已 Teleport 到 body，行容器不再承担定位职责）。 */
 .mrow {
-  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto auto auto auto;
   align-items: center;
@@ -448,12 +473,14 @@ async function runRowTest(model: ProviderModel): Promise<void> {
   100% { transform: scale(1); }
 }
 
-/* ── 锚定浮层编辑卡（方案 E2）：行容器内 absolute；max-width 兼窄容器收窄 ── */
+/* ── 锚定浮层编辑卡（方案 E2 / P5 ui-v2 改版）：Teleport 到 body + position:fixed（原型
+   win-pop 同位 z-index 260）——不再受 .mscroll/.card overflow 裁切；定位由 positionWinPop
+   按触发钮 getBoundingClientRect 计算，max-width 兼窄视口收窄。 ── */
 .pop {
-  position: absolute;
-  z-index: 80;
+  position: fixed;
+  z-index: 260;
   width: 20rem;
-  max-width: calc(100% - 0.75rem);
+  max-width: min(20rem, calc(100vw - 1.5rem));
   background: var(--color-panel-soft);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);

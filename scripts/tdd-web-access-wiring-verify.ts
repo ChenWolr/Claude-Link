@@ -625,10 +625,18 @@ check("web tab 激活重拉 getInfo（watch(activeTab) 分支）",
   /tab === 'web'[\s\S]{0,120}refreshWebAccessInfo\(\)/.test(configPageFlat));
 
 // 12.9 新 tab 接线：TabId / TAB_IDS / 导航按钮
-check("TabId 联合含 'web'", /type TabId = [^;]*'web'/.test(configPage));
-check("TAB_IDS 含 'web'", /const TAB_IDS = \[[^\]]*'web'[^\]]*\] as const;/.test(configPage));
-check('导航含「网页访问」tab 按钮（activeTab === \'web\'）',
-  /activeTab === 'web'/.test(configPage) && configPage.includes('>网页访问</button>'));
+// P4（ui-v2 round-001）同步：白名单数组与导航按钮随横向 Tab 栏撤除迁移——白名单单源
+// use-settings-nav-bridge SETTINGS_TAB_IDS（ConfigPage type TabId = SettingsTabId 别名消费），
+// 「网页访问」导航项迁侧栏 ZCode 设置导航（SETTINGS_NAV_GROUPS 数据 + snav__item 渲染）；
+// 面板 v-show="activeTab === 'web'" 与状态卡/保存链钉（12.1~12.8）不变。
+const settingsBridge = read('src/renderer/composables/use-settings-nav-bridge.ts');
+const appSidebar = read('src/renderer/components/layout/AppSidebar.vue');
+check("SETTINGS_TAB_IDS 白名单含 'web'（有序数组，桥接单源）",
+  /SETTINGS_TAB_IDS = \[[^\]]*'web'[^\]]*\] as const/.test(settingsBridge));
+check("ConfigPage TabId 别名接桥接 SettingsTabId（type TabId = SettingsTabId）",
+  /type TabId = SettingsTabId;/.test(configPage));
+check('侧栏设置导航含「网页访问」项 + ConfigPage web 面板接线（activeTab === \'web\'）',
+  appSidebar.includes(`label: '网页访问'`) && /activeTab === 'web'/.test(configPage));
 
 // 12.10 config-store defaultConfig 含 webAccess（渲染层兜底默认值，与主进程同形状）
 check('config-store defaultConfig 含 webAccess 默认值（enabled:false/port:WEB_ACCESS_DEFAULT_PORT/allowedHosts:[]）',

@@ -1235,20 +1235,27 @@ console.log('\n=== 40) UI 简化（r9 定版）：连接页=供应商库 + 会�
   const cpTemplate = cp.slice(cp.indexOf('<template>')).replace(/<!--[\s\S]*?-->/g, '');
   check('顶部测试连接已删（收敛到模型行内「测试」）', !cpTemplate.includes('测试连接'));
   check('自动检测入口已从多供应商设置页移除', !cpTemplate.includes('自动检测配置') && !cp.includes('handleAutoDetect'));
-  // P2-1 同步（2026-09-18）：handleSave 改走 saveUntilSettled 有界重试——仅真实落定才前移快照
-  // （撞在途保存 {saved:false} 时重试），语义不变：成功才更新快照、失败可重试。
-  check('自动保存成功后才更新快照，失败可重试', /const saved = await saveUntilSettled\(\);[\s\S]{0,160}?lastSavedSnapshot = configSnapshot\(\);/.test(cp) && !/lastSavedSnapshot = configSnapshot\(\); \/\/ 以/.test(cp));
-  check('保存状态与 tabs 同行显示在右侧', cpTemplate.includes('tabs-row') && /tabs-row[\s\S]*tabs[\s\S]*save-badge/.test(cpTemplate));
-  check('保存成功文案为保存成功', cpTemplate.includes("'保存成功'") || cp.includes("=== 'saved' ? '保存成功'"));
+  // P2-1 同步（2026-09-18）→ P4（ui-v2 round-001）再同步：handleSave 随「立即保存」撤除后
+  // saveUntilSettled 唯一消费点 = 卸载 flush——仅真实落定（saved）才前移快照，语义不变：
+  // 成功才更新快照、失败置 error 跨卸载走 H1 lastSaveFailed 链（失败可重试）。
+  check('自动保存成功后才更新快照，失败可重试', /saveUntilSettled\(\)[\s\S]{0,120}?if \(saved\) lastSavedSnapshot = configSnapshot\(\);/.test(cp) && !/lastSavedSnapshot = configSnapshot\(\); \/\/ 以/.test(cp));
+  // P4（ui-v2 round-001）同步（2026-11-29）：横向 Tab 栏/保存徽标/「立即保存」整链撤除——
+  // 分类导航迁侧栏 ZCode 分组导航（snav__item + cfg-tab-* + role=tab），保存反馈改错误
+  // Toast（scheduleAutoSave 内投影失败/catch 双路 showToast）。
+  check('横向 Tab 栏已移除（分类导航迁侧栏 ZCode 分组导航，负断言防回潮）',
+    !cpTemplate.includes('tabs-row') && !cpTemplate.includes('save-badge') && !cpTemplate.includes('save-actions')
+    && !cpTemplate.includes('立即保存') && !cpTemplate.includes('class="page-head"'));
+  check('保存状态机保留（saveStatus 供 watch(saveStatus) 刷新网页访问与离页 flush 失败标记）',
+    cp.includes("const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error' | 'projection-failed'>('idle');"));
   check('高级 JSON 编辑器已删（多供应商化，advancedJson 由自动检测维护）', !cpTemplate.includes('高级 JSON'));
-  // C-8 同步（2026-09-18）：死样式 .autodetect-bar 三件删除——家具块同宽列断言改钉 .storage-info {
-  // （同选择器组第二成员，意图不变：横幅/toast/存储/操作条对齐 --col-w 居中）。
-  check('家具块（横幅/存储/操作条）对齐同宽列（--col-w 居中）', cp.includes('.storage-info {') && /banner,\s*\n\s*\.toast,/.test(cp) && cp.includes('max-width: 100%'));
+  // C-8 同步（2026-09-18）→ P4（ui-v2 round-001）再同步：家具块随外壳升级 ZCode 内嵌舞台——
+  // 横幅/存储 details 整体迁 CLI 诊断弹窗（cli-diag），同宽列由 .settings-col 居中承担。
+  check('设置舞台 ZCode 内嵌圆角框架（settings-frame + 舞台滚动层）', cp.includes('.settings-frame {') && cp.includes('.settings-frame__scroll {'));
   check('ModelMappingInputs 组件已删除（别名映射 UI 退场）', readRel('src/renderer/components/config/ModelMappingInputs.vue') === '');
   check('ModelSelector 组件已删除（会话选择器换级联）', readRel('src/renderer/components/chat/ModelSelector.vue') === '');
-  // r6-r9 版式契约：同宽一列 + 面板内部滚动。
-  check('标题/标签/工作区同宽一列（--col-w 居中）', cp.includes('width: var(--col-w)') && cp.includes('margin-inline: auto'));
-  check('行为/外观共用 solo 卡 + 内部滚动', cp.includes('workbench--solo') && cp.includes('.solo-card .mscroll'));
+  // r6-r9 版式契约 → P4（ui-v2）再同步：内容列居中（settings-col）+ 面板内部滚动。
+  check('内容列居中（settings-col 880px margin auto）', cp.includes('max-width: 880px;') && cp.includes('margin: 0 auto'));
+  check('行为/外观共用 solo 卡 + 内部滚动', cp.includes('.solo-card {') && cp.includes('.solo-card .mscroll'));
   check('设置页不再整页滚动（面板内部滚动）', cp.includes('display: flex') && cp.includes('overflow: hidden') && !cp.includes('overflow-y: auto;\n}'));
   // 库无选用语义（r3）：无「使用中/设为当前使用/默认模型」。
   check('ProviderManager 模板无「使用中」徽章', !pm.slice(pm.indexOf('<template>')).includes('使用中'));

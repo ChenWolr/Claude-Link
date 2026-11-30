@@ -36,21 +36,23 @@ const emit = defineEmits<{
 </template>
 
 <style scoped>
+/* P8 ui-v2 融合微调：外观面板已 z-card 化，色板网格收紧间距/圆角与卡片行节奏一致；
+   button/swatch/badge/focus-visible 契约类名与结构零改动。 */
 .theme-selector {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-  gap: 0.75rem;
+  gap: 0.5rem;
 }
 
 .palette-card {
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  padding: 0.75rem;
+  border-radius: var(--radius-sm);
+  padding: 0.625rem;
   cursor: pointer;
   text-align: center;
   font: inherit;            /* 按钮复位：继承正文字号/字族 */
   color: var(--color-text);
-  background: transparent;  /* 与原 div 透底等观感（父 solo-card 即 --color-panel） */
+  background: transparent;  /* 与原 div 透底等观感（父 z-card 即 --color-panel） */
 }
 
 .palette-card:hover {

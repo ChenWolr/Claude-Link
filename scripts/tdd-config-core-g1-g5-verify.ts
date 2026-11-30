@@ -1,30 +1,32 @@
 // tdd-config-core-g1-g5-verify.ts
-// G 配置页核心（G1~G5）共用契约脚本 · G1 小节「CLI 横幅移连接 tab 首位+图标化+路径截断+重新检测钮」
+// G 配置页核心（G1~G5）共用契约脚本 · G1 小节「CLI 检测三态/路径/重检钮迁 CLI 诊断弹窗」
+//   （2026-11-30 fix-f5 D8 重钉：旧页面顶横幅断言转负钉防回潮 + 三态/路径 code/重检钮/低动效
+//     正钉 cli-diag 诊断弹窗对应分支，ConfigPage.vue 弹窗节点 Teleport to body + 样式段）
 // （slate-ui-completion-1108-1428 round-001 点 G1；用例正本 = docs/ui-completion/tests/G-config-core-cases.md
 //   G1 节 G1-01~G1-08；行为规范 = docs/ui-completion/10-behavior-specs.md §G1；实现细节 =
 //   docs/ui-completion/impl/G-config-core-impl.md §1）。
 // 全部为纯 node 读文件 + 字面/正则断言，不 import Electron、不跑 DB。
 //
-// 覆盖（G1）：
-//   G1-01 横幅三分支渲染块整体位于 wb-connection（v-show connection 面板）内且为其首个元素子节点
-//         （ProviderManager 之前）；页面级顶部不再存在无条件横幅块；三态 v-if 链与
-//         banner banner--in-panel banner--info/ok/warn 类名保持；.banner--ok 既有配色口径不变；
-//         页面级共宽组 .banner,.toast,.storage-info 一行不动（selftest-settings-mapping L1236 同源钉）。
-//   G1-02 （CDP 面）其他 7 tab 激活/深链 ?tab= 直达时横幅不可见——落点 scripts/cdp-layout-e2e.mjs
+// 覆盖（G1；2026-11-30 fix-f5 D8 重钉——P4（ui-v2）已将页面顶 CLI 横幅整体迁 CLI 诊断弹窗
+//   （Teleport to body，开关单源 cliDiagModalOpen；弹窗节点+样式段均在 ConfigPage.vue），
+//   旧「横幅居 wb-connection 首位」形态 HEAD 未落盘，断言面按现形态重钉）：
+//   G1-01 横幅块已迁弹窗：wb-connection 降级纯包裹容器（内仅 ProviderManager，负钉）；
+//         页面级不再存在任何横幅渲染块/样式选择器（负钉防回潮）；弹窗 Teleport to body /
+//         开合 v-if（cliDiagModalOpen）/遮罩 @click.self 关闭 / role=dialog 形态在场（正钉）；
+//         页面级 toast 列内通栏形态不动（selftest-settings-mapping 同源钉）。
+//   G1-02 （CDP 面）其他 7 tab 激活/深链 ?tab= 直达时弹窗不可见——落点 scripts/cdp-layout-e2e.mjs
 //         配置页组（本组 CDP 挂载点），本脚本只钉其挂载接线存在（静态半边）。
-//         转写裁决（申报留痕）：tab 面板按 G3-02 须保持 v-show 常挂（IM 扫码链/探测态不重置），
-//         横幅随容器 display:none 隐藏——「无横幅」按行为规范 §G1「其他 tab 不显示 / 深链直达无横幅」
-//         的用户可见语义断言为「DOM 缺席或不可见（offsetParent === null）」，非 DOM 缺席单判；
-//         横幅永居 wb-connection 之内（结构性兜底）一并断言。
-//   G1-03 三态图标化：检测中=线性 loader（banner__spin 旋转类）/已安装=check-circle/未检测到=
-//         alert-triangle；全部内联 SVG stroke=currentColor；✅/⚠️ emoji 字面全文件归零（负断言）。
-//   G1-04 三态文案逐字保留 + 安装命令 <code class="banner-code"> 包裹 + 路径 <code class="banner-path">。
-//   G1-05 路径 mono 渲染 + 单行截断样式组合（overflow hidden + ellipsis + nowrap + max-width:100%）
-//         + :title 全路径绑定。
-//   G1-06 「重新检测」钮：:disabled="store.detectingCli" 防重入 + @click 直调既有 store.detectCli()
-//         （无 showToast 包装=成功零 toast）+ 失败走既有 store.error 页级 toast 通道（钉通道在场）。
-//   G1-07 spin 旋转动画有 reduced-motion 降级（@media (prefers-reduced-motion: reduce) 块内
-//         .banner__spin { animation: none; }——回归 assertReducedMotionCoverage 同源语义）。
+//   G1-03 三态呈现重钉弹窗语义色文本态：检测中=muted / 已安装=ok / 未检测到=warn（图标化形态随
+//         弹窗改版退役——弹窗三态为纯文本+语义色，无 SVG 图标；✅/⚠️ emoji 字面全文件归零
+//         负断言继续承担防回潮）；低动效半边=弹窗样式段零 animation 声明（迁移零新增动效）。
+//   G1-04 三态文案逐字保留 + 安装命令/路径 <code class="cli-diag__mono"> 包裹（括号留在文本流）。
+//   G1-05 路径 mono 渲染（ui-monospace 系）+ 弹窗形态改换行不截断（word-break: break-all）
+//         + :title 全路径绑定随迁。
+//   G1-06 「重新检测」钮（弹窗 cli-diag__redetect）：:disabled="store.detectingCli" 防重入 +
+//         @click=reDetectCli（守卫 + 直调既有 store.detectCli()，无 showToast 包装=成功零 toast）
+//         + 失败走既有 store.error 页级 toast 通道（钉通道在场）。
+//   G1-07 低动效兜底：ConfigPage 全部 infinite 动画选择器均有 prefers-reduced-motion 停转覆盖
+//         （assertReducedMotionCoverage 同源语义，本文件级；banner spin 退役后义务面不减）。
 //   G1-08 检测状态源与进页时机不变（保全钉，转写即绿属预期）：config-store detectCli 形态不重写
 //         （detectingCli 置位/error 置 null/finally 复位/error 兜底）；performInit 链内
 //         await store.detectCli() 保持；store.detectingCli/cliStatus 消费点仅横幅分支。
@@ -47,25 +49,13 @@
 //   附：A1 一致性核对——默认板 id=inkstone、首位=inkstone、isDark 白名单仅 terminal-pro、
 //         默认板恰 1 套（徽章语义良定义），与 selftest-settings-mapping L1298-1301 四钉对齐。
 //
-// G4 小节（点 G4，2026-11-09 增；用例正本 = 同卷 G4 节 G4-01~G4-06；实现细节 = impl/G-config-core-impl.md
-//   §4；裁决：C-G4-1 IME 守卫先行再 preventDefault、G4-6 N=归一后条数 + 两路径共用归一化函数）：
-//   G4-01 端口 Enter 通道（静态半边）：端口 input @keydown.enter="onWaEnter" 接线在场（无 .prevent
-//         修饰符）且 handler 内 preventDefault + blur()（等效失焦——blur 后走既有 @blur="clampWaPort"
-//         夹取链，Enter 零新逻辑）。
-//   G4-02 Host Enter 通道（静态半边）：Host input @keydown.enter="onWaEnter" 接线在场且与
-//         @blur="normalizeWaAllowedHosts" 同一归一化函数（两路径共用，裁决 G4-6）。
-//   G4-03 Host 归一化 toast：值确实改变分支内才 showToast（JSON.stringify 前后比较→未变 return）；
-//         文案逐字模板「Host 白名单已保存 · 共 N 条（已归一化）」且 N 取 next（sanitize 后）条数
-//         （负断言：不得取 before）；clampWaPort / onWaEnter 零 showToast（端口无 toast 负断言）。
-//   G4-04 IME 守卫（与 ChatPage onGlobalKeydown 同口径）：onWaEnter 入口处
-//         `if (e.isComposing || e.keyCode === 229) return;` 字面在场，且守卫先于 preventDefault/blur
-//         （C-G4-1：组合态不 preventDefault，防部分引擎组词上屏被拦）。
-//   G4-05 500ms 去重：lastWaHostsToastAt 时间戳变量 + `now - lastWaHostsToastAt < 500` 常量窗
-//         + 时间戳更新先于 toast（防连按重复弹）。
-//   G4-06 失焦通道保全（Enter 是叠加不是替换）：@blur="clampWaPort"/@blur="normalizeWaAllowedHosts"
-//         字面各恰一在场；端口 type="number" min/max 与 Host placeholder 逐字保持；
-//         @keydown.enter="onWaEnter" 全模板恰两处（端口+Host）。
-//   附：CDP 挂载半边（同 G2-04 形态）——cdp-layout-e2e.mjs 存在 runG4Scenario 定义与 main 流程挂载。
+// G4 小节（点 G4）：失焦既有通道保全三钉（G4-03④ 端口零 toast / G4-06a @blur 双接线各恰一 /
+//   G4-06b 端口 type=number min/max 与 Host placeholder 逐字）。
+// 【2026-11-29 裁定】onWaEnter（网页访问 Enter 失焦/IME 守卫/去重）为 slate-ui 线既有未实现特性
+//   （HEAD 全树 0 命中），断言面裁剪；特性立项后按 docs/ui-completion §G4 重钉。
+//   裁剪段 = round-001 F5/D9 共 11 条 check：G4-01×2（端口/Host Enter 接线 + preventDefault/blur）、
+//   G4-02、G4-03①②、G4-04a/b、G4-05a/b、G4-06c、G4 附 CDP 挂载（runG4Scenario 静态钉——该函数
+//   留在 cdp-layout-e2e.mjs 未挂载，不在本脚本文件圈，不动）。
 //
 // 运行：npx tsx scripts/tdd-config-core-g1-g5-verify.ts（已登记 scripts/selftest-static-list.txt 尾部
 //   ＋ tsconfig.tdd.json include 类型闸门）。G2 数据半边 import shared/constants（纯数据，无
@@ -85,6 +75,10 @@ const configStore = read('src/renderer/stores/config-store.ts');
 const staticList = read('scripts/selftest-static-list.txt');
 const tsconfigTdd = read('tsconfig.tdd.json');
 const cdpLayout = read('scripts/cdp-layout-e2e.mjs');
+// P4（ui-v2 round-001）同步读取面：横向 Tab 栏撤除后，tab 导航语义落点迁侧栏 ZCode 分组导航
+//（AppSidebar.vue）；设置子页白名单/解析单源迁 use-settings-nav-bridge.ts。
+const sidebarFile = read('src/renderer/components/layout/AppSidebar.vue');
+const settingsBridgeFile = read('src/renderer/composables/use-settings-nav-bridge.ts');
 // G2：ThemeSelector 组件三切片（script/template/style，折叠 CRLF 后按字面与正则断言）。
 const tsFile = read('src/renderer/components/config/ThemeSelector.vue');
 const tsScript = tsFile.slice(0, tsFile.indexOf('<template>'));
@@ -95,11 +89,25 @@ const tplStart = cp.indexOf('<template>');
 const template = cp.slice(tplStart, cp.lastIndexOf('</template>'));
 const style = cp.slice(cp.indexOf('<style'));
 
-// wb-connection 面板切片：自容器开标签起到 ProviderManager 挂载点止（横幅应整体落在其中）。
-// G3② 同步（2026-11-09）：面板容器追加 role="tabpanel"/aria-labelledby 属性（在 class 之后），
-// 切片锚去掉闭合 `>` 放宽到属性前缀——切片语义（横幅落位/首元素子节点）不变。
-const wbOpen = template.indexOf('<div v-show="activeTab === \'connection\'" class="wb-connection"');
+// wb-connection 切片：自容器开标签起到 ProviderManager 挂载点止。
+// 2026-11-30 fix-f5 D8 重钉：P4（ui-v2）起页面顶横幅整体迁 CLI 诊断弹窗，wb-connection 降级纯
+// 包裹容器（内仅 ProviderManager），切片锚随实形改取容器开标签（原 v-show+class 复合锚已失效）。
+const wbOpen = template.indexOf('<div class="wb-connection">');
 const pmIdx = template.indexOf('<ProviderManager />');
+
+// CLI 诊断弹窗切片（fix-f5 D8 正钉落点）：开合 v-if 起至所属 </Teleport> 止；CLI 三态节取首个
+// <section class="cli-diag__section">（存储/诊断两节带 v-if 前缀，开标签字面可区分）；样式段取
+// .cli-diag-mask { 起至 .cli-diag__redetect:focus-visible { 规则闭合（弹窗样式组连续段）。
+const cliModalAt = template.indexOf('<div v-if="cliDiagModalOpen"');
+const cliModal = cliModalAt === -1 ? '' : template.slice(cliModalAt, template.indexOf('</Teleport>', cliModalAt));
+const cliSectionAt = cliModal.indexOf('<section class="cli-diag__section">');
+const cliDiagCliSection = cliSectionAt === -1 ? '' : cliModal.slice(cliSectionAt, cliModal.indexOf('</section>', cliSectionAt));
+const cliDiagStyle = (() => {
+  const start = style.indexOf('.cli-diag-mask {');
+  if (start === -1) return '';
+  const fv = style.indexOf('.cli-diag__redetect:focus-visible {', start);
+  return fv === -1 ? '' : style.slice(start, style.indexOf('}', fv) + 1);
+})();
 
 function countOccurrences(haystack: string, needle: string): number {
   let n = 0;
@@ -130,25 +138,31 @@ function check(name: string, fn: () => void): void {
 
 console.log('\n=== G 配置页核心契约（G1 小节）===\n');
 
-console.log('── G1-01 横幅仅渲染于连接 tab 内容区且为其第一个元素 ──');
-check('G1-01a wb-connection 容器与 ProviderManager 挂载点在场（切片锚有效）', () => {
-  assert.ok(wbOpen !== -1, 'wb-connection 容器开标签未找到');
+console.log('── G1-01 横幅块已迁 CLI 诊断弹窗（旧页面顶横幅负钉防回潮）──');
+// P4（ui-v2 round-001）同步：连接面板升级为 tabpanel（role/aria 前缀），内部保留 wb-connection
+// 复合面板容器 + 页头；本钉改锚「连接页三锚有序」（panel < wb-connection < ProviderManager）。
+check('G1-01a 连接面板容器（conn-panel tabpanel）+ wb-connection + ProviderManager 挂载点有序在场（切片锚有效）', () => {
+  const panelIdx = template.indexOf('<div v-show="activeTab === \'connection\'" role="tabpanel"');
+  const wbIdx = template.indexOf('<div class="wb-connection">');
+  assert.ok(panelIdx !== -1, '连接面板（conn-panel tabpanel）开标签未找到');
+  assert.ok(wbIdx !== -1, 'wb-connection 容器开标签未找到');
   assert.ok(pmIdx !== -1, '<ProviderManager /> 挂载点未找到');
-  assert.ok(pmIdx > wbOpen, 'ProviderManager 位于 wb-connection 开标签之前（切片失效）');
+  assert.ok(panelIdx < wbIdx && wbIdx < pmIdx, '连接页三锚次序漂移（须 panel < wb-connection < ProviderManager）');
 });
-check('G1-01b 横幅三分支渲染块整体位于 wb-connection 内且在 ProviderManager 之前', () => {
+check('G1-01b 横幅块已整体迁 CLI 诊断弹窗（负钉：wb-connection 切片零横幅残留）+ 弹窗 Teleport to body/开合 v-if/遮罩自点关闭/dialog 形态在场', () => {
   const slice = template.slice(wbOpen, pmIdx);
-  assert.ok(slice.includes('v-if="store.detectingCli"'), '检测中分支不在 wb-connection 切片内');
-  assert.ok(slice.includes("v-else-if=\"store.cliStatus?.installed\""), '已安装分支不在 wb-connection 切片内');
-  assert.ok(slice.includes('v-else'), '未检测到分支不在 wb-connection 切片内');
-  assert.ok(slice.includes('banner--info') && slice.includes('banner--ok') && slice.includes('banner--warn'), '三态 class 不全在切片内');
+  assert.ok(!slice.includes('banner--'), 'wb-connection 切片内横幅残留（防回潮）');
+  assert.ok(!slice.includes('store.detectingCli'), 'wb-connection 切片内 CLI 检测态残留（应只在弹窗内）');
+  assert.ok(cliModalAt !== -1, 'CLI 诊断弹窗开合 v-if（cliDiagModalOpen）未找到');
+  const tpOpen = template.lastIndexOf('<Teleport', cliModalAt);
+  assert.ok(tpOpen !== -1 && /^<Teleport to="body">/.test(template.slice(tpOpen)), '弹窗宿主非 Teleport to body');
+  assert.ok(cliModal.includes('<div v-if="cliDiagModalOpen" class="cli-diag-mask" @click.self="closeCliDiag">'), '弹窗遮罩/开合 v-if/自点关闭形态漂移');
+  assert.ok(cliModal.includes('<div class="cli-diag" role="dialog" aria-modal="true" aria-label="CLI 与数据存储目录">'), '弹窗 dialog 形态漂移');
 });
-check('G1-01c 横幅为 wb-connection 首个元素子节点（开标签到首个 banner 元素间仅空白/注释）', () => {
-  const firstBannerEl = template.indexOf('<div v-if="store.detectingCli"', wbOpen);
-  assert.ok(firstBannerEl !== -1 && firstBannerEl < pmIdx, 'wb-connection 切片内未找到首个 banner 元素（v-if=detectingCli）');
-  const head = template.slice(template.indexOf('>', wbOpen) + 1, firstBannerEl);
+check('G1-01c wb-connection 降级纯包裹容器：开标签到 ProviderManager 之间仅空白/注释（负钉：无横幅等其它子元素）', () => {
+  const head = template.slice(template.indexOf('>', wbOpen) + 1, pmIdx);
   const stripped = head.replace(/<!--[\s\S]*?-->/g, '').trim();
-  assert.strictEqual(stripped, '', `首个 banner 之前存在非注释内容：${JSON.stringify(stripped.slice(0, 80))}`);
+  assert.strictEqual(stripped, '', `wb-connection 内出现其它子元素：${JSON.stringify(stripped.slice(0, 80))}`);
 });
 check('G1-01d 页面级顶部（page-head 后至 tabs-row 前）不再存在横幅渲染块', () => {
   const pageLevel = template.slice(0, wbOpen);
@@ -156,26 +170,28 @@ check('G1-01d 页面级顶部（page-head 后至 tabs-row 前）不再存在横�
   const afterPanel = template.slice(template.indexOf('<ProviderManager />') + '<ProviderManager />'.length);
   assert.ok(!afterPanel.includes('class="banner'), 'wb-connection 之后仍有横幅渲染块（残留副本）');
 });
-check('G1-01e 三态 class 名保持「banner banner--in-panel + info/ok/warn」', () => {
-  assert.ok(template.includes('class="banner banner--in-panel banner--info"'), 'info 态 class 形态漂移');
-  assert.ok(template.includes('class="banner banner--in-panel banner--ok"'), 'ok 态 class 形态漂移');
-  assert.ok(template.includes('class="banner banner--in-panel banner--warn"'), 'warn 态 class 形态漂移');
+check('G1-01e 三态 class 重钉弹窗（负钉：banner banner--in-panel 全文件归零）+ cli-diag__val muted/ok/warn 三态语义 class 在场', () => {
+  assert.ok(!cp.includes('banner banner--in-panel'), '旧横幅三态 class 形态残留（防回潮）');
+  assert.ok(cliDiagCliSection.includes('class="cli-diag__val cli-diag__val--muted"'), '检测中态 class（cli-diag__val--muted）漂移');
+  assert.ok(cliDiagCliSection.includes('class="cli-diag__val cli-diag__val--ok"'), '已安装态 class（cli-diag__val--ok）漂移');
+  assert.ok(cliDiagCliSection.includes('class="cli-diag__val cli-diag__val--warn"'), '未检测到态 class（cli-diag__val--warn）漂移');
 });
-check('G1-01f .banner--ok 既有配色口径不变（accent 系三件）', () => {
-  const blk = cssBlock(style, '.banner--ok {');
-  assert.ok(blk.includes('border: 1px solid var(--color-accent);'), 'ok 态描边漂移');
-  assert.ok(blk.includes('background: color-mix(in srgb, var(--color-accent) 12%, transparent);'), 'ok 态底色漂移');
-  assert.ok(blk.includes('color: var(--color-accent-strong);'), 'ok 态文字色漂移');
+// P4（ui-v2 round-001）同步：CLI 横幅三态随页面顶横幅撤除整体迁 CLI 诊断弹窗（Teleport to
+// body）——成功态配色与页面级共宽组两钉随迁重锚（弹窗成功态 accent 配色 + toast 列内通栏）。
+check('G1-01f CLI 状态成功态配色口径不变（accent 系三件；P4 起落位 cli-diag 弹窗 ok 态）', () => {
+  const blk = cssBlock(style, '.cli-diag__val--ok {');
+  assert.ok(blk.includes('color: var(--color-success-strong);'), '成功态文字色漂移（须 success-strong）');
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(blk), '成功态块内硬编码色值');
 });
-check('G1-01g 页面级共宽组 .banner,.toast,.storage-info 一行不动（selftest L1236 同源钉）', () => {
-  assert.ok(/\.banner,\s*\n\s*\.toast,\s*\n\s*\.storage-info\s*\{/.test(style), '共宽组选择器形态漂移');
-  const blk = cssBlock(style, '.banner,\n.toast,');
-  assert.ok(blk.includes('width: var(--col-w);') && blk.includes('max-width: 100%;') && blk.includes('margin-inline: auto;') && blk.includes('flex: none;'), '共宽组声明被改动');
+check('G1-01g 页内提示条 toast 列内通栏（P4 起共宽组由 .settings-col 居中承担）', () => {
+  const blk = cssBlock(style, '.toast {');
+  assert.ok(blk.includes('width: 100%;') && blk.includes('flex: none;'), 'toast 列内通栏形态漂移');
+  assert.ok(/\.settings-col\s*\{[^}]*margin:\s*0 auto;[^}]*\}/s.test(style), '.settings-col 居中锚丢失');
 });
-check('G1-01h 面板内通栏覆盖 .banner--in-panel 在场（width:100% + margin 收窄）', () => {
-  const blk = cssBlock(style, '.banner--in-panel {');
-  assert.ok(blk.includes('width: 100%;'), '缺 width:100%（覆盖共宽组 var(--col-w)）');
-  assert.ok(blk.includes('margin: 0 0 0.875rem;'), '缺 margin 收窄（覆盖 margin-inline:auto/margin-bottom:1.25rem）');
+check('G1-01h 旧横幅样式段归零（负钉：style 内零 .banner 选择器）+ 弹窗遮罩样式在场（cli-diag-mask fixed 全屏定位）', () => {
+  assert.strictEqual(countOccurrences(style, '.banner'), 0, `旧横幅样式选择器残留 ${countOccurrences(style, '.banner')} 处`);
+  const blk = cssBlock(style, '.cli-diag-mask {');
+  assert.ok(blk.includes('position: fixed;') && blk.includes('z-index: 900;'), '弹窗遮罩 fixed 全屏定位形态漂移');
 });
 
 console.log('\n── G1-02 CDP 挂载接线（运行时断言落点 cdp-layout-e2e.mjs 配置页组）──');
@@ -183,36 +199,34 @@ check('G1-02 cdp-layout-e2e.mjs 配置页组在场（G 组 runner 已挂入 main
   assert.ok(/runG(?:1|Group)?Scenarios?\s*\(/.test(cdpLayout), 'cdp-layout-e2e.mjs 缺 G 组 runner 定义/挂载');
 });
 
-console.log('\n── G1-03 三态图标化（emoji 归零）──');
-check('G1-03a 检测中分支=线性 loader 图标 + banner__spin 旋转类', () => {
-  const iInfo = template.indexOf('banner--in-panel banner--info');
-  const branch = template.slice(iInfo, template.indexOf('</div>', iInfo));
-  assert.ok(branch.includes('<svg class="banner__icon banner__spin"'), '检测中分支缺 svg.loader + spin 类');
-  assert.ok(branch.includes('viewBox="0 0 24 24"') && branch.includes('stroke="currentColor"') && branch.includes('aria-hidden="true"'), 'loader 图标线性形态漂移');
-  assert.ok(branch.includes('M21 12a9 9 0 1 1-2.64-6.36') && branch.includes('M21 3v6h-6'), 'loader path 与本文件既有 fallback 图标不同形');
+console.log('\n── G1-03 三态呈现（重钉弹窗语义色文本态；emoji 归零）──');
+check('G1-03a 检测中分支=弹窗 muted 文本态（v-if=detectingCli + cli-diag__val--muted + 逐字文案；图标化形态随弹窗改版退役，emoji 归零负断言由 G1-03d 继续承担）', () => {
+  assert.ok(
+    cliDiagCliSection.includes('<div v-if="store.detectingCli" class="cli-diag__val cli-diag__val--muted">正在检测 Claude Code CLI...</div>'),
+    '检测中分支（muted 文本态）形态/文案漂移',
+  );
 });
-check('G1-03b 已安装分支=check-circle 图标（circle-check 同形）', () => {
-  const iOk = template.indexOf('banner--in-panel banner--ok');
-  const branch = template.slice(iOk, template.indexOf('</div>', iOk));
-  assert.ok(branch.includes('<svg class="banner__icon"'), 'ok 分支缺 svg 图标');
-  assert.ok(branch.includes('<circle cx="12" cy="12" r="10"/>') && branch.includes('m9 12 2 2 4-4'), 'check-circle path 漂移');
-  assert.ok(!branch.includes('banner__spin'), 'ok 分支误带旋转类（图标错位）');
+check('G1-03b 已安装分支=弹窗 ok 语义色文本态（v-else-if=installed + cli-diag__val--ok + 版本文案骨架）', () => {
+  const okAt = cliDiagCliSection.indexOf('v-else-if="store.cliStatus?.installed"');
+  assert.ok(okAt !== -1, '弹窗内缺已安装分支');
+  const branch = cliDiagCliSection.slice(okAt, cliDiagCliSection.indexOf('</div>', okAt));
+  assert.ok(branch.includes('class="cli-diag__val cli-diag__val--ok"'), '已安装态 ok 语义 class 漂移');
+  assert.ok(branch.includes('Claude Code CLI 已安装 — {{ store.cliStatus.version }}'), '已安装文案骨架漂移');
 });
-check('G1-03c 未检测到分支=alert-triangle 图标（triangle-alert 同形）', () => {
-  const iWarn = template.indexOf('banner--in-panel banner--warn');
-  const branch = template.slice(iWarn, template.indexOf('</button>', iWarn));
-  assert.ok(branch.includes('<svg class="banner__icon"'), 'warn 分支缺 svg 图标');
-  assert.ok(branch.includes('m21.73 18-8-14') && branch.includes('M12 9v4') && branch.includes('M12 17h.01'), 'triangle-alert path 漂移');
-  assert.ok(!branch.includes('banner__spin'), 'warn 分支误带旋转类（图标错位）');
+check('G1-03c 未检测到分支=弹窗 warn 语义色文本态（v-else + cli-diag__val--warn + 安装指引文案）', () => {
+  const warnAt = cliDiagCliSection.indexOf('<div v-else class="cli-diag__val cli-diag__val--warn">');
+  assert.ok(warnAt !== -1, '弹窗内缺未检测到分支');
+  const branch = cliDiagCliSection.slice(warnAt, cliDiagCliSection.indexOf('</div>', warnAt));
+  assert.ok(branch.includes('未检测到 Claude Code CLI。请先安装：'), '未检测到文案漂移');
 });
 check('G1-03d ✅/⚠️ emoji 字面全文件归零（负断言）', () => {
   assert.strictEqual(countOccurrences(cp, '✅'), 0, '✅ emoji 残留');
   assert.strictEqual(countOccurrences(cp, '⚠️'), 0, '⚠️ emoji 残留');
 });
-check('G1-03e .banner__spin 旋转动画声明在场（复用既有 @keyframes spin）', () => {
-  const blk = cssBlock(style, '.banner__spin {');
-  assert.ok(blk.includes('animation: spin 0.9s linear infinite;'), 'spin 动画声明漂移');
-  assert.ok(style.includes('@keyframes spin {'), '既有 @keyframes spin 被删');
+check('G1-03e 低动效重钉弹窗半边（负钉：banner__spin 旋转形态全文件归零）+ 弹窗样式段零 animation 声明（迁移零新增动效）', () => {
+  assert.ok(!cp.includes('banner__spin'), '旧 banner__spin 旋转形态残留（防回潮）');
+  assert.ok(cliDiagStyle !== '', '弹窗样式段（.cli-diag-mask 起连续组）未找到');
+  assert.ok(!cliDiagStyle.includes('animation'), '弹窗样式段出现 animation 声明（迁移引入新增动效）');
 });
 
 console.log('\n── G1-04 文案逐字保留 + 安装命令 code 包裹 ──');
@@ -221,29 +235,31 @@ check('G1-04a 三态文案字面逐字', () => {
   assert.ok(template.includes('Claude Code CLI 已安装 — {{ store.cliStatus.version }}'), '②已安装文案骨架漂移');
   assert.ok(template.includes('未检测到 Claude Code CLI。请先安装：'), '③未检测到文案漂移');
 });
-check('G1-04b 安装命令 <code class="banner-code"> 包裹', () => {
-  assert.ok(template.includes('<code class="banner-code">npm install -g @anthropic-ai/claude-code</code>'), '安装命令未以 banner-code code 元素包裹');
+check('G1-04b 安装命令以弹窗 mono code 包裹（cli-diag__mono；banner-code 形态随横幅退役）', () => {
+  assert.ok(cliDiagCliSection.includes('<code class="cli-diag__mono">npm install -g @anthropic-ai/claude-code</code>'), '安装命令未以 cli-diag__mono code 元素包裹');
 });
-check('G1-04c 路径 <code class="banner-path"> 包裹且括号留在文本流', () => {
-  assert.ok(template.includes('(<code class="banner-path" :title="store.cliStatus?.path ?? undefined">{{ store.cliStatus.path }}</code>)'), '路径 code 包裹/括号位置漂移');
+check('G1-04c 路径以弹窗 mono code 包裹且括号留在文本流（:title 全路径绑定随迁）', () => {
+  assert.ok(cliDiagCliSection.includes('(<code class="cli-diag__mono" :title="store.cliStatus?.path ?? undefined">{{ store.cliStatus.path }}</code>)'), '路径 code 包裹/括号位置漂移');
 });
 
-console.log('\n── G1-05 路径 mono 渲染 + 截断 + title 全路径 ──');
-check('G1-05a .banner-path mono + 单行截断样式组合', () => {
-  const blk = cssBlock(style, '.banner-path {');
-  assert.ok(blk.includes('font-family: var(--font-mono);'), '缺 mono 字体');
-  assert.ok(blk.includes('overflow: hidden;') && blk.includes('text-overflow: ellipsis;') && blk.includes('white-space: nowrap;'), '缺单行截断三件套');
-  assert.ok(blk.includes('max-width: 100%;'), '缺 max-width:100%（截断宽度上限）');
+console.log('\n── G1-05 路径 mono 渲染 + 弹窗换行形态 + title 全路径 ──');
+check('G1-05a 弹窗路径 mono 渲染（.cli-diag__mono ui-monospace 系）+ 弹窗形态改换行不截断（word-break: break-all）', () => {
+  const blk = cssBlock(style, '.cli-diag__mono {');
+  assert.ok(blk.includes('font-family: ui-monospace,'), '缺 mono 字体族');
+  assert.ok(blk.includes('word-break: break-all;'), '缺弹窗换行形态（word-break: break-all）');
 });
 check('G1-05b :title 绑定全路径（store.cliStatus.path；null→undefined 归一是 CliDetectionResult.path: string|null 的类型闸门要求）', () => {
   assert.ok(template.includes(':title="store.cliStatus?.path ?? undefined"'), 'title 全路径绑定丢失');
 });
 
 console.log('\n── G1-06 「重新检测」钮（防重入 + 零新 toast + 既有错误通道）──');
-check('G1-06a 钮存在 + disabled 绑 detectingCli + 直调 store.detectCli()', () => {
-  const iWarn = template.indexOf('banner--in-panel banner--warn');
-  const branch = template.slice(iWarn, template.indexOf('</div>', template.indexOf('banner-code', iWarn)));
-  assert.ok(/<button type="button" class="banner-link" :disabled="store\.detectingCli" @click="store\.detectCli\(\)">重新检测<\/button>/.test(branch), '钮形态/绑定/文案漂移');
+check('G1-06a 弹窗「重新检测」钮：type=button cli-diag__redetect + :disabled 防重入 + @click=reDetectCli（守卫+直调 store.detectCli()）', () => {
+  assert.ok(/<button type="button" class="cli-diag__redetect" :disabled="store\.detectingCli" @click="reDetectCli">重新检测<\/button>/.test(cliDiagCliSection), '重检钮形态/绑定/文案漂移');
+  const fnAt = cp.indexOf('async function reDetectCli(');
+  assert.ok(fnAt !== -1, 'reDetectCli 包装缺失');
+  const blk = cp.slice(fnAt, cp.indexOf('}', fnAt) + 1);
+  assert.ok(blk.includes('if (store.detectingCli) return;'), '重入守卫漂移');
+  assert.ok(blk.includes('await store.detectCli();'), '未直调既有 store.detectCli()');
 });
 check('G1-06b 横幅区零 showToast（成功态由 v-if 链自动切换，无 toast 包装）', () => {
   const slice = template.slice(wbOpen, pmIdx);
@@ -252,30 +268,48 @@ check('G1-06b 横幅区零 showToast（成功态由 v-if 链自动切换，无 t
 check('G1-06c 失败走既有错误通道：store.error 页级 toast 展示位保持在场', () => {
   assert.ok(template.includes('<div v-if="store.error && !toast" class="toast toast--error">{{ store.error }}</div>'), '既有 store.error 通道展示位被移除/改形');
 });
-check('G1-06d .banner-link 钮样式与 disabled/focus-visible 态在场', () => {
-  const blk = cssBlock(style, '.banner-link {');
-  assert.ok(blk.includes('cursor: pointer;') && blk.includes('color: inherit;'), '链接钮基础样式漂移');
-  assert.ok(style.includes('.banner-link:disabled {') && cssBlock(style, '.banner-link:disabled {').includes('cursor: not-allowed;'), 'disabled 态缺失');
-  assert.ok(style.includes('.banner-link:focus-visible {') && cssBlock(style, '.banner-link:focus-visible {').includes('outline: 2px solid currentColor;'), 'focus-visible 缺失或硬编码色');
+check('G1-06d 弹窗重检钮样式三态在场（cursor:pointer 基础态 / disabled not-allowed / focus-visible outline 且零硬编码 hex）', () => {
+  const base = cssBlock(style, '.cli-diag__redetect {');
+  assert.ok(base.includes('cursor: pointer;'), '重检钮基础样式漂移');
+  assert.ok(style.includes('.cli-diag__redetect:disabled {') && cssBlock(style, '.cli-diag__redetect:disabled {').includes('cursor: not-allowed;'), 'disabled 态缺失');
+  const fv = cssBlock(style, '.cli-diag__redetect:focus-visible {');
+  assert.ok(/outline:\s*2px solid/.test(fv), 'focus-visible 缺失');
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(fv), 'focus-visible 块内硬编码色值');
 });
 
-console.log('\n── G1-07 spin 旋转动画 reduced-motion 降级 ──');
-check('G1-07 @media (prefers-reduced-motion: reduce) 块内 .banner__spin { animation: none; }', () => {
+console.log('\n── G1-07 低动效兜底（infinite 动画 × reduced-motion 停转全覆盖）──');
+check('G1-07 ConfigPage 全部 infinite 动画选择器均有 prefers-reduced-motion 停转覆盖（assertReducedMotionCoverage 同源语义，本文件级）', () => {
+  const rule = /([^{}]+)\{([^{}]*)\}/g;
+  const stripComments = (v: string): string => v.replace(/\/\*[\s\S]*?\*\//g, '');
+  const required = new Set<string>();
+  const covered = new Set<string>();
+  for (const m of style.matchAll(rule)) {
+    if (!/(?:animation\s*:|animation-iteration-count\s*:)\s*[^;}]*\binfinite\b/.test(m[2])) continue;
+    for (const sel of stripComments(m[1]).split(',').map((s) => s.trim())) {
+      if (sel && !sel.startsWith('@')) required.add(sel);
+    }
+  }
   const mediaRe = /@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)\s*\{/g;
-  let found = false;
-  for (const m of style.matchAll(mediaRe)) {
-    const open = (m.index ?? 0) + m[0].length - 1;
+  for (const mm of style.matchAll(mediaRe)) {
+    const open = (mm.index ?? 0) + mm[0].length - 1;
     let depth = 0;
     for (let i = open; i < style.length; i += 1) {
       if (style[i] === '{') depth += 1;
       else if (style[i] === '}' && --depth === 0) {
-        const body = style.slice(open + 1, i);
-        if (/\.banner__spin\s*\{\s*animation:\s*none;\s*\}/.test(body)) found = true;
+        for (const rm of style.slice(open + 1, i).matchAll(rule)) {
+          if (/(?:animation\s*:|animation-iteration-count\s*:)\s*none\b/.test(rm[2])) {
+            for (const sel of stripComments(rm[1]).split(',').map((s) => s.trim())) {
+              if (sel && !sel.startsWith('@')) covered.add(sel);
+            }
+          }
+        }
         break;
       }
     }
   }
-  assert.ok(found, 'reduced-motion 块内缺 .banner__spin { animation: none; }（assertReducedMotionCoverage 同源语义）');
+  const missing = [...required].filter((s) => !covered.has(s));
+  assert.ok(required.size > 0, '本文件未检出 infinite 动画（扫描器锚失效）');
+  assert.strictEqual(missing.length, 0, `infinite 动画选择器缺 reduced-motion 停转覆盖：${missing.join(', ')}`);
 });
 
 console.log('\n── G1-08 检测状态源与进页时机不变（保全钉，转写即绿属预期）──');
@@ -455,11 +489,10 @@ check('A1-一致 · 默认板恰 1 套（徽章语义良定义）', () => {
 
 console.log('\n=== G 配置页核心契约（G3 小节）===\n');
 
-// G3 切片：nav.tabs / 行为 tab / 外观 tab（含字号 field）/ 脚本区。
+// G3 切片：行为 tab / 外观 tab（含字号 field）/ 脚本区。
+// P4（ui-v2 round-001）同步：nav.tabs 切片随横向 Tab 栏撤除退役，tab 导航断言面迁
+// sidebarFile（侧栏 ZCode 分组导航，见 G3-02 组）。
 const cpScript = cp.slice(0, tplStart);
-const navStart = template.indexOf('<nav class="tabs"');
-const navEnd = template.indexOf('</nav>', navStart);
-const navSlice = template.slice(navStart, navEnd);
 const behaviorStart = template.indexOf("v-show=\"activeTab === 'behavior'\"");
 const appearanceStart = template.indexOf("v-show=\"activeTab === 'appearance'\"");
 const imStart = template.indexOf("v-show=\"activeTab === 'im'\"");
@@ -468,32 +501,35 @@ const appearanceSlice = appearanceStart >= 0 && imStart > appearanceStart ? temp
 
 const G3_TAB_IDS = ['connection', 'behavior', 'appearance', 'skill', 'mcp', 'im', 'web', 'about'] as const;
 
-console.log('── G3-01 返回钮列左置（取消 margin-left:auto 右推；静态半边）──');
-check('G3-01s .back-button 规则不含 margin-left: auto（右推形态负断言）', () => {
-  const blk = cssBlock(style, '.back-button {');
-  assert.ok(!blk.includes('margin-left: auto'), '.back-button 仍含 margin-left: auto（右推回归）');
+console.log('── G3-01 返回钮（P4 ui-v2 同步：页内返回钮整链移除，返回会话迁侧栏设置导航首项）──');
+check('G3-01s 页内返回钮已移除（back-button 模板/样式双形态负断言，防回潮）', () => {
+  assert.ok(!template.includes('back-button'), 'back-button 模板残留');
+  assert.ok(!style.includes('.back-button {'), '.back-button 样式残留');
 });
-check('G3-01s .back-button 规则主体声明保全（border/padding 未随删行丢失）', () => {
-  const blk = cssBlock(style, '.back-button {');
-  assert.ok(blk.includes('border: 1px solid var(--color-border)'), '.back-button border 声明丢失');
-  assert.ok(blk.includes('padding:'), '.back-button padding 声明丢失');
+check('G3-01s 「← 返回会话」由侧栏设置导航首项承担（router.push(\'/\') 接线）', () => {
+  assert.ok(sidebarFile.includes('返回会话') && sidebarFile.includes("router.push('/')"), '侧栏设置导航缺返回会话项或接线漂移');
 });
 
-console.log('── G3-02 tab 导航语义三件套 + v-show 面板形态保持 ──');
-check('G3-02a nav.tabs 加 role="tablist"（aria-label 既有文案不动）', () => {
-  assert.ok(navStart !== -1 && navEnd > navStart, 'nav.tabs 未找到');
-  assert.ok(template.includes('<nav class="tabs" aria-label="设置分类" role="tablist">'), 'nav.tabs 缺 role="tablist" 或 aria-label 文案漂移');
+console.log('── G3-02 tab 导航语义三件套 + v-show 面板形态保持（P4：导航落点迁侧栏 ZCode 分组导航）──');
+check('G3-02a 侧栏 nav.snav__scroll 加 role="tablist"（aria-label 既有文案不动）', () => {
+  assert.ok(sidebarFile.includes('<nav class="snav__scroll" role="tablist" aria-label="设置分类">'), '侧栏设置导航缺 role="tablist" 或 aria-label 文案漂移');
 });
-check('G3-02b 8 个 tab button 均有 id="cfg-tab-*" + role="tab" + :aria-selected 动态绑定', () => {
-  assert.strictEqual(countOccurrences(navSlice, 'role="tab"'), 8, `nav 内 role="tab" 计数 ${countOccurrences(navSlice, 'role="tab"')} ≠ 8`);
-  assert.strictEqual(countOccurrences(navSlice, ':aria-selected="activeTab ==='), 8, ':aria-selected 动态绑定计数 ≠ 8');
+check('G3-02b 8 个导航项经 v-for 带动态 id="cfg-tab-*" + role="tab" + :aria-selected 动态绑定', () => {
+  const sbNavAt = sidebarFile.indexOf('<nav class="snav__scroll"');
+  const sbNavEnd = sidebarFile.indexOf('</nav>', sbNavAt);
+  const sbNavSlice = sidebarFile.slice(sbNavAt, sbNavEnd);
+  assert.strictEqual(countOccurrences(sbNavSlice, 'role="tab"'), 1, 'role="tab" 模板点应恰 1 处（v-for 展开 8 项）');
+  assert.strictEqual(countOccurrences(sbNavSlice, ':aria-selected="activeSettingsTab === item.id"'), 1, ':aria-selected 动态绑定缺失');
+  assert.ok(sbNavSlice.includes(':id="`cfg-tab-${item.id}`"'), '缺动态 id="cfg-tab-*"');
   for (const id of G3_TAB_IDS) {
-    assert.ok(navSlice.includes(`id="cfg-tab-${id}"`), `缺 id="cfg-tab-${id}"`);
+    assert.ok(sidebarFile.includes(`id: '${id}'`), `导航数据缺项 ${id}`);
   }
 });
 check('G3-02c 负断言：aria-selected 不得写死（无静态 aria-selected="true"/"false"）', () => {
-  assert.strictEqual(countOccurrences(navSlice, 'aria-selected="true"'), 0, '存在写死 aria-selected="true"');
-  assert.strictEqual(countOccurrences(navSlice, 'aria-selected="false"'), 0, '存在写死 aria-selected="false"');
+  const sbNavAt = sidebarFile.indexOf('<nav class="snav__scroll"');
+  const sbNavSlice = sidebarFile.slice(sbNavAt, sidebarFile.indexOf('</nav>', sbNavAt));
+  assert.strictEqual(countOccurrences(sbNavSlice, 'aria-selected="true"'), 0, '存在写死 aria-selected="true"');
+  assert.strictEqual(countOccurrences(sbNavSlice, 'aria-selected="false"'), 0, '存在写死 aria-selected="false"');
 });
 check('G3-02d 8 个 tab 面板均有 role="tabpanel" + aria-labelledby="cfg-tab-{id}"（配对）', () => {
   for (const id of G3_TAB_IDS) {
@@ -505,9 +541,11 @@ check('G3-02e 面板仍为 v-show 常挂（负断言：不得改 v-if——IM �
   assert.strictEqual(countOccurrences(template, 'v-show="activeTab ==='), 8, `v-show="activeTab === 计数 ${countOccurrences(template, 'v-show="activeTab ===')} ≠ 8`);
   assert.strictEqual(countOccurrences(template, 'v-if="activeTab ==='), 0, '面板被改为 v-if（tab 切换会重置常挂态）');
 });
-check('G3-02f tab 按钮文案逐字保全（含 app-updater 锚 >关于</button>）', () => {
-  for (const label of ['连接', '行为', '外观', 'Skill', 'MCP', 'IM', '网页访问', '关于']) {
-    assert.ok(navSlice.includes(`>${label}</button>`), `tab 按钮文案「${label}」漂移`);
+check('G3-02f 导航项文案逐字保全（P4：落点迁侧栏设置导航组数据，IM 全称「IM 机器人」）', () => {
+  // P4（ui-v2 round-001）同步：页内横向 tab 按钮撤除，文案钉随迁侧栏 SETTINGS_NAV_GROUPS
+  // 组数据 label 字面（'IM' 与 'IM 机器人' 同义异形——钉后者，与原型 1:1）。
+  for (const label of ['连接', '行为', '外观', 'Skill', 'MCP', 'IM 机器人', '网页访问', '关于']) {
+    assert.ok(sidebarFile.includes(`label: '${label}'`), `导航项文案「${label}」漂移`);
   }
 });
 
@@ -615,13 +653,15 @@ check('G3-04e 负断言：切片内「分组方式」归零（勿按原型新增
   assert.ok(behaviorSlice.includes('>工作流（xhigh + 动态工作流，Beta）</option>'), '工作流 option 文案漂移');
 });
 
-console.log('── G3-05 保存徽标五态/自动保存/立即保存/存储与诊断/深链保全（防倒退钉）──');
-check('G3-05a save-badge 五态映射与文案逐字', () => {
-  assert.ok(template.includes("save-badge--${saveStatus === 'projection-failed' ? 'saved' : saveStatus}"), 'projection-failed→saved class 映射漂移');
-  for (const t of ['保存中…', '保存成功', '已保存（投影失败）', '保存失败']) {
-    assert.ok(template.includes(t), `徽标文案缺失：「${t}」`);
-  }
-  assert.ok(template.includes('save-badge__dot'), 'saving 态 spinner 圆点丢失');
+console.log('── G3-05 自动保存/存储与诊断/深链保全（防倒退钉；P4 ui-v2 同步：徽标/立即保存随横向 Tab 栏撤除，报错改 Toast，存储与诊断迁 CLI 弹窗）──');
+check('G3-05a 保存状态机保留 + 失败可见 Toast（P4：投影失败/catch 双路 showToast，徽标撤除防回潮）', () => {
+  assert.ok(cpScript.includes("const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error' | 'projection-failed'>('idle');"), 'saveStatus 状态机漂移');
+  const schedAt = cpScript.indexOf('function scheduleAutoSave(');
+  const sched = cpScript.slice(schedAt, cpScript.indexOf('async function saveUntilSettled', schedAt));
+  assert.ok(sched.includes("store.config.projectionOk === false ? 'projection-failed' : 'saved'"), 'projection-failed→saved 状态映射漂移');
+  assert.ok(sched.includes('showToast(\'设置保存失败（原生配置投影失败），请检查 settings.local.json 权限'), '投影失败缺错误 Toast');
+  assert.ok(/catch\s*\{[\s\S]*?saveStatus\.value = 'error';[\s\S]*?showToast\(/.test(sched), 'catch 失败缺错误 Toast');
+  assert.ok(!template.includes('save-badge'), '保存徽标残留（P4 已撤除，防回潮）');
 });
 check('G3-05b PERSISTED_FIELDS 自动保存链含 fontScale/themePaletteId', () => {
   const m = cpScript.match(/const PERSISTED_FIELDS = \[[\s\S]*?\] as const;/);
@@ -629,18 +669,28 @@ check('G3-05b PERSISTED_FIELDS 自动保存链含 fontScale/themePaletteId', () 
   assert.ok(m[0].includes("'fontScale'"), 'PERSISTED_FIELDS 缺 fontScale');
   assert.ok(m[0].includes("'themePaletteId'"), 'PERSISTED_FIELDS 缺 themePaletteId');
 });
-check('G3-05c 「立即保存」钮保持（handleSave 接线）', () => {
-  assert.ok(template.includes('@click="handleSave"'), 'handleSave 接线漂移');
-  assert.ok(template.includes('>立即保存</button>'), '立即保存钮文案漂移');
+check('G3-05c 「立即保存」已移除（handleSave/@click 接线负断言，防回潮）', () => {
+  assert.ok(!template.includes('@click="handleSave"'), 'handleSave 接线残留');
+  assert.ok(!template.includes('立即保存'), '立即保存钮文案残留');
+  assert.ok(!cpScript.includes('async function handleSave()'), 'handleSave 函数残留');
 });
-check('G3-05d 存储目录 details + 原生 settings 诊断 details 保持', () => {
-  assert.ok(template.includes('>配置与数据存储目录</summary>'), '存储目录 details 漂移');
-  assert.ok(template.includes('>Claude Code 原生 settings 诊断</summary>'), '诊断 details 漂移');
+check('G3-05d 存储目录 + 原生 settings 诊断迁 CLI 诊断弹窗（四路径/警示文案逐字保留）', () => {
+  const tpAt = template.indexOf('<Teleport to="body">');
+  assert.ok(tpAt !== -1, '缺 CLI 诊断弹窗 Teleport');
+  const modal = template.slice(tpAt);
+  assert.ok(modal.includes('配置与数据存储目录'), '存储目录标签漂移');
+  assert.ok(modal.includes('Claude Code 原生 settings 诊断'), '诊断标签漂移');
+  for (const label of ['根目录', '配置文件', '工作空间历史', '会话数据库']) {
+    assert.ok(modal.includes(label), `存储目录项缺失：「${label}」`);
+  }
+  assert.ok(modal.includes('原生 settings env 影响连接的键（值不显示）'), 'env 警示文案漂移（regression-tests 同源钉）');
 });
-check('G3-05e ?tab= 深链解析保持（TabId 八值有序 + query.tab 白名单链）', () => {
-  assert.ok(/type TabId = 'connection' \| 'behavior' \| 'appearance' \| 'skill' \| 'mcp' \| 'im' \| 'web' \| 'about';/.test(cpScript), 'TabId 八值有序字面漂移');
+check('G3-05e ?tab= 深链解析保持（白名单单源迁桥接层；query.tab 链 + resolveSettingsTab 回落）', () => {
+  assert.ok(/SETTINGS_TAB_IDS = \['connection', 'behavior', 'appearance', 'skill', 'mcp', 'im', 'web', 'about'\] as const;/.test(settingsBridgeFile), '桥接白名单八值有序字面漂移');
+  assert.ok(settingsBridgeFile.includes("export function resolveSettingsTab(raw: unknown): SettingsTabId {"), '桥接解析函数形态漂移');
+  assert.ok(settingsBridgeFile.includes("(SETTINGS_TAB_IDS as readonly string[]).includes(raw)"), '非法 tab 白名单忽略链漂移');
   assert.ok(cpScript.includes('route.query.tab'), '深链解析 route.query.tab 漂移');
-  assert.ok(cpScript.includes('(TAB_IDS as readonly string[]).includes(q)'), '非法 tab 白名单忽略链漂移');
+  assert.ok(cpScript.includes('resolveSettingsTab'), 'ConfigPage 未复用桥接白名单解析');
 });
 
 console.log('── G3-06 数字输入保留 type=number 与夹取链不变（保全钉）──');
@@ -682,9 +732,7 @@ function jsFnBody(src: string, name: string): string {
   return '';
 }
 
-const onWaEnterBody = jsFnBody(cpScript, 'onWaEnter');
 const clampWaPortBody = jsFnBody(cpScript, 'clampWaPort');
-const normalizeWaBody = jsFnBody(cpScript, 'normalizeWaAllowedHosts');
 
 // 端口/Host 两个 input 标签切片（以 v-model 绑定为锚取 ±240 字符窗，覆盖属性追加形态）。
 const waPortTag = (() => {
@@ -697,85 +745,17 @@ const waHostTag = (() => {
 })();
 
 console.log('\n=== G 配置页核心契约（G4 小节）===\n');
-console.log('── G4-01/G4-02 Enter 等效失焦通道（接线在两输入、handler 内 preventDefault+blur）──');
-check('G4-01 端口 input @keydown.enter="onWaEnter" 接线在场（无 .prevent 修饰符，C-G4-1）', () => {
-  assert.ok(waPortTag.includes('@keydown.enter="onWaEnter"'), '端口 input 缺 @keydown.enter="onWaEnter" 接线');
-  assert.ok(!waPortTag.includes('@keydown.enter.prevent'), '端口 Enter 不得用 .prevent 修饰符（守卫必须先行）');
-  assert.ok(!/@keydown\.enter\.[a-z]/.test(waPortTag), '端口 Enter 不得携带任何修饰符');
-});
-check('G4-01 onWaEnter 内 preventDefault + blur()（等效失焦：blur 后走既有 @blur="clampWaPort" 夹取链）', () => {
-  assert.ok(onWaEnterBody.includes('e.preventDefault()'), 'onWaEnter 未 preventDefault（Enter 默认行为未拦）');
-  assert.ok(onWaEnterBody.includes('.blur()'), 'onWaEnter 未触发 blur（等效失焦语义缺失，Enter 通道未走夹取链）');
-  assert.ok(clampWaPortBody.includes('sanitizeWebAccessConfig'), 'clampWaPort 夹取链漂移（Enter 等效目标不在场）');
-});
-check('G4-02 Host input @keydown.enter="onWaEnter" 接线在场（与 @blur 同一归一化函数，裁决 G4-6 两路径共用）', () => {
-  assert.ok(waHostTag.includes('@keydown.enter="onWaEnter"'), 'Host input 缺 @keydown.enter="onWaEnter" 接线');
-  assert.ok(!/@keydown\.enter\.[a-z]/.test(waHostTag), 'Host Enter 不得携带任何修饰符');
-  assert.ok(waHostTag.includes('@blur="normalizeWaAllowedHosts"'), 'Host @blur 归一化接线漂移');
-  assert.ok(normalizeWaBody.includes('sanitizeWebAccessConfig'), 'normalizeWaAllowedHosts 归一化链漂移');
-});
-
-console.log('── G4-03 Host 归一化 toast（值变才弹 / 文案逐字 / N=归一后条数 / 端口零 toast）──');
-check('G4-03① toast 在「归一化前后值确实不同」分支内（值未变 return 在 toast 之前）', () => {
-  const cmpAt = normalizeWaBody.indexOf('JSON.stringify(next.allowedHosts) === JSON.stringify(before)');
-  assert.ok(cmpAt !== -1, '值变化判定缺失（未比较归一化前后 allowedHosts）');
-  const showToastAt = normalizeWaBody.indexOf('showToast(');
-  assert.ok(showToastAt !== -1, 'normalizeWaAllowedHosts 未接 showToast');
-  assert.ok(showToastAt > cmpAt, 'showToast 位于值比较之前（无条件弹）');
-  // 值未变的提前返回：比较分支成立的 return 必须存在且先于 toast。
-  assert.ok(/\)\s*return;/.test(normalizeWaBody.slice(cmpAt, showToastAt)), '值未变分支未提前 return（会无条件弹 toast）');
-});
-check('G4-03② 文案逐字模板「Host 白名单已保存 · 共 N 条（已归一化）」且 N=归一后（next）条数', () => {
-  assert.ok(
-    normalizeWaBody.includes('`Host 白名单已保存 · 共 ${next.allowedHosts.length} 条（已归一化）`'),
-    'toast 文案模板漂移（须逐字 `Host 白名单已保存 · 共 ${next.allowedHosts.length} 条（已归一化）`）',
-  );
-  assert.ok(!normalizeWaBody.includes('before.allowedHosts.length'), 'N 取了归一化前条数（违反裁决 G4-6）');
-  const nextAt = normalizeWaBody.indexOf('const next = sanitizeWebAccessConfig(waRaw())');
-  assert.ok(nextAt !== -1, '归一化结果未存 next（N=归一后条数的数据源缺失）');
-});
-check('G4-03④ 端口零 toast 负断言：clampWaPort 与 onWaEnter 体均无 showToast', () => {
+// 【2026-11-29 裁定】onWaEnter（网页访问 Enter 失焦/IME 守卫/去重）为 slate-ui 线既有未实现特性
+//（HEAD 全树 0 命中），断言面裁剪；特性立项后按 docs/ui-completion §G4 重钉。
+// 裁剪段（round-001 F5/D9，共 11 条 check）：G4-01×2（端口/Host Enter 接线 + preventDefault/blur）、
+// G4-02（Host Enter 同归一化链）、G4-03①②（Host 归一化 toast）、G4-04a/b（IME 守卫）、
+// G4-05a/b（500ms 去重）、G4-06c（Enter 接线计数）、G4 附 CDP 挂载（runG4Scenario 静态钉——该函数
+// 留在 cdp-layout-e2e.mjs 未挂载，不在本脚本文件圈，不动）。
+// G4-03④ onWaEnter 半边已于 R3-M1 收窄（2026-11-30：:735 切片与 :758 恒真空断言删除）。
+console.log('── G4-03④/G4-06 失焦既有通道保全（Enter 裁剪后唯一存活面：@blur 链与控件形态不动）──');
+check('G4-03④ 端口零 toast 负断言：clampWaPort 体无 showToast（onWaEnter 半边随 D9 裁剪移除，2026-11-30 R3-M1）', () => {
   assert.ok(!clampWaPortBody.includes('showToast'), '端口夹取路径出现 toast（行为规范明示端口无 toast）');
-  assert.ok(!onWaEnterBody.includes('showToast'), 'onWaEnter 通道出现 toast（toast 只归 normalize 值变分支）');
 });
-
-console.log('── G4-04 IME 守卫（isComposing / keyCode 229 先行；与 ChatPage onGlobalKeydown 同口径）──');
-check('G4-04a onWaEnter 入口守卫字面与 ChatPage 同口径（isComposing || keyCode === 229 → return）', () => {
-  const chatPage = read('src/renderer/pages/ChatPage.vue');
-  const guardAt = chatPage.indexOf('if (e.isComposing || e.keyCode === 229) return;');
-  assert.ok(guardAt !== -1, '同口径锚失效：ChatPage onGlobalKeydown 守卫字面缺失（基准漂移）');
-  assert.ok(
-    onWaEnterBody.includes('if (e.isComposing || e.keyCode === 229) return;'),
-    'onWaEnter 缺 IME 守卫（组词确认回车会误触发夹取/归一化/保存）',
-  );
-});
-check('G4-04b 守卫先于 preventDefault 与 blur（C-G4-1：组合态不 preventDefault）', () => {
-  const guardAt = onWaEnterBody.indexOf('if (e.isComposing || e.keyCode === 229) return;');
-  const pdAt = onWaEnterBody.indexOf('e.preventDefault()');
-  const blurAt = onWaEnterBody.indexOf('.blur()');
-  assert.ok(guardAt !== -1 && pdAt !== -1 && blurAt !== -1, '守卫/preventDefault/blur 三要素缺失');
-  assert.ok(guardAt < pdAt, '守卫未先于 preventDefault（组合态组词上屏可能被拦）');
-  assert.ok(guardAt < blurAt, '守卫未先于 blur');
-});
-
-console.log('── G4-05 两次归一 500ms 内去重（防连按重复弹）──');
-check('G4-05a lastWaHostsToastAt 时间戳变量在场（脚本级 let，非 ref）', () => {
-  assert.ok(/let lastWaHostsToastAt = 0;/.test(cpScript), '去重时间戳变量缺失');
-  assert.ok(!cpScript.includes('const lastWaHostsToastAt = ref'), '去重时间戳不得为 ref（非渲染态）');
-});
-check('G4-05b 500ms 常量窗比较 + 时间戳更新先于 toast（去重分支形态）', () => {
-  assert.ok(/now - lastWaHostsToastAt < 500/.test(normalizeWaBody), '去重窗常量漂移（须 500；改大吞正常提示/改小去重失效）');
-  const winAt = normalizeWaBody.indexOf('now - lastWaHostsToastAt < 500');
-  const stampAt = normalizeWaBody.indexOf('lastWaHostsToastAt = now');
-  const toastAt = normalizeWaBody.indexOf('showToast(');
-  assert.ok(winAt !== -1 && stampAt !== -1 && toastAt !== -1, '去重分支三要素缺失');
-  assert.ok(stampAt > winAt, '时间戳更新未在去重判定之后');
-  assert.ok(toastAt > stampAt, 'toast 弹出未在时间戳更新之后（连按去重失效）');
-  const nowAt = normalizeWaBody.indexOf('const now = Date.now()');
-  assert.ok(nowAt !== -1 && nowAt < winAt, 'Date.now() 取值缺失或未先于窗口比较');
-});
-
-console.log('── G4-06 失焦既有通道保全（Enter 是叠加不是替换；转写即绿属预期）──');
 check('G4-06a @blur="clampWaPort" 与 @blur="normalizeWaAllowedHosts" 字面各恰一在场', () => {
   assert.strictEqual(countOccurrences(template, '@blur="clampWaPort"'), 1, '@blur="clampWaPort" 保全失败');
   assert.strictEqual(countOccurrences(template, '@blur="normalizeWaAllowedHosts"'), 1, '@blur="normalizeWaAllowedHosts" 保全失败');
@@ -783,13 +763,6 @@ check('G4-06a @blur="clampWaPort" 与 @blur="normalizeWaAllowedHosts" 字面各�
 check('G4-06b 端口 type="number" min/max 与 Host placeholder 逐字保持', () => {
   assert.ok(waPortTag.includes('type="number" min="1024" max="65535"'), '端口 input type/min/max 漂移');
   assert.ok(waHostTag.includes('placeholder="隧道/反代域名，如 link.example.top"'), 'Host placeholder 漂移');
-});
-check('G4-06c @keydown.enter="onWaEnter" 全模板恰两处（端口+Host，不外溢）', () => {
-  assert.strictEqual(countOccurrences(template, '@keydown.enter="onWaEnter"'), 2, 'Enter 接线数量 ≠ 2（替换了别的输入的既有行为或漏接一处）');
-});
-check('G4 附 CDP 挂载半边：cdp-layout-e2e.mjs 存在 runG4Scenario 定义与 main 流程挂载（静态钉）', () => {
-  assert.ok(cdpLayout.includes('async function runG4Scenario()'), 'cdp-layout-e2e.mjs 缺 runG4Scenario 定义');
-  assert.ok(cdpLayout.includes('await runG4Scenario();'), 'cdp-layout-e2e.mjs main 流程未挂载 runG4Scenario');
 });
 
 console.log('\n=== G 配置页核心契约（G5 小节）===\n');

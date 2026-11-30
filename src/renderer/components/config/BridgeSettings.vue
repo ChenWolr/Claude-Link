@@ -1,12 +1,16 @@
 <script setup lang="ts">
-// BridgeSettings.vue — 设置页 IM tab 内容（方案 D：左平台导航 + 右详情双栏，
-// 视觉基准 docs/prototypes/im-bridge-tab/round2-d-lobster-structure.html）。
+// BridgeSettings.vue — 设置页 IM tab 内容（P8 ui-v2：顶部 3 平台卡片切换 im-tabs，
+// 视觉基准 docs/prototypes/ui-five-points-2026-11-29/option-a-zcode-native-v2.html IM 机器人区域；
+// 方案 D 嵌套左栏双栏版式已随本点移除）。
 // 保存语义：字段 blur / 开关 change 即 bridgeSaveConfig（掩码规则由主进程处理，密钥不回显）。
 // 状态：挂载时 bridgeGetStatus 拉快照 + onBridgeStatusChanged 订阅增量；
 // v-show 常挂（ConfigPage IM tab 门控），切 tab 不卸载、扫码轮询链不中断。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+// P4 桥（ui-v2）：本组件是 IM 平台状态数据的在手方——watchEffect 实时回写桥接层
+// settingsNavMeta.imActive（侧栏导航绿点单源，ConfigPage refreshImNavMeta 仅作切 tab 兜底）。
+import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue';
 import { useFsPickerStore } from '../../stores/fs-picker-store';
 import { useInteractionStore } from '../../stores/interaction-store';
+import { settingsNavMeta } from '../../composables/use-settings-nav-bridge';
 import type { BridgeConfigGetResult, BridgeConfigSaveInput, BridgeBindingView, BridgePlatformStatus, BridgePlatformStatusEntry, BridgeFeishuTestResult } from '../../../shared/types/bridge';
 
 const claude = window.claudeLink;
@@ -359,9 +363,15 @@ onBeforeUnmount(() => {
   if (stopStatusChanged) stopStatusChanged();
 });
 
-// ── 方案 D 版式（渲染层新增）：左平台导航 + 右详情 ──
+// ── P8 ui-v2 版式（渲染层）：顶部 3 平台卡片切换（im-tabs）+ 各详情卡 ──
 type ImPane = 'feishu' | 'wechat' | 'global';
 const activePane = ref<ImPane>('feishu');
+
+// P4 桥接（P8 迁移）：任一平台 connected → 侧栏 IM 导航绿点。statuses 推送/快照每次变化
+// 即时回写（watchEffect 响应式追踪 statuses；组件 v-show 常挂，订阅生命周期与页面等长）。
+watchEffect(() => {
+  settingsNavMeta.imActive = statuses.value.some((s) => s.status === 'connected');
+});
 
 // 状态五态中文映射（BridgePlatformStatus：off/connecting/connected/error/disconnected）。
 // tone: ok=绿 / busy=蓝 / err=红 / dim=灰；undefined（快照未回）与 off 同形，不闪错。
@@ -395,78 +405,83 @@ defineExpose({ refresh: loadAll });
 </script>
 
 <template>
-  <div class="im-flex">
-    <!-- 左栏：平台导航（LobsterAI rail：logo + 名称 + 状态点 + 迷你开关；迷你开关=原「启用」checkbox 换皮） -->
-    <nav class="im-rail" aria-label="IM 平台">
+  <div class="im-page">
+    <!-- 顶部 3 平台卡片切换（原型 .im-tabs 1:1：图标章 + 名称 + 状态副行 + 状态点；
+         方案 D 嵌套左栏已移除——启用开关移至各详情卡头部，卡内零内嵌开关） -->
+    <div class="im-tabs" role="tablist" aria-label="IM 平台">
       <button
         type="button"
-        :class="['im-rail__item', { 'im-rail__item--active': activePane === 'feishu' }]"
+        :class="['im-tab-card', { 'im-tab-card--active': activePane === 'feishu' }]"
+        data-pane="feishu"
         :aria-current="activePane === 'feishu' ? 'true' : 'false'"
         @click="activePane = 'feishu'"
       >
-        <span class="im-rail__logo im-rail__logo--feishu" aria-hidden="true">
+        <span class="im-tab__icon im-tab__icon--feishu" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.2 2.8c2 .1 3.9.5 5.6 1.2.3.1.4.4.3.7L10 9.9c-.1.3.1.5.4.4l4.1-1.2c.3-.1.5.1.5.4l-.7 4.6c0 .3.2.5.5.4l3.5-.9c.3-.1.5.1.4.4-1 3.4-3.7 6.1-7.2 6.9-4.9 1.1-9.6-1.6-11-6.2-.1-.3.1-.6.4-.6l3.9.1c.3 0 .5-.2.4-.5L4.4 3.4c-.1-.3.2-.6.5-.6z"/></svg>
         </span>
-        <span class="im-rail__name">飞书</span>
+        <span class="im-tab__meta">
+          <span class="im-tab__name">飞书</span>
+          <span class="im-tab__sub">{{ statusInfo('feishu').label }}</span>
+        </span>
         <span :class="['status-dot', `status-dot--${statusInfo('feishu').tone}`]" :title="statusOf('feishu')?.error || ''"></span>
-        <input
-          type="checkbox"
-          class="mini-switch"
-          :checked="config?.feishu.enabled ?? false"
-          aria-label="启用飞书机器人"
-          @click.stop
-          @change="save({ feishu: { enabled: ($event.target as HTMLInputElement).checked } })"
-        />
       </button>
       <button
         type="button"
-        :class="['im-rail__item', { 'im-rail__item--active': activePane === 'wechat' }]"
+        :class="['im-tab-card', { 'im-tab-card--active': activePane === 'wechat' }]"
+        data-pane="wechat"
         :aria-current="activePane === 'wechat' ? 'true' : 'false'"
         @click="activePane = 'wechat'"
       >
-        <span class="im-rail__logo im-rail__logo--wechat" aria-hidden="true">
+        <span class="im-tab__icon im-tab__icon--wechat" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M9.3 3C5.3 3 2 5.7 2 9.1c0 1.9 1 3.5 2.6 4.6l-.7 2.1 2.4-1.2c.6.2 1.3.3 2 .4.3-2.6 2.7-4.7 5.8-4.7h.3C13.8 5 11.8 3 9.3 3zM6.9 6.4c.4 0 .8.3.8.8s-.3.8-.8.8-.8-.4-.8-.8.4-.8.8-.8zm4.9 0c.4 0 .8.3.8.8s-.4.8-.8.8-.8-.4-.8-.8.3-.8.8-.8zM22 14.5c0-2.9-2.8-5.2-6.2-5.2s-6.2 2.3-6.2 5.2 2.8 5.2 6.2 5.2c.7 0 1.4-.1 2-.3l2.1 1.1-.6-1.9c1.6-.9 2.7-2.4 2.7-4.1zm-8.3-1.3c-.4 0-.7-.3-.7-.7s.3-.7.7-.7.7.3.7.7-.3.7-.7.7zm4.2 0c-.4 0-.7-.3-.7-.7s.3-.7.7-.7.7.3.7.7-.3.7-.7.7z"/></svg>
         </span>
-        <span class="im-rail__name">微信</span>
+        <span class="im-tab__meta">
+          <span class="im-tab__name">微信</span>
+          <span class="im-tab__sub">{{ statusInfo('wechat').label }}</span>
+        </span>
         <span :class="['status-dot', `status-dot--${statusInfo('wechat').tone}`]" :title="statusOf('wechat')?.error || ''"></span>
-        <input
-          type="checkbox"
-          class="mini-switch"
-          :checked="config?.wechat.enabled ?? false"
-          aria-label="启用微信机器人"
-          @click.stop
-          @change="save({ wechat: { enabled: ($event.target as HTMLInputElement).checked } })"
-        />
       </button>
       <button
         type="button"
-        :class="['im-rail__item', { 'im-rail__item--active': activePane === 'global' }]"
+        :class="['im-tab-card', { 'im-tab-card--active': activePane === 'global' }]"
+        data-pane="global"
         :aria-current="activePane === 'global' ? 'true' : 'false'"
         @click="activePane = 'global'"
       >
-        <span class="im-rail__logo im-rail__logo--global" aria-hidden="true">
+        <span class="im-tab__icon im-tab__icon--global" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </span>
-        <span class="im-rail__name">全局</span>
+        <span class="im-tab__meta">
+          <span class="im-tab__name">全局设置</span>
+          <span class="im-tab__sub">目录与回执</span>
+        </span>
       </button>
-    </nav>
+    </div>
 
-    <!-- 右栏：所选平台详情 -->
+    <!-- 所选平台详情 -->
     <div class="im-detail">
       <p v-if="saveError" class="im-error" role="alert">{{ saveError }}</p>
 
       <!-- 飞书面板 -->
       <template v-if="activePane === 'feishu'">
-        <div class="im-head">
-          <h3 class="im-head__title">飞书</h3>
+        <div class="im-card__head">
+          <h3 class="im-head__title">飞书机器人</h3>
           <span :class="['im-status-pill', `im-status-pill--${statusInfo('feishu').tone}`]">{{ statusInfo('feishu').label }}</span>
           <span class="im-head__spacer"></span>
-          <button type="button" class="im-act-btn" :disabled="restarting !== '' || !config?.feishu.enabled" :title="!config?.feishu.enabled ? '请先在左侧打开飞书开关' : ''" @click="restartPlatform('feishu')">
+          <button type="button" class="im-act-btn" :disabled="restarting !== '' || !config?.feishu.enabled" :title="!config?.feishu.enabled ? '请先打开飞书开关' : ''" @click="restartPlatform('feishu')">
             {{ restarting === 'feishu' ? '重连中…' : '重连' }}
           </button>
           <button type="button" class="im-act-btn" :disabled="feishuTesting" @click="testFeishu">
             {{ feishuTesting ? '测试中…' : '测试连接' }}
           </button>
+          <input
+            type="checkbox"
+            class="mini-switch"
+            :checked="config?.feishu.enabled ?? false"
+            aria-label="启用飞书机器人"
+            title="启用飞书机器人"
+            @change="save({ feishu: { enabled: ($event.target as HTMLInputElement).checked } })"
+          />
         </div>
         <div v-if="paneError('feishu')" class="im-status-error" :title="paneError('feishu')">{{ truncate(paneError('feishu'), 140) }}</div>
         <p v-if="staleInbound('feishu')" class="im-field-hint">
@@ -513,7 +528,7 @@ defineExpose({ refresh: loadAll });
         <div v-if="feishuTestResult" class="im-inline-row">
           <span v-if="feishuTestResult.ok" class="im-status-pill im-status-pill--ok">连接成功{{ feishuTestResult.botName ? `（机器人：${feishuTestResult.botName}）` : '' }}</span>
           <span v-else class="im-error">失败：{{ feishuTestResult.detail ?? '' }}</span>
-          <span v-if="feishuTestResult.ok && !config?.feishu.enabled" class="im-field-hint">凭据可用；在左侧列表打开飞书开关即可启用机器人</span>
+          <span v-if="feishuTestResult.ok && !config?.feishu.enabled" class="im-field-hint">凭据可用；打开上方开关即可启用机器人</span>
         </div>
         <details class="im-guide">
           <summary>使用说明</summary>
@@ -539,14 +554,22 @@ defineExpose({ refresh: loadAll });
 
       <!-- 微书面板 -->
       <template v-else-if="activePane === 'wechat'">
-        <div class="im-head">
-          <h3 class="im-head__title">微信</h3>
+        <div class="im-card__head">
+          <h3 class="im-head__title">微信机器人</h3>
           <span :class="['im-status-pill', `im-status-pill--${statusInfo('wechat').tone}`]">{{ statusInfo('wechat').label }}</span>
           <span class="im-head__spacer"></span>
-          <button type="button" class="im-act-btn" :disabled="restarting !== '' || !config?.wechat.enabled" :title="!config?.wechat.enabled ? '请先在左侧打开微信开关' : ''" @click="restartPlatform('wechat')">
+          <button type="button" class="im-act-btn" :disabled="restarting !== '' || !config?.wechat.enabled" :title="!config?.wechat.enabled ? '请先打开微信开关' : ''" @click="restartPlatform('wechat')">
             {{ restarting === 'wechat' ? '重连中…' : '重连' }}
           </button>
           <button v-if="config?.wechat.loggedIn" type="button" class="im-act-btn" @click="wechatLogout">退出登录</button>
+          <input
+            type="checkbox"
+            class="mini-switch"
+            :checked="config?.wechat.enabled ?? false"
+            aria-label="启用微信机器人"
+            title="启用微信机器人"
+            @change="save({ wechat: { enabled: ($event.target as HTMLInputElement).checked } })"
+          />
         </div>
         <div v-if="paneError('wechat')" class="im-status-error" :title="paneError('wechat')">{{ truncate(paneError('wechat'), 140) }}</div>
         <p v-if="staleInbound('wechat')" class="im-field-hint">
@@ -584,7 +607,7 @@ defineExpose({ refresh: loadAll });
           <summary>使用说明</summary>
           <ol>
             <li>点击「扫码登录」，用微信扫二维码并在手机上确认。</li>
-            <li>登录成功后显示已登录状态，打开左侧「微信」开关启用机器人。</li>
+            <li>登录成功后显示已登录状态，打开上方「微信」开关启用机器人。</li>
             <li>用微信给机器人发私聊消息即可对话；仅支持私聊，群消息不会响应。</li>
             <li>仅授权用户可触发对话；首个私聊用户将自动成为授权用户。</li>
             <li>命令：/new 开启新会话并重新绑定；/stop 中断当前回合；/help 查看帮助。</li>
@@ -599,8 +622,8 @@ defineExpose({ refresh: loadAll });
 
       <!-- 全局面板 -->
       <template v-else>
-        <div class="im-head">
-          <h3 class="im-head__title">全局</h3>
+        <div class="im-card__head">
+          <h3 class="im-head__title">全局设置</h3>
         </div>
         <label class="im-field">
           <span class="im-field-label">bridge 会话工作目录</span>
@@ -630,98 +653,125 @@ defineExpose({ refresh: loadAll });
 </template>
 
 <style scoped>
-/* ── 方案 D 双栏版式（视觉基准 docs/prototypes/im-bridge-tab/round2-d-lobster-structure.html）──
-   类名按计划 §2.4 清单（im- 前缀）；间距/圆角/配色同效果图，颜色以现有 CSS 变量为主，
-   平台色字面量仅飞书 #3370FF / 微信 #07C160 两种色值（先例：skill 项目紫 #7C5CFC）；
-   例外：连接中恒蓝字面量（撞色修正），见 .status-dot--busy / .im-status-pill--busy 行注释。
+/* ── P8 ui-v2 单列版式（视觉基准 docs/prototypes/ui-five-points-2026-11-29/option-a-zcode-native-v2.html
+   IM 机器人区域：顶部 3 平台卡片切换 + 所选详情卡）──
+   间距/圆角/配色同原型，颜色以现有 CSS 变量为主，平台色字面量仅飞书 #3370FF / 微信 #07C160
+   两种色值（先例：skill 项目紫 #7C5CFC）；例外：连接中恒蓝字面量（撞色修正），
+   见 .status-dot--busy / .im-status-pill--busy 行注释。
    外框（边框/圆角/阴影）由 ConfigPage 的 .solo-card 承载，此处不新增。 */
-.im-flex {
+.im-page {
   flex: 1;
   min-height: 0;
   display: flex;
-  gap: 0.75rem;
-  padding: 1rem;
-}
-
-/* 左栏：平台清单（176px 定宽 + 自滚动） */
-.im-rail {
-  width: 176px;
-  flex-shrink: 0;
-  overflow-y: auto;
-  border-right: 1px solid var(--color-border);
-  padding-right: 0.75rem;
-  display: flex;
   flex-direction: column;
-  gap: 0.375rem;
+  gap: 1rem;
+  padding: 1rem;
+  overflow-y: auto;
 }
 
-.im-rail::-webkit-scrollbar {
+.im-page::-webkit-scrollbar {
   width: 8px;
 }
 
-.im-rail::-webkit-scrollbar-thumb {
+.im-page::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--color-text-muted) 28%, transparent);
   border-radius: var(--radius-pill);
 }
 
-.im-rail__item {
+/* 顶部 3 卡网格（原型 .im-tabs 1:1：repeat(3, minmax(0,1fr)) 防挤压 + gap 10px）。 */
+.im-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/* 窄窗防挤压：单列纵排（卡片全宽，切换仍可用）。 */
+@media (max-width: 640px) {
+  .im-tabs {
+    grid-template-columns: 1fr;
+  }
+}
+
+.im-tab-card {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  width: 100%;
-  text-align: left;
-  border: 1px solid transparent;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-panel-soft);
-  padding: 0.5rem;
+  background: var(--color-panel);
   cursor: pointer;
+  text-align: left;
   font-family: inherit;
-  transition: border-color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out);
+  transition: border-color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
 }
 
-.im-rail__item:hover {
-  background: color-mix(in srgb, var(--color-accent) 6%, var(--color-panel-soft));
+.im-tab-card:hover {
+  background: var(--color-panel-soft);
 }
 
-/* 选中项：主色描边 + 浅主色底（效果图同款）。 */
-.im-rail__item--active {
+/* 选中卡：主色描边 + 浅主色底 + 外圈（原型 .im-tab-card.active 同款观感）。 */
+.im-tab-card--active {
+  background: var(--color-panel-soft);
   border-color: var(--color-accent);
-  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
-  box-shadow: var(--elevation-1);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 14%, transparent);
 }
 
-.im-rail__logo {
-  width: 28px;
-  height: 28px;
-  flex-shrink: 0;
+.im-tab-card:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* 图标章（原型 .im-logo 32px 圆角 9 同款）。 */
+.im-tab__icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
   display: grid;
   place-items: center;
+  flex: none;
 }
 
-.im-rail__logo svg {
-  width: 22px;
-  height: 22px;
+.im-tab__icon svg {
+  width: 18px;
+  height: 18px;
 }
 
 /* 平台色字面量：飞书品牌蓝。 */
-.im-rail__logo--feishu {
+.im-tab__icon--feishu {
+  background: color-mix(in srgb, #3370FF 12%, transparent);
   color: #3370FF;
 }
 
 /* 平台色字面量：微信品牌绿。 */
-.im-rail__logo--wechat {
+.im-tab__icon--wechat {
+  background: color-mix(in srgb, #07C160 12%, transparent);
   color: #07C160;
 }
 
-.im-rail__logo--global {
+.im-tab__icon--global {
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
   color: var(--color-accent-strong);
 }
 
-.im-rail__name {
-  flex: 1;
+.im-tab__meta {
   min-width: 0;
-  font-size: 0.875rem;
-  color: color-mix(in srgb, var(--color-text) 80%, transparent);
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.im-tab__name {
+  font-size: 0.845rem;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.im-tab__sub {
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -794,28 +844,18 @@ defineExpose({ refresh: loadAll });
   outline-offset: 2px;
 }
 
-/* 右栏：详情（内部滚动）。 */
+/* 详情区（P8 起纵向随页滚动：页面整体滚动，不再有独立右栏滚动容器）。 */
 .im-detail {
   flex: 1;
   min-width: 0;
-  overflow-y: auto;
-  padding: 0.125rem 0.5rem 0.5rem 0.75rem;
   display: flex;
   flex-direction: column;
   gap: 1rem;
 }
 
-.im-detail::-webkit-scrollbar {
-  width: 8px;
-}
-
-.im-detail::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--color-text-muted) 28%, transparent);
-  border-radius: var(--radius-pill);
-}
-
-/* 头部行：标题 + 状态胶囊 + spacer + 右端动作钮。 */
-.im-head {
+/* 详情卡头部行：标题 + 状态胶囊 + spacer + 右端动作钮 + 启用开关（P8：开关移卡头，与按钮并排、
+   无按钮内嵌套形态）。 */
+.im-card__head {
   display: flex;
   align-items: center;
   gap: 0.625rem;

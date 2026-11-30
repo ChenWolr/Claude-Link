@@ -11,11 +11,12 @@
 // 零遗留收口追加（2026-09-21 review R2 观察）：
 //   E. 扫码登录在途再点防双链：pollQrcodeStatus 快照局部 id + 重排前校验 id 一致；
 //      startQrcodeLogin 开头终止旧链（非空即 stopQrcodePoll + 清 id）。
-// 方案 D 版式契约（计划 docs/plans/2026-09-21-im-tab-d-layout-plan.md §2.5）：
+// 平台切换版式契约（原计划 docs/plans/2026-09-21-im-tab-d-layout-plan.md §2.5 双栏版式；
+//   2026-11-29 ui-v2 round-001 P8 起改为顶部 3 平台卡片 im-tabs + 详情卡头开关，锚点同步）：
 //   B③ 语义升级：孤儿「IM 机器人」区块 → IM tab 门控挂载（v-show=activeTab im）。
-//   F. BridgeSettings.vue 双栏版式：F① 平台导航 / F② 五态中文映射 / F③ 绑定按面板过滤 /
-//      F④ 迷你开关联 save 链 / F⑤ 全局面板保留 / F⑥ 微信扫码链原样 / F⑦ 图标全内联 SVG。
-//      F⑧ mini-switch 双开关 @click.stop（点开关不连带切面板）。
+//   F. BridgeSettings.vue 版式：F① 顶部 3 卡切换（im-tabs，嵌套左栏已移除）/ F② 五态中文映射 /
+//      F③ 绑定按面板过滤 / F④ 启用开关联 save 链（详情卡头）/ F⑤ 全局面板保留 /
+//      F⑥ 微信扫码链原样 / F⑦ 图标全内联 SVG（im-tab__icon）。F⑧ 切换卡内零内嵌开关。
 // RED 预期（未改树）：BridgeSettings.vue 不存在 → FAIL。
 // 2026-09-23 微信扫码重连修复计划追加：N. init.ts 扫码 confirmed 清墓碑接线
 //   （N③④ 2026-09-23 退出登录完全重置追加：doSave 退出登录清绑定接线形态断言）
@@ -127,40 +128,43 @@ function check(group: string, no: string, name: string, cond: boolean, detail = 
     'startQrcodeLogin 未清旧链，在途再点产生双链');
 }
 
-// F. 方案 D 版式契约（计划 docs/plans/2026-09-21-im-tab-d-layout-plan.md §2.5）
+// F. 平台切换版式契约（原方案 D 版式；2026-11-29 ui-v2 P8 起 = 顶部 3 平台卡片 im-tabs + 详情卡头开关）
 {
   const src = read('src/renderer/components/config/BridgeSettings.vue');
-  check('F', '①', '平台导航存在（activePane + im-rail）',
-    src.includes('activePane') && src.includes('im-rail'),
-    '缺左栏平台导航（activePane ref / im-rail 类）');
+  check('F', '①', '平台切换存在（activePane + 顶部 3 卡 im-tabs，嵌套左栏 im-rail 已移除）',
+    src.includes('activePane') && src.includes('im-tabs') && !src.includes('im-rail'),
+    '缺顶部卡片切换（activePane ref / im-tabs 类），或旧左栏 im-rail 残留');
   check('F', '②', '状态五态中文映射（STATUS_LABELS：已连接/连接中/异常/已断开/未启用）',
     src.includes('STATUS_LABELS') && ['已连接', '连接中', '异常', '已断开', '未启用'].every((t) => src.includes(t)),
     '缺 STATUS_LABELS 五态中文映射');
   check('F', '③', '绑定管理 UI 已收窄（无 paneBindings/无「会话绑定」分区；bridgeListBindings 保留供 owner 昵称解析）',
     !src.includes('paneBindings') && !src.includes('会话绑定') && src.includes('bridgeListBindings'),
     '绑定分区/paneBindings 残留，或 bridgeListBindings 数据源被误删');
-  check('F', '④', '迷你开关联 save 链（mini-switch × feishu/wechat enabled）',
+  check('F', '④', '启用开关联 save 链（卡头 mini-switch × feishu/wechat enabled）',
     src.includes('mini-switch') && src.includes('save({ feishu: { enabled') && src.includes('save({ wechat: { enabled'),
-    'rail 迷你开关未接原 save({ platform: { enabled } }) 链');
+    '卡头启用开关未接原 save({ platform: { enabled } }) 链');
   check('F', '⑤', '全局面板保留（pickWorkingDir + 留空 = 不设置工作目录）',
     src.includes('pickWorkingDir') && src.includes('留空 = 不设置工作目录'),
     '全局面板工作目录/浏览/说明文案丢失');
   check('F', '⑥', '微信扫码链原样（startQrcodeLogin + bridgeWechatQrcodeStatus + 每 4 秒自动查询状态）',
     src.includes('startQrcodeLogin') && src.includes('bridgeWechatQrcodeStatus') && src.includes('每 4 秒自动查询状态'),
     '微信扫码链或 4s 提示文案丢失');
-  const logoCount = (src.match(/im-rail__logo/g) ?? []).length;
+  const logoCount = (src.match(/im-tab__icon/g) ?? []).length;
   const svgCount = (src.match(/<svg/g) ?? []).length;
-  check('F', '⑦', '图标全内联 SVG（im-rail__logo ≥3 且 <svg ≥3，无 emoji 结构位）',
+  check('F', '⑦', '图标全内联 SVG（im-tab__icon ≥3 且 <svg ≥3，无 emoji 结构位）',
     logoCount >= 3 && svgCount >= 3,
-    `im-rail__logo=${logoCount}, <svg=${svgCount}（须各 ≥3：飞书/微信/全局）`);
-  // F⑧（P3 收口）：mini-switch 嵌套在 rail <button> 内，须 @click.stop 阻断冒泡，
-  // 否则点开关会连带触发外层按钮 @click 切换面板（P3-1）。逐个标签断言：删任一 @click.stop 必转 FAIL。
-  const inputTags = src.match(/<input\b[^>]*>/g) ?? [];
-  const miniSwitchTags = inputTags.filter((tag) => tag.includes('mini-switch'));
-  const stopCount = miniSwitchTags.filter((tag) => tag.includes('@click.stop')).length;
-  check('F', '⑧', '迷你开关 @click.stop（嵌套在 rail 按钮内，点击/空格不冒泡切面板，两个均须带）',
-    miniSwitchTags.length === 2 && stopCount === 2,
-    `mini-switch 输入=${miniSwitchTags.length}（须 2），带 @click.stop=${stopCount}/2`);
+    `im-tab__icon=${logoCount}, <svg=${svgCount}（须各 ≥3：飞书/微信/全局）`);
+  // F⑧（P8 ui-v2 改版同步）：启用开关已从切换卡内移至详情卡头——切换卡（data-pane button）内
+  // 不得再内嵌 <input>（无嵌套开关形态，点卡即切面板不再有冒泡误触面）；卡头开关仍为 2 个
+  //（feishu/wechat 各 1，经 @change 直连 save 链，非嵌套故无需 @click.stop）。
+  const tplOf = (s: string): string => s.slice(s.indexOf('<template>'), s.lastIndexOf('</template>'));
+  const tpl = tplOf(src);
+  const tabCardTags = tpl.match(/<button[^>]*data-pane=[^>]*>[\s\S]*?<\/button>/g) ?? [];
+  const embeddedInputs = tabCardTags.filter((tag) => tag.includes('<input')).length;
+  const headSwitchTags = (src.match(/<input\b[^>]*class="mini-switch"[^>]*>/g) ?? []).length;
+  check('F', '⑧', '启用开关在详情卡头（切换卡 data-pane 内零内嵌 input；卡头 mini-switch=2）',
+    tabCardTags.length >= 3 && embeddedInputs === 0 && headSwitchTags === 2,
+    `切换卡=${tabCardTags.length}，卡内嵌 input=${embeddedInputs}（须 0），卡头 mini-switch=${headSwitchTags}（须 2）`);
 }
 
 // 生命周期修复计划契约（docs/plans/2026-09-22-im-bridge-lifecycle-ux-fix-plan.md 批次1）：
@@ -320,16 +324,17 @@ function check(group: string, no: string, name: string, cond: boolean, detail = 
 
   // （L⑦ B3 清除授权确认框断言随 2026-09-25 收窄撤下；L⑧-⑩ 保留、编号留空位不重排。）
 
-  // B4：三处小卫生。
-  check('L', '⑧', 'B4 重连按钮禁用解释 title（请先在左侧打开×2 平台）',
-    (vueSrc.match(/请先在左侧打开/g) ?? []).length >= 2,
-    `出现 ${(vueSrc.match(/请先在左侧打开/g) ?? []).length} 次（须 ≥2）`);
+  // B4：三处小卫生（L⑧/L⑩ 文案随 P8 ui-v2 版式同步：左栏已移除，开关在详情卡头——
+  // 「请先在左侧打开×」→「请先打开×开关」；引导开启改为「打开上方开关」）。
+  check('L', '⑧', 'B4 重连按钮禁用解释 title（请先打开×开关 ×2 平台）',
+    (vueSrc.match(/请先打开(飞书|微信)开关/g) ?? []).length >= 2,
+    `出现 ${(vueSrc.match(/请先打开(飞书|微信)开关/g) ?? []).length} 次（须 ≥2）`);
   check('L', '⑨', 'B4 测试结果自动消失（feishuTestResultTimer + onBeforeUnmount 清理）',
     /feishuTestResultTimer/.test(vueSrc)
       && /onBeforeUnmount\(\(\) => \{[\s\S]{0,600}feishuTestResultTimer/.test(vueSrc),
     '缺 feishuTestResultTimer 或 onBeforeUnmount 未清理');
-  check('L', '⑩', 'B4 测试成功引导开启（凭据可用；在左侧列表打开飞书开关）',
-    vueSrc.includes('凭据可用；在左侧列表打开飞书开关'),
+  check('L', '⑩', 'B4 测试成功引导开启（凭据可用；打开上方开关即可启用机器人）',
+    vueSrc.includes('凭据可用；打开上方开关即可启用机器人'),
     '测试成功后缺引导开启 hint');
 }
 
