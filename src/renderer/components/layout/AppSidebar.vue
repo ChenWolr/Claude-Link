@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRouter, useRoute } from 'vue-router';
 import { useSessionStore } from '../../stores/session-store';
 import { useInteractionStore } from '../../stores/interaction-store';
 import { useUpdateStore } from '../../stores/update-store';
+import { useProviderStore } from '../../stores/provider-store';
+import { useConfigStore } from '../../stores/config-store';
 import { sessionDisplayStatusMeta, type SessionDisplayStatus } from '../../../shared/session-display-status';
 import { groupSessionsByProject, type SessionGroup } from '../../utils/group-sessions';
 import { groupSessionsByDate } from '../../utils/group-sessions-by-date';
@@ -17,11 +19,21 @@ import {
 } from '../../utils/sidebar-group-collapse';
 import { useHoldAction } from '../../composables/use-hold-action';
 import { useChat } from '../../composables/use-chat';
+import {
+  cliDiagModalOpen,
+  mcpStalePending,
+  resolveSettingsTab,
+  settingsNavMeta,
+  type SettingsTabId,
+} from '../../composables/use-settings-nav-bridge';
 
 const store = useSessionStore();
 const router = useRouter();
+const route = useRoute();
 const interactionStore = useInteractionStore();
 const updateStore = useUpdateStore();
+const providerStore = useProviderStore();
+const configStore = useConfigStore();
 
 // 侧栏展示状态统一经 store.sessionDisplayStatus 解析（completed > network_interrupted
 // > retrying > running > idle），此处只做投影，供模板绑定 class 与可访问文案。
@@ -320,6 +332,80 @@ onUnmounted(() => {
   }
 });
 
+// ── P4（ui-v2 round-001）：设置态 ZCode 分组导航 ─────────────────────────────
+// 三分流根派生：isConfigRoute 首臂渲染设置导航（聊天态主体 v-else-if / 折叠窄轨 v-else 保持
+// 原样）。effectiveCollapsed 仅在聊天态消费 store 折叠偏好——折叠态进 /config 自动完整展开
+// 设置导航，返回 / 原样恢复折叠态；全程不写 localStorage 折叠偏好（写点唯 store.toggle）。
+const isConfigRoute = computed(() => route.name === 'config');
+const effectiveCollapsed = computed(() => !isConfigRoute.value && store.sidebarCollapsed);
+
+// 活动设置子页与切换：与 ConfigPage 深链同源解析（resolveSettingsTab 白名单，非法回落
+// connection）；router.replace 落 query，ConfigPage watch route.query 双向同步（无历史堆积）。
+const activeSettingsTab = computed<SettingsTabId>(() => resolveSettingsTab(route.query.tab));
+function selectSettingsTab(tab: SettingsTabId): void {
+  void router.replace({ path: '/config', query: { tab } });
+}
+
+// 导航分组数据（1:1 对齐原型 option-a-zcode-native-v2.html SETTINGS_GROUPS：基础设置 3 /
+// Agent 能力 2 / 接入与系统 3；图标 path 原型逐字）。
+interface SettingsNavItem {
+  id: SettingsTabId;
+  label: string;
+  icon: string;
+}
+const SETTINGS_NAV_GROUPS: Array<{ label: string; items: SettingsNavItem[] }> = [
+  {
+    label: '基础设置',
+    items: [
+      { id: 'connection', label: '连接', icon: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>' },
+      { id: 'behavior', label: '行为', icon: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12"/>' },
+      { id: 'appearance', label: '外观', icon: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>' },
+    ],
+  },
+  {
+    label: 'Agent 能力',
+    items: [
+      { id: 'skill', label: 'Skill', icon: '<path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.21 1.21 0 0 0 1.72 0L21.64 5.36a1.21 1.21 0 0 0 0-1.72Z"/><path d="m14 7 3 3"/>' },
+      { id: 'mcp', label: 'MCP', icon: '<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>' },
+    ],
+  },
+  {
+    label: '接入与系统',
+    items: [
+      { id: 'im', label: 'IM 机器人', icon: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>' },
+      { id: 'web', label: '网页访问', icon: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/>' },
+      { id: 'about', label: '关于', icon: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>' },
+    ],
+  },
+];
+
+// 计数徽标：connection=供应商库计数（provider-store 全局快照）；skill/mcp=桥接元数据
+//（ConfigPage 写入；null=未就绪隐藏徽标）；其余项无计数。
+function navBadge(item: SettingsNavItem): number | null {
+  if (item.id === 'connection') return providerStore.providers.length;
+  if (item.id === 'skill') return settingsNavMeta.skillCount;
+  if (item.id === 'mcp') return settingsNavMeta.mcpCount;
+  return null;
+}
+
+// 状态点：im=任一平台在线 / web=局域网服务运行中（桥接元数据）；about=有可更新版本
+//（updateStore 徽标同源）；绿色语义（about 用 accent 区分「更新」与「在线」）。
+function navDot(item: SettingsNavItem): boolean {
+  if (item.id === 'im') return settingsNavMeta.imActive;
+  if (item.id === 'web') return settingsNavMeta.webAccessRunning;
+  if (item.id === 'about') return updateStore.badgeVisible;
+  return false;
+}
+
+// 底部 CLI 状态胶囊：读 config-store 检测态（ConfigPage 进入即 detectCli 刷新）；
+// 点击置桥接 cliDiagModalOpen 打开 ConfigPage 的完整诊断弹窗。
+const cliPillText = computed(() => {
+  if (configStore.detectingCli) return 'CLI 检测中… · 存储诊断';
+  if (configStore.cliStatus?.installed) return `CLI ${configStore.cliStatus.version} · 存储诊断`;
+  return 'CLI 未检测到 · 存储诊断';
+});
+const cliPillOk = computed(() => configStore.cliStatus?.installed === true);
+
 // 删除会话：用 interaction 队列的 requestConfirm 确认（避免 window.confirm 导致 Electron 焦点丢失）。
 // 会话及消息由主进程级联清理。
 async function confirmDelete(session: { id: string; name: string }) {
@@ -335,13 +421,62 @@ async function confirmDelete(session: { id: string; name: string }) {
 </script>
 
 <template>
-  <aside class="sidebar" :class="{ 'sidebar--collapsed': store.sidebarCollapsed }">
-    <!-- UI13-P4 折叠：根类 sidebar--collapsed 由 store.sidebarCollapsed 驱动（窄轨 48px，
+  <aside :class="['sidebar', { 'sidebar--collapsed': effectiveCollapsed, 'sidebar--settings': isConfigRoute }]">
+    <!-- UI13-P4 折叠：根类 sidebar--collapsed 由派生 effectiveCollapsed 驱动（窄轨 48px，
          本组件固定宽覆盖 AppLayout 的 --sidebar-width 记忆宽，展开即恢复）。折叠仅 v-if
          卸载展开态主体 DOM（R1 裁决：契约只要求状态不丢）——会话推送订阅全在 App.vue 全局
          （CHAT_EVENT/SESSIONS_CHANGED），store 数据持续更新，展开后列表/状态即时正确；
-         批量模式 batchMode/selectedIds 为本组件 setup 层 ref，不随 v-if 卸载丢失。 -->
-    <template v-if="!store.sidebarCollapsed">
+         批量模式 batchMode/selectedIds 为本组件 setup 层 ref，不随 v-if 卸载丢失。
+         P4（ui-v2）：三分流——isConfigRoute 首臂渲染设置导航（覆盖折叠窄轨：设置页恒完整
+         展开），聊天态主体降为 v-else-if 臂（原样不动），折叠窄轨保持 v-else 尾臂；
+         effectiveCollapsed 只在聊天态消费折叠偏好，进出 /config 零 localStorage 折叠写入。
+         折叠类由上方派生态 effectiveCollapsed 派生（真值表全等：折叠偏好 ∧ 非设置路由），
+         勿直绑 store 原值——lightweight K-1 守卫已随 P4 同步钉派生形态，旧直绑字面与
+         新钉字面都不得回落进注释，防守卫被注释喂绿失能。 -->
+
+    <!-- 设置态：ZCode 分组导航（返回会话 + 三组 8 项 + 底部 CLI 状态胶囊）。
+         视觉基准 docs/prototypes/ui-five-points-2026-11-29/option-a-zcode-native-v2.html 设置态左侧栏。 -->
+    <template v-if="isConfigRoute">
+      <button type="button" class="snav-back" data-testid="settings-nav-back" @click="router.push('/')">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m12 19-7-7 7-7" />
+          <path d="M19 12H5" />
+        </svg>
+        <span>返回会话</span>
+      </button>
+      <nav class="snav__scroll" role="tablist" aria-label="设置分类">
+        <div v-for="group in SETTINGS_NAV_GROUPS" :key="group.label" class="snav__group">
+          <div class="snav__group-label">{{ group.label }}</div>
+          <button
+            v-for="item in group.items"
+            :id="`cfg-tab-${item.id}`"
+            :key="item.id"
+            type="button"
+            role="tab"
+            :class="['snav__item', {
+              'snav__item--active': activeSettingsTab === item.id,
+              'snav__item--stale': item.id === 'mcp' && mcpStalePending && activeSettingsTab !== 'mcp',
+            }]"
+            :aria-selected="activeSettingsTab === item.id"
+            :title="item.id === 'mcp' && mcpStalePending && activeSettingsTab !== 'mcp' ? 'MCP 配置在非活跃期间有变化，进入查看最新快照' : undefined"
+            @click="selectSettingsTab(item.id)"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" v-html="item.icon"></svg>
+            <span>{{ item.label }}</span>
+            <span v-if="navBadge(item) !== null" class="snav__badge">{{ navBadge(item) }}</span>
+            <span v-if="navDot(item)" class="snav__dot" :class="{ 'snav__dot--update': item.id === 'about' }" aria-hidden="true"></span>
+          </button>
+        </div>
+      </nav>
+      <div class="snav__foot">
+        <button type="button" class="cli-pill" data-testid="cli-diag-entry" :title="cliPillText" @click="cliDiagModalOpen = true">
+          <span class="cli-pill__dot" :class="{ 'cli-pill__dot--warn': !cliPillOk }" aria-hidden="true"></span>
+          <span class="cli-pill__text">{{ cliPillText }}</span>
+        </button>
+      </div>
+    </template>
+
+    <template v-else-if="!effectiveCollapsed">
     <div class="sidebar__brand">
       <div class="brand-mark">CL</div>
       <h1>Claude Link</h1>
@@ -517,11 +652,16 @@ async function confirmDelete(session: { id: string; name: string }) {
                 class="session-card__pending"
                 title="该会话有待确认的弹窗"
               >⏳</span>
-              <!-- 右侧操作组（中断/置顶/删除同排）：hover / focus-within 显隐（opacity 键盘可达，
-                   零布局跳动）；批量模式整组隐藏（中断钮批量不可达防误杀）。中断钮仅
+              <!-- 右侧操作浮层（中断/置顶/删除同排，点 p2 起绝对定位右锚覆盖、静息零占位）：
+                   hover / focus-within / --holding（长按中断态，防指针微抖闪断）三路显隐（opacity
+                   键盘可达，零布局跳动）；批量模式整组隐藏（中断钮批量不可达防误杀）。中断钮仅
                    running/retrying，长按 1 秒防误触；@click.stop 阻短按 click 冒泡（.prevent 不拦
                    click 派发，冒泡到卡片 @click 会误开会话——P2-B）。 -->
-              <div v-if="!batchMode" class="session-card__ops">
+              <div
+                v-if="!batchMode"
+                class="session-card__ops"
+                :class="{ 'session-card__ops--holding': interruptHolding && holdTargetId === session.id }"
+              >
                 <button
                   v-if="canInterrupt(session.id)"
                   type="button"
@@ -544,11 +684,13 @@ async function confirmDelete(session: { id: string; name: string }) {
                     <rect x="6" y="6" width="12" height="12" rx="1.5" />
                   </svg>
                 </button>
-                <!-- P2 会话置顶（点 S4）语义沿用：暂态（未落库）隐藏；title/aria 随态切换。 -->
+                <!-- P2 会话置顶（点 S4）语义沿用：暂态（未落库）隐藏；title/aria 随态切换；
+                     已置顶态 --pinned accent 着色（效果图 button.pinned 同语义）。 -->
                 <button
                   v-if="!session.transient"
                   type="button"
                   class="session-card__pinbtn"
+                  :class="{ 'session-card__pinbtn--pinned': session.pinnedAt != null }"
                   :title="session.pinnedAt != null ? '取消置顶' : '置顶会话'"
                   :aria-label="(session.pinnedAt != null ? '取消置顶 ' : '置顶会话 ') + session.name"
                   @click.stop="store.togglePin(session.id)"
@@ -1109,7 +1251,10 @@ async function confirmDelete(session: { id: string; name: string }) {
   to { opacity: 1; transform: none; }
 }
 
-/* 会话单行基座：静默 transparent 无框无投影（悬浮/选中态才落柔底），圆角 8px 对齐效果图 pod-row。 */
+/* 会话单行基座：静默 transparent 无框无投影（悬浮/选中态才落柔底），圆角 8px 对齐效果图 pod-row。
+   --row-bg：右侧操作浮层渐变遮罩的「当前行衬底」局部变量（效果图原型三级方案 L193-199）——
+   基座取壳底 bg（顶层行静息衬底）、pod 内取 panel（容器底）、hover/active 随行底覆盖，
+   浮层显现时与所在行无缝融合（点 p2 零静息占位配套）。 */
 .session-card {
   position: relative;
   display: flex;
@@ -1125,10 +1270,17 @@ async function confirmDelete(session: { id: string; name: string }) {
   cursor: pointer;
   font-size: 0.8125rem;
   transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+  --row-bg: var(--color-bg);
+}
+
+/* pod 内会话行静息衬底跟随容器底（壳底 bg / pod 底 panel，对齐效果图 .sidebar__pod .session-card）。 */
+.sidebar__pod .session-card {
+  --row-bg: var(--color-panel);
 }
 
 .session-card:hover {
   background: var(--color-panel-soft);
+  --row-bg: var(--color-panel-soft);
 }
 
 /* S3（R1 round-2 审查）：行容器（role=button + tabindex=0）键盘聚焦可见性——与折叠头钮
@@ -1139,9 +1291,11 @@ async function confirmDelete(session: { id: string; name: string }) {
   outline-offset: 1px;
 }
 
-/* 活动行：accent 11% × panel-soft 柔蓝混底（效果图 pod-row.active 同配方）+ accent-strong 加粗标题。 */
+/* 活动行：accent 11% × panel-soft 柔蓝混底（效果图 pod-row.active 同配方）+ accent-strong 加粗标题。
+   --row-bg 同步混色（浮层遮罩在活动行上无缝融合）。 */
 .session-card.active {
   background: color-mix(in srgb, var(--color-accent) 11%, var(--color-panel-soft));
+  --row-bg: color-mix(in srgb, var(--color-accent) 11%, var(--color-panel-soft));
 }
 
 .session-card.active .session-card__name {
@@ -1246,20 +1400,35 @@ async function confirmDelete(session: { id: string; name: string }) {
   background: color-mix(in srgb, var(--color-warn) 16%, transparent);
 }
 
-/* 右上操作组：hover / focus-within 显隐（opacity 不脱 Tab 序，键盘聚焦即显现）；批量模式
-   整组 v-if 隐藏（模板层，中断钮批量不可达防误杀）。 */
+/* 右侧操作浮层（点 p2 零静息占位）：脱离文档流 absolute 右锚覆盖（静息不占标题行宽，长标题
+   延展至行尾不提前截断）；静息 opacity:0 + pointer-events:none 不可见不可交互。显现时以
+   --row-bg（随基座 bg / pod panel / hover panel-soft / active accent 混色四态跟随当前行衬底）
+   自左 transparent 渐变实色遮罩，图标不与标题文字重叠穿帮。显隐仅切 opacity/pointer-events
+   （零 display 切换 → 标题 left 与行宽零抖动）；批量模式整组 v-if 隐藏（模板层，中断钮批量
+   不可达防误杀）。对齐效果图 .session-card__ops 原型（L208-216）。 */
 .session-card__ops {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
   display: flex;
   align-items: center;
   gap: 2px;
-  flex: none;
+  padding-left: 20px;
+  padding-right: 2px;
+  height: calc(100% - 2px);
+  border-radius: 0 7px 7px 0;
+  background: linear-gradient(90deg, transparent 0%, var(--row-bg) 26%, var(--row-bg) 100%);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--duration-fast) var(--ease-out);
 }
 
 .session-card:hover .session-card__ops,
-.session-card:focus-within .session-card__ops {
+.session-card:focus-within .session-card__ops,
+.session-card__ops--holding {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .session-card__ops button {
@@ -1286,6 +1455,12 @@ async function confirmDelete(session: { id: string; name: string }) {
 .session-card__ops button:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
+}
+
+/* 已置顶态浮层置顶钮 accent 着色（效果图 .session-card__ops button.pinned 同语义；
+   类数 2 特异度压过 button 基础 muted 色，hover 反馈仍由 button:hover 接管）。 */
+.session-card__ops .session-card__pinbtn--pinned {
+  color: var(--color-accent);
 }
 
 .session-card__ops svg {
@@ -1555,5 +1730,215 @@ async function confirmDelete(session: { id: string; name: string }) {
   stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+/* ── P4（ui-v2 round-001）：设置态 ZCode 分组导航 ──
+   1:1 对齐原型 option-a-zcode-native-v2.html 设置态左侧栏（settings-nav-back / nav-scroll /
+   nav-group / nav-item / footer cli-pill），色值全走语义 token；设置态去右边框（主区
+   workspace-main--config 起内嵌舞台，分隔线由舞台边框承担）。 */
+.sidebar--settings {
+  border-right: none;
+}
+
+/* 顶部「← 返回会话」（原型 settings-nav-back：36px 高 / 10px 圆角 / muted→text 悬停）。 */
+.snav-back {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 0.84375rem;
+  font-weight: 550;
+  cursor: pointer;
+  margin-bottom: 14px;
+}
+
+.snav-back:hover {
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
+  color: var(--color-text);
+}
+
+.snav-back:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+.snav-back svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 导航滚动区（原型 settings-nav-scroll：独立滚动 + 18px 组距；短窗下底栏 CLI 胶囊恒可见）。 */
+.snav__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-bottom: 10px;
+}
+
+.snav__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.snav__group-label {
+  padding: 0 10px 4px;
+  font-size: 0.71875rem;
+  font-weight: 550;
+  color: var(--color-text-muted);
+}
+
+.snav__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 0.84375rem;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--duration-fast), color var(--duration-fast);
+}
+
+.snav__item svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.snav__item:hover {
+  background: color-mix(in srgb, var(--color-text) 5.5%, transparent);
+  color: var(--color-text);
+}
+
+.snav__item:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+/* 活动态（原型 .active：panel-soft 底 + text 色 + 600 字重 + 微浮起；图标 accent 着色）。 */
+.snav__item--active {
+  background: var(--color-panel-soft);
+  color: var(--color-text);
+  font-weight: 600;
+  box-shadow: var(--elevation-1);
+}
+
+.snav__item--active svg {
+  color: var(--color-accent);
+}
+
+/* 计数徽标（原型 nav-item__badge：右缘 tabular 数字 muted）。 */
+.snav__badge {
+  margin-left: auto;
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 状态绿点（原型 nav-item__dot：6px 实心 success）；about 更新点 accent 变体。 */
+.snav__dot {
+  margin-left: auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-success);
+  flex: none;
+}
+
+.snav__dot--update {
+  background: var(--color-accent);
+}
+
+/* MCP 待扫提示点（E1-5g 消费面迁移位：非活跃且 stale 时右上角 warn 点）。 */
+.snav__item--stale::after {
+  content: '';
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-warn);
+}
+
+/* 底部 CLI 状态胶囊（原型 settings-nav-footer + cli-pill：顶部 hairline + 通栏胶囊）。 */
+.snav__foot {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-border);
+}
+
+.cli-pill {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-panel);
+  color: var(--color-text-muted);
+  font-size: 0.71875rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.cli-pill:hover {
+  background: var(--color-panel-soft);
+  border-color: var(--color-border-strong);
+  color: var(--color-text);
+}
+
+.cli-pill:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+/* CLI 状态点：检测成功=success 绿；未检测到/检测中=warn 黄。 */
+.cli-pill__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-success);
+  flex: none;
+}
+
+.cli-pill__dot--warn {
+  background: var(--color-warn);
+}
+
+.cli-pill__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

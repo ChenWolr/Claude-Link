@@ -915,9 +915,16 @@ check('B3-5b 计数头位于 header 左组（.sessions-page__left）内', () => 
 
 console.log('\n=== B3-6 · 「← 返回会话」逐字且回 / ===');
 
-check('B3-6a 跨文件字面比对：页面返回钮文本与 ConfigPage .back-button 文案逐字一致（含 ← 与空格）', () => {
-  assert.ok(configPage.includes('>← 返回会话</button>'), 'ConfigPage 基准文案读取失败');
-  assert.ok(pageTpl.includes('>← 返回会话</button>'), '页面返回钮文本与 ConfigPage 基准不一致');
+// 〔R2-F3 重锚（2026-11-30）：P4（ui-v2）按计划移除 ConfigPage 页内返回钮——设置页返回入口
+//   迁至侧栏设置导航 settings-nav-back（AppSidebar snav-back：SVG ← 箭头 + 「返回会话」文案）。
+//   原「ConfigPage .back-button 基准」悬空，基准改钉该钮；ConfigPage 页内返回钮转负断言
+//   （计划内移除，勿回流）；SessionsPage 返回钮字面钉原样保留（跨文件返回文案比对意图不变）。〕
+check('B3-6a 跨文件字面比对（R2 重锚 settings-nav-back）：页面返回钮与设置导航返回项返回语义一致，ConfigPage 页内 .back-button 已按 P4 计划移除', () => {
+  assert.ok(sidebar.includes('data-testid="settings-nav-back"'), '侧栏设置导航返回项 settings-nav-back 丢失（R2 重锚基准）');
+  assert.ok(sidebar.includes('<span>返回会话</span>'), '设置导航返回项文案漂移');
+  assert.ok(pageTpl.includes('>← 返回会话</button>'), '页面返回钮文本与设置导航返回项返回语义不一致');
+  assert.ok(!configPage.includes('back-button'), 'ConfigPage 页内返回钮应已按 P4 计划移除');
+  assert.ok(!cfgTpl.includes('← 返回会话'), 'ConfigPage 页内返回钮文案应已移除');
 });
 check('B3-6b 返回钮接线：class=sessions-page__back + @click router.push(\'/\')', () => {
   assert.ok(pageTpl.includes("<button type=\"button\" class=\"sessions-page__back\" @click=\"router.push('/')\">← 返回会话</button>"),

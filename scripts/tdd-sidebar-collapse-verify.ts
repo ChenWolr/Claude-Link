@@ -98,12 +98,16 @@ check('T4-A2 底缘折叠钮调 store.toggleSidebarCollapsed() 且按钮级可�
   assert.ok(footerBlock.includes('store.toggleSidebarCollapsed()'), '折叠钮未接 store.toggleSidebarCollapsed()');
   assert.ok(footerBlock.includes('aria-label="折叠侧栏"'), '折叠钮缺 aria-label="折叠侧栏"');
 });
-check('T4-A3 折叠态容器类：根元素 :class 绑定 sidebar--collapsed ← store.sidebarCollapsed', () => {
+check('T4-A3 折叠态容器类：根元素 :class 绑定 sidebar--collapsed ← effectiveCollapsed（P4 ui-v2 派生：仅聊天态消费折叠偏好，设置路由恒展开设置导航）', () => {
   assert.match(
     sidebar,
-    /:class="\{\s*'sidebar--collapsed':\s*store\.sidebarCollapsed\s*\}"/,
-    '根元素缺 sidebar--collapsed 类绑定',
+    /:class="\['sidebar',\s*\{\s*'sidebar--collapsed':\s*effectiveCollapsed,\s*'sidebar--settings':\s*isConfigRoute\s*\}\]"/,
+    '根元素缺 sidebar--collapsed 类绑定（P4 起为数组形态 + 派生态）',
   );
+  // 派生态语义钉：effectiveCollapsed = !isConfigRoute && store.sidebarCollapsed（进 /config
+  // 自动展开设置导航、返回 / 恢复原折叠态；localStorage 折叠偏好零覆写——写点唯 store.toggle）。
+  assert.match(sidebar, /const effectiveCollapsed = computed\(\(\) => !isConfigRoute\.value && store\.sidebarCollapsed\);/,
+    'AppSidebar 缺 effectiveCollapsed 派生（或派生式漂移）');
 });
 check('T4-A4 折叠窄轨块存在（v-else 形态，位于折叠钮之后）', () => {
   const railIdx = template.indexOf('class="sidebar__rail"');
@@ -156,13 +160,13 @@ check('T4-B4 AppLayout sidebarWidth 赋值点唯一（仅拖拽钳制路径）�
 
 console.log('\n=== T4-C · 折叠态拖宽手柄不可用（结构钉） ===');
 
-check('T4-C1 侧栏拖宽手柄 v-if="!sessionStore.sidebarCollapsed" 门控（折叠即隐藏不可拖）', () => {
+check('T4-C1 侧栏拖宽手柄 v-if="!effectiveCollapsed" 门控（仅聊天折叠态隐藏不可拖；P4 ui-v2 起走路由派生，设置路由恒展开设置导航，手柄照常可用）', () => {
   const handleIdx = layout.indexOf('class="resize-handle resize-handle--sidebar"');
   assert.ok(handleIdx > -1, '未找到侧栏拖宽手柄');
   const lineStart = layout.lastIndexOf('\n', handleIdx) + 1;
   const lineEnd = layout.indexOf('\n', handleIdx);
   const line = layout.slice(lineStart, lineEnd);
-  assert.ok(line.includes('v-if="!sessionStore.sidebarCollapsed"'), '手柄行缺 v-if 折叠门控');
+  assert.ok(line.includes('v-if="!effectiveCollapsed"'), '手柄行缺 v-if 折叠门控（effectiveCollapsed）');
 });
 check('T4-C2 手柄展开态仍可拖（@mousedown="onSidebarResizeStart" 保留）', () => {
   const handleIdx = layout.indexOf('class="resize-handle resize-handle--sidebar"');

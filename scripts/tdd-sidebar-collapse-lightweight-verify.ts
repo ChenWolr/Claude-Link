@@ -461,8 +461,10 @@ check('C-7 按日期分组与 __pinned__ 保持普通不可点击 div（v-else �
 
 console.log('\n=== P1 · HEAD 能力保留清单（L2 结构钉） ===');
 
-check('K-1 48px 整栏收起 rail 保留（sidebar--collapsed / sidebar__rail / 48px 双钉）', () => {
-  assert.ok(sidebar.includes("'sidebar--collapsed': store.sidebarCollapsed"), '根折叠类绑定丢失');
+check('K-1 48px 整栏收起 rail 保留（sidebar--collapsed / sidebar__rail / 48px 双钉；R2 重钉：P4 ui-v2 起根折叠类为派生态 effectiveCollapsed 数组形态，与 tdd-sidebar-collapse-verify T4-A3 同语义）', () => {
+  // R2-F7 重钉：旧字面 "'sidebar--collapsed': store.sidebarCollapsed" 曾被 AppSidebar 注释
+  // 喂绿（守卫失能）；现钉真绑定派生形态，且源码注释已同步去敏（两字面均不得回落进注释）。
+  assert.ok(sidebar.includes("'sidebar--collapsed': effectiveCollapsed"), '根折叠类绑定丢失（P4 ui-v2 起为派生态 effectiveCollapsed，勿直绑 store 原值）');
   assert.ok(template.includes('class="sidebar__rail"'), '折叠窄轨丢失');
   const cssIdx = sidebar.indexOf('.sidebar--collapsed {', sidebar.indexOf('<style'));
   assert.ok(cssIdx > -1, '缺 .sidebar--collapsed 样式块');

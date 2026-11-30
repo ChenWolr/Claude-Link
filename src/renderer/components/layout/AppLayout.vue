@@ -33,6 +33,13 @@ watch(panelForceHidden, (hidden) => { if (!hidden) panelRecalled.value = false; 
 const route = useRoute();
 const isChatRoute = computed(() => route.name === 'chat');
 
+// P4（ui-v2 round-001）：设置路由派生态——/config 时顶栏隐藏、主区切换 ZCode 内嵌舞台、
+// 侧栏展开设置导航。折叠态走派生 effectiveCollapsed（仅在聊天态消费 store 折叠偏好）：
+// 折叠态进 /config 自动完整展开设置导航，返回 / 原样恢复折叠态，全程零 localStorage 折叠
+// 偏好写入（写点唯 session-store.toggleSidebarCollapsed，边界 T9）。
+const isConfigRoute = computed(() => route.name === 'config');
+const effectiveCollapsed = computed(() => !isConfigRoute.value && sessionStore.sidebarCollapsed);
+
 // 可拉伸侧栏宽度（px）。sidebar 默认 240 与原 --sidebar-width 一致；task 默认经 320→340 调整（见下），不再等于 variables.css 的 --task-panel-width: 320px（该变量仅存兜底）。
 const SIDEBAR_MIN = 180;
 const SIDEBAR_MAX = 460;
@@ -118,12 +125,14 @@ onUnmounted(() => {
     :style="{ '--sidebar-width': sidebarWidth + 'px', '--task-panel-width': taskWidth + 'px' }"
   >
     <AppSidebar />
-    <!-- UI13-P4：折叠期间手柄隐藏（v-if 门控，折叠态不可拖宽；sidebarWidth 不被折叠触碰，展开恢复） -->
-    <div v-if="!sessionStore.sidebarCollapsed" class="resize-handle resize-handle--sidebar" @mousedown="onSidebarResizeStart" title="拖动调整侧栏宽度" />
+    <!-- UI13-P4：折叠期间手柄隐藏（v-if 门控，折叠态不可拖宽；sidebarWidth 不被折叠触碰，展开恢复用户此前拖拽宽度）。
+         P4：门控改走派生 effectiveCollapsed——仅聊天折叠态隐藏；设置路由恒展开设置导航，手柄照常可用。 -->
+    <div v-if="!effectiveCollapsed" class="resize-handle resize-handle--sidebar" @mousedown="onSidebarResizeStart" title="拖动调整侧栏宽度" />
 
     <section class="workspace">
-      <AppHeader />
-      <main class="workspace-main">
+      <!-- P4：/config 隐藏顶栏（ZCode 内嵌舞台全高；返回会话由侧栏设置导航首项承担）。 -->
+      <AppHeader v-if="!isConfigRoute" />
+      <main class="workspace-main" :class="{ 'workspace-main--config': isConfigRoute }">
         <slot />
       </main>
     </section>
@@ -174,6 +183,13 @@ onUnmounted(() => {
   flex-direction: column;
   overflow: hidden;
   padding: 0 16px;
+}
+
+/* P4：设置态主区 = ZCode 内嵌舞台底座——panel 底承托圆角 settings-frame，
+   左侧贴侧栏（无边距）、右上留 8px 呼吸（对齐原型 .settings-frame-outer padding）。 */
+.workspace-main--config {
+  background: var(--color-panel);
+  padding: 8px 8px 8px 0;
 }
 
 /* 拖拽手柄：贴在侧栏边缘的窄条，hover 高亮 */
