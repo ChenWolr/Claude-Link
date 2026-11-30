@@ -53,28 +53,34 @@ const webBridge = read('src/renderer/web/web-bridge.ts');
 const commandStore = read('src/renderer/stores/command-store.ts');
 const configPage = read('src/renderer/pages/ConfigPage.vue');
 
-// ── ① config 新字段 skillAutoSync（默认 true，四处落点） ──
-console.log('=== 1) config 字段 skillAutoSync：形状 + defaults + 归一化 + 渲染层默认 ===');
+// ── ① config 字段 skillAutoSync（P6 2026-11-29 ui-v2 同步：自动同步彻底停用，默认 false，
+//    字段保留仅为兼容存量 config.json——旧配置残留 true 亦不触发，见 ② 无条件跳过） ──
+console.log('=== 1) config 字段 skillAutoSync：默认 false（兼容存量保留） + 归一化 + 渲染层默认 ===');
 check('AppConfig 含 skillAutoSync: boolean', /skillAutoSync: boolean;/.test(configTypes));
-check('字段注释写明语义边界（仅控 watcher 变更触发重探 / 关闭后需手动刷新 / 启动初始探测不受影响）',
-  /仅控制 skills 目录 watcher/.test(configTypes) && /启动时初始全局探测[\s\S]{0,80}不受此开关影响/.test(configTypes));
-check('config-manager defaults 含 skillAutoSync: true', configManager.includes('skillAutoSync: true'));
-check('config-manager 读路径归一化 skillAutoSync: config.skillAutoSync ?? true',
-  /skillAutoSync:\s*config\.skillAutoSync\s*\?\?\s*true/.test(configManager));
-check('config-store defaultConfig 含 skillAutoSync: true', configStore.includes('skillAutoSync: true'));
-check('ConfigPage PERSISTED_FIELDS 含 skillAutoSync（走既有自动保存链）',
+check('config-manager 注释写明停用语义（默认 false / 字段仅为兼容存量保留 / 旧配置残留 true 亦不触发）',
+  /自动同步已彻底停用，默认 false/.test(configManager) && /残留 true 亦不触发/.test(configManager));
+check('config-manager defaults 含 skillAutoSync: false', configManager.includes('skillAutoSync: false'));
+check('config-manager 读路径归一化 skillAutoSync: config.skillAutoSync ?? false',
+  /skillAutoSync:\s*config\.skillAutoSync\s*\?\?\s*false/.test(configManager));
+check('config-store defaultConfig 含 skillAutoSync: false', configStore.includes('skillAutoSync: false'));
+check('ConfigPage PERSISTED_FIELDS 含 skillAutoSync（字段兼容存量保留，走既有自动保存链）',
   /'skillOverrides',\s*'skillAutoSync',/.test(configPage));
 
-// ── ② index.ts triggerGlobalProbe 注入回调 skillAutoSync 守卫 ──
-console.log('=== 2) index.ts：watcher 自动同步门（watcher 本体零改动） ===');
-check('triggerGlobalProbe 注入回调含 if (!getConfig().skillAutoSync) return true 守卫（F2：关闭=已处置不重试）',
-  /if \(!getConfig\(\)\.skillAutoSync\) return true;/.test(mainIndex));
-check('守卫位于回调内且在 runGlobalCommandProbe 调用之前（现读配置，拨动即刻生效）',
-  mainIndex.indexOf('!getConfig().skillAutoSync') > -1 &&
-  mainIndex.indexOf('!getConfig().skillAutoSync') < mainIndex.indexOf('triggerGlobalProbe: () => {') + 400);
-check('守卫注释说明启动初始探测与 ensureGlobalCommandProbeFresh 兜底不受门控',
-  /ensureGlobalCommandProbeFresh/.test(mainIndex) && /不受.{0,12}门/.test(mainIndex));
-check('启动初始探测 runGlobalCommandProbe(mainWindow) 仍在守卫回调之外（startGlobalCommandPipeline 直调）',
+// ── ② index.ts triggerGlobalProbe 注入回调（P6 同步：无条件跳过自动重探——不再读开关，
+//    旧 config.json 残留 true 亦不触发；重探仅两条手动/按需通道） ──
+console.log('=== 2) index.ts：watcher 自动同步已取消（triggerGlobalProbe 无条件跳过；watcher 本体零改动） ===');
+check('triggerGlobalProbe 注入回调恒 () => true（无条件跳过，不再读 skillAutoSync——残留 true 亦不触发）',
+  /triggerGlobalProbe:\s*\(\)\s*=>\s*true,/.test(mainIndex));
+check('回调 ±200 字符内零 getConfig().skillAutoSync 读取（读开关即给残留 true 复活口子）',
+  !/getConfig\(\)\.skillAutoSync/.test(mainIndex.slice(
+    Math.max(0, mainIndex.indexOf('triggerGlobalProbe') - 200),
+    mainIndex.indexOf('triggerGlobalProbe') + 200,
+  )));
+check('注释标明「已取消 Skill 自动同步」+ 两条重探通道（设置页手动单作用域刷新 / 会话开启时探测）',
+  /已取消 Skill 自动同步/.test(mainIndex) && /手动单作用域刷新/.test(mainIndex) && /会话开启时探测/.test(mainIndex));
+check('注释说明启动初始探测与 ensureGlobalCommandProbeFresh 兜底不经本回调（保底能力不变）',
+  /ensureGlobalCommandProbeFresh/.test(mainIndex) && /不经本回调/.test(mainIndex));
+check('启动初始探测 runGlobalCommandProbe(mainWindow) 仍在跳过回调之外（startGlobalCommandPipeline 直调）',
   /runGlobalCommandProbe\(mainWindow\);/.test(mainIndex));
 
 // ── ③ sdk-backend.ts 导出 refreshGlobalCommands（绕过节流证据） ──
@@ -203,48 +209,39 @@ check('load() 哨兵回填后同步基线（广播 before 集不因菜单拉取�
 check('resetSkillFreshState action 存在（重进 Skill tab 清零防陈旧徽标常驻）',
   /resetSkillFreshState\(\): void \{[\s\S]{0,200}globalSkillDelta = 0;/.test(commandStore));
 
-// ── ⑥ ConfigPage Skill 页：同步条 + 徽标 + 样式 ──
-console.log('=== 6) ConfigPage：同步条与状态徽标 ===');
-check('同步条仅全局作用域渲染（v-if skillScope.kind === \'global\'）',
-  /v-if="skillScope\.kind === 'global'" class="skill-sync-bar" data-testid="skill-sync-bar"/.test(configPage));
-check('同步条开关绑定 store.config.skillAutoSync（复用既有自动保存链）',
-  configPage.includes('v-model="store.config.skillAutoSync"'));
-check('开关 aria-label「自动同步 Skill 变更」', configPage.includes('aria-label="自动同步 Skill 变更"'));
-// UI13-P8 改钉：监听范围已扩至全部项目目录清单，整句「监听 ~/.claude/skills 与全局工作目录 …」
-// 移除（契约 #2 不再展示）——hint 两态改钉新字面（'目录变化自动重新探测' + '已暂停自动同步'）。
-check('hint 文案随开关分化（目录变化自动重新探测 / 已暂停自动同步需手动刷新）',
-  configPage.includes('目录变化自动重新探测') &&
-  configPage.includes('已暂停自动同步'));
-// UI13-P8 → P2a（2026-11-27 计划 §2.4）改钉：探测中解锁刷新钮（仅随 globalRefreshing 忙态禁用——
-// refreshGlobalCommands 现可中止卡死探针并重启），点击经 handleGlobalSkillRefresh 并发双刷。
-check('「立即刷新」按钮 data-testid="skill-refresh-button"（仅忙态禁用 + 点击接 handleGlobalSkillRefresh）',
-  /data-testid="skill-refresh-button"/.test(configPage) &&
-  /:disabled="commandStore\.globalRefreshing"\s*@click="handleGlobalSkillRefresh"/.test(configPage));
+// ── ⑥ ConfigPage Skill 页（P6 2026-11-29 ui-v2 同步：自动同步控件移除，单作用域手动「刷新」
+//    钮为唯一手动入口；delta 徽标收敛到分组头轻量 z-tag） ──
+console.log('=== 6) ConfigPage：单作用域手动刷新钮与 delta 徽标 ===');
+// 负向钉剥注释（P6 移除说明性注释可提及旧控件名——钉代码面零残留）。
+const cpCodeNoComments = configPage
+  .slice(0, configPage.indexOf('<style'))
+  .replace(/<!--[\s\S]*?-->/g, '')
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/^[ \t]*\/\/.*$/gm, '');
+check('负向钉：自动同步控件零残留（skill-sync-bar / v-model skillAutoSync / aria-label / 两态 hint）',
+  !cpCodeNoComments.includes('skill-sync-bar') &&
+  !cpCodeNoComments.includes('v-model="store.config.skillAutoSync"') &&
+  !cpCodeNoComments.includes('aria-label="自动同步 Skill 变更"') &&
+  !cpCodeNoComments.includes('目录变化自动重新探测') &&
+  !cpCodeNoComments.includes('已暂停自动同步') &&
+  !cpCodeNoComments.includes('已与引擎同步'));
+check('唯一手动刷新钮 data-testid="skill-scope-refresh"（随 activeSkillScopeRefreshing 忙态禁用 + 点击接 handleActiveSkillScopeRefresh）',
+  /data-testid="skill-scope-refresh"/.test(configPage) &&
+  /:disabled="activeSkillScopeRefreshing"[\s\S]{0,700}@click="handleActiveSkillScopeRefresh"/.test(configPage));
+check('handleActiveSkillScopeRefresh 全局分支接 handleGlobalSkillRefresh；项目分支 bypassCache + dir 定向',
+  /skillScope\.value\.kind === 'global'[\s\S]{0,200}handleGlobalSkillRefresh\(\)[\s\S]{0,300}ensureProjectDirs\(\{ bypassCache: true, dir: activeProjectDir\.value\?\.path \}\)/.test(configPage));
 check('handleGlobalSkillRefresh 并发双刷：handler 调 commandStore.refreshGlobal() + ensureProjectDirs({ bypassCache: true })',
   /async function handleGlobalSkillRefresh\(\): Promise<void> \{\s*await Promise\.allSettled\(\[commandStore\.refreshGlobal\(\), ensureProjectDirs\(\{ bypassCache: true \}\)\]\);/.test(configPage));
-check('按钮文案随态切换（刷新中… / 立即刷新）',
-  /commandStore\.globalRefreshing \? '刷新中…' : '立即刷新'/.test(configPage));
-check('自动同步关闭时按钮仍可用（手动通道独立，disabled 不含 skillAutoSync 条件）',
+check('按钮文案随态切换（刷新中… / 刷新）+ busy 未挂 skillAutoSync 条件（手动通道独立）',
+  /activeSkillScopeRefreshing \? '刷新中…' : '刷新'/.test(configPage) &&
   !/disabled="[^"]*skillAutoSync[^"]*"/.test(configPage));
-check('同步条 delta 徽标（v-if globalSkillDelta > 0 → 本次刷新 +N）',
-  /class="skill-sync-bar__delta" v-if="commandStore\.globalSkillDelta > 0"[\s\S]{0,80}本次刷新 \+\{\{ commandStore\.globalSkillDelta \}\}/.test(configPage));
-check('rail「全局 Skill」条目 delta 徽标（skill-md-item__delta）',
-  /v-if="commandStore\.globalSkillDelta > 0" class="skill-md-item__delta">\+\{\{ commandStore\.globalSkillDelta \}\}/.test(configPage));
-check('卡片「新增」徽标仅全局作用域消费（项目作用域卡片不受影响）',
-  /v-if="skillScope\.kind === 'global' && commandStore\.lastAddedSkillNames\.includes\(skill\.name\)"\s*class="skill-card__fresh-badge"/.test(configPage));
-check('新增卡片附 warn 描边 fresh class（skill-card--fresh）',
-  /'skill-card--fresh': skillScope\.kind === 'global' && commandStore\.lastAddedSkillNames\.includes\(skill\.name\)/.test(configPage));
-check('同步条/hint/delta/按钮样式类齐备（.skill-sync-bar{,__label,__hint,__delta,__now}）',
-  ['.skill-sync-bar {', '.skill-sync-bar__label', '.skill-sync-bar__hint', '.skill-sync-bar__delta', '.skill-sync-bar__now']
-    .every((cls) => configPage.includes(cls)));
-check('rail delta 徽标与卡片新增徽标样式（.skill-md-item__delta / .skill-card__fresh-badge / .skill-card--fresh）',
-  configPage.includes('.skill-md-item__delta') && configPage.includes('.skill-card__fresh-badge') && configPage.includes('.skill-card--fresh'));
-check('样式走 warn 系 token（--color-warn / --color-warn-strong，对齐效果图 plan-c-timeline-sync）',
-  /skill-(sync-bar|md-item__delta|card__fresh)[\s\S]{0,400}var\(--color-warn/.test(configPage));
-check('busy 态 svg 旋转（skill-sync-spin 动画）',
-  /skill-sync-bar__now--busy[\s\S]{0,200}animation:\s*skill-sync-spin/.test(configPage));
-check('prefers-reduced-motion 停用旋转（对齐 variables.css :68-75 约定）',
-  /@media \(prefers-reduced-motion: reduce\) \{[\s\S]{0,200}\.skill-sync-bar__now--busy svg \{[\s\S]{0,80}animation:\s*none/.test(configPage));
+check('分组头轻量 +delta 徽标（仅全局作用域且 globalSkillDelta > 0 时示 +N）',
+  /v-if="skillScope\.kind === 'global' && commandStore\.globalSkillDelta > 0"[\s\S]{0,200}\+\{\{ commandStore\.globalSkillDelta \}\}/.test(configPage));
+check('busy 态 svg 旋转（z-refresh-spin 动画）+ prefers-reduced-motion 停用（对齐 variables.css :68-75 约定）',
+  /\.btn-z svg\.z-spin\s*\{[\s\S]{0,120}animation:\s*z-refresh-spin/.test(configPage) &&
+  /@media \(prefers-reduced-motion: reduce\) \{[\s\S]{0,200}\.btn-z svg\.z-spin \{[\s\S]{0,80}animation:\s*none/.test(configPage));
+check('delta/旋转样式走 warn 系 token（--color-warn / --color-warn-strong）',
+  /z-delta-tag\s*\{[\s\S]{0,200}var\(--color-warn/.test(configPage));
 check('重进 Skill tab 清零徽标（watch activeTab skill 分支调 resetSkillFreshState）',
   /if \(tab === 'skill'\) \{ commandStore\.resetSkillFreshState\(\);/.test(configPage));
 

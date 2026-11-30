@@ -12,13 +12,15 @@
 //          命中；位置形态与 MCP managed 说明对齐（双作用域共用 muted 说明段，句在段内文末追加，
 //          非独立横幅/弹层）；「清理失效键」入口（skill-stale-row 条件渲染 + cleanupStaleSkillKeys
 //          接线）不动；
-//   E5-4   skillAutoSync 门控不变 + 手动钮不受门控（负向钉）：
-//            ① 「立即刷新」按钮元素切片（<button …</button> 含 disabled 绑定与 @click）与
-//              command-store refreshGlobal action 切片内零 skillAutoSync 引用；
-//            ② triggerGlobalProbe 的 skillAutoSync 守卫仅存在于 watcher 自动路径——引用
-//              tdd-skill-refresh-verify ② 既有钉（E5-1 spawn 门覆盖），本卷不重复出钉；
-//            ③ 项目级「重新枚举」钉（2026-11-28 编排器裁定孤儿契约钉同步：改钉到 P2a 已落地形态，
-//              非放松/删除断言）：钮传参调 ensureProjectDirs({ bypassCache: true, dir })
+//   E5-4   skillAutoSync 门控不变 + 手动钮不受门控（负向钉；P6 ui-v2 2026-11-29 同步：自动同步
+//          整体移除、唯一单作用域手动「刷新」钮收敛）：
+//            ① 唯一刷新钮（data-testid="skill-scope-refresh"，@click=handleActiveSkillScopeRefresh）
+//              按钮元素切片（<button …</button> 含 disabled 绑定与 @click）与 command-store
+//              refreshGlobal action 切片内零 skillAutoSync 引用；
+//            ② triggerGlobalProbe 的自动同步取消（无条件跳过）——引用 tdd-skill-refresh-verify ②
+//              既有钉（E5-1 spawn 门覆盖），本卷不重复出钉；
+//            ③ 项目级单域刷新钉（P6 同步：分支收敛进 handleActiveSkillScopeRefresh，非放松/删除
+//              断言）：项目分支传参调 ensureProjectDirs({ bypassCache: true, dir })
 //              （穿透坏目录负缓存 + 定向单目录）+ ensureProjectDirs 签名可选 opts 形态 +
 //              preload/ipc 类型面无任何**新增**单目录刷新通道标识（负向钉保留）。
 // RED 预期（未实现树）：E5-3b/c/d（契约句）先红；E5-1/E5-4 为回归/负向钉现状即绿。
@@ -117,15 +119,15 @@ check('E5-3e 「清理失效键」入口不动：skill-stale-row 条件渲染 + 
 
 console.log('=== E5-4 skillAutoSync 门控不变 + 手动钮不受门控 + 单目录刷新不做（负向钉） ===');
 
-check('E5-4① 「立即刷新」按钮元素切片内零 skillAutoSync 引用（disabled 绑定不含门控条件——手动通道独立）', () => {
-  const btn = buttonSlice(configPageSrc, 'data-testid="skill-refresh-button"');
+check('E5-4① 唯一单作用域手动「刷新」钮元素切片内零 skillAutoSync 引用（disabled 绑定不含门控条件——手动通道独立；P6 ui-v2 同步：钮收敛为 data-testid="skill-scope-refresh"）', () => {
+  const btn = buttonSlice(configPageSrc, 'data-testid="skill-scope-refresh"');
   assert.ok(btn.includes(':disabled='), 'disabled 绑定缺失（忙态禁用被移除？）');
-  // P2a 已落地形态（2026-11-28 编排器裁定孤儿契约钉同步，改钉到实现实况、非放松断言）：
-  // @click 接 handleGlobalSkillRefresh 并发双刷包装层——原钉 commandStore.refreshGlobal() 上移至
-  // 包装层，引擎重探保护意图不变。
-  assert.ok(btn.includes('handleGlobalSkillRefresh'), '@click 接线缺失（应接 handleGlobalSkillRefresh 并发双刷包装层）');
+  // P6 ui-v2（2026-11-29）改钉：全局/项目共用唯一刷新钮，@click 接 handleActiveSkillScopeRefresh
+  // 单作用域分发——全局分支调 handleGlobalSkillRefresh 并发双刷包装层，引擎重探保护意图不变。
+  assert.ok(btn.includes('handleActiveSkillScopeRefresh'), '@click 接线缺失（应接 handleActiveSkillScopeRefresh 单作用域分发）');
   assert.ok(!btn.includes('skillAutoSync'), '按钮切片内出现 skillAutoSync（手动钮被挂进门控）');
-  // 并发双刷形态钉：包装层 allSettled 两路独立成败互不拖累（refreshGlobal + ensureProjectDirs({bypassCache:true})）。
+  assert.ok(!configPageSrc.includes('data-testid="skill-refresh-button"'), '旧「立即刷新」钮残留（应收敛到唯一单作用域刷新钮）');
+  // 并发双刷形态钉（全局分支消费）：包装层 allSettled 两路独立成败互不拖累（refreshGlobal + ensureProjectDirs({bypassCache:true})）。
   const wIdx = configPageSrc.indexOf('async function handleGlobalSkillRefresh(): Promise<void> {');
   assert.notEqual(wIdx, -1, 'handleGlobalSkillRefresh 包装层签名未找到（按钮接线目标被移除？）');
   const wSlice = configPageSrc.slice(wIdx, wIdx + 300);
@@ -145,10 +147,15 @@ check('E5-4① refreshGlobal action 切片内零 skillAutoSync 引用（action �
   assert.ok(!actionSlice.includes('skillAutoSync'), 'refreshGlobal action 内出现 skillAutoSync');
 });
 
-check('E5-4③ 「重新枚举」钮传参调 ensureProjectDirs({ bypassCache: true, dir })（P2a 已落地形态：穿透坏目录负缓存 + 定向单目录）', () => {
-  const btn = buttonSlice(configPageSrc, 'data-testid="skill-project-refresh"');
-  assert.ok(btn.includes('@click="ensureProjectDirs({ bypassCache: true, dir: activeProjectDir?.path })"'), '重新枚举钮未按 P2a 形态传参 ensureProjectDirs({ bypassCache: true, dir })');
-  assert.ok(!btn.includes('skillAutoSync'), '重新枚举钮切片内出现 skillAutoSync（手动钮被挂进门控）');
+check('E5-4③ 刷新钮项目分支传参调 ensureProjectDirs({ bypassCache: true, dir })（P6 ui-v2 同步：分支收敛进 handleActiveSkillScopeRefresh，穿透坏目录负缓存 + 定向单目录）', () => {
+  const hAt = configPageSrc.indexOf('async function handleActiveSkillScopeRefresh');
+  assert.notEqual(hAt, -1, 'handleActiveSkillScopeRefresh 分发层签名未找到');
+  const body = configPageSrc.slice(hAt, configPageSrc.indexOf('\n}', hAt));
+  assert.ok(body.includes("kind === 'project'"), '项目分支判定缺失');
+  const pAt = body.indexOf("kind === 'project'");
+  const pBranch = body.slice(pAt, body.indexOf('\n  }', pAt));
+  assert.ok(pBranch.includes('ensureProjectDirs({ bypassCache: true, dir: activeProjectDir.value?.path })'), '项目分支未按 P2a 形态传参 ensureProjectDirs({ bypassCache: true, dir })');
+  assert.ok(!pBranch.includes('skillAutoSync'), '项目分支切片内出现 skillAutoSync（手动钮被挂进门控）');
 });
 
 check('E5-4③ ensureProjectDirs 签名可选 opts 形态（P2a 已落地：opts?: { bypassCache?: boolean; dir?: string }，未新增独立刷新通道）', () => {

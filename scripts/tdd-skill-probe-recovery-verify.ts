@@ -631,35 +631,30 @@ async function main(): Promise<void> {
     const engineReadyBody = engineReadyAt >= 0 ? configPage.slice(engineReadyAt, engineReadyAt + 260) : '';
     if (!(engineReadyBody.includes("s === 'ready'") && engineReadyBody.includes("s === 'empty'"))) sub.push('engineGlobalReady 应判定 ready|empty');
     if (!configPage.includes('mergeGlobalUserSkills(')) sub.push('userSkills 未改调 mergeGlobalUserSkills（磁盘兜底合并）');
-    // 门控字面（J 同步后口径）：统计三卡 / 主列表 / 空态
-    if (!configPage.includes('<div v-if="!isActiveScopePending" class="stat-grid">')) sub.push('统计三卡未改由 !isActiveScopePending 门控（项目级被全局探针遮挡根因）');
-    if (!configPage.includes('v-if="!isActiveScopePending && visibleSkills.length === 0"')) sub.push('空态网格未改由 !isActiveScopePending 门控');
+    // 门控字面（P6 ui-v2 2026-11-29 同步口径）：统计三卡退场；加载占位臂/空态臂 v-if/v-else-if
+    // 互斥链 + 统一列表（isActiveScopePending 门控语义不放松）
+    if (!configPage.includes('v-if="isActiveScopePending"')) sub.push('缺加载占位臂（isActiveScopePending 门控）');
+    if (!configPage.includes('v-else-if="visibleSkills.length === 0"')) sub.push('空态臂未以 v-else-if 挂在加载臂后（加载中闪空态）');
+    if (!configPage.includes('class="z-resource-list"')) sub.push('缺统一列表容器 z-resource-list（空态/列表互斥链尾）');
     const probeGateAt = configPage.indexOf('skill-md-probe');
     if (probeGateAt < 0 || !configPage.slice(probeGateAt - 200, probeGateAt + 200).includes('isActiveScopePending')) {
       sub.push('主列表探测占位未由 isActiveScopePending 门控');
     }
-    // B1：全局刷新解锁（仅忙态禁用）
+    // B1：刷新解锁（P6 同步：唯一单作用域手动刷新钮，仅随刷新在飞忙态禁用；全局分支接
+    // handleGlobalSkillRefresh 并发双刷——refreshGlobalCommands 现可中止卡死探针并重启）
     if (/:disabled="commandStore\.globalRefreshing \|\| skillProbePending"/.test(configPage)) sub.push('刷新按钮仍被 skillProbePending 锁死（探测卡住时无法重试）');
-    if (!/:disabled="commandStore\.globalRefreshing"\s*@click="handleGlobalSkillRefresh"/.test(configPage)) sub.push('刷新按钮应仅随 globalRefreshing 禁用并接 handleGlobalSkillRefresh');
+    if (!/:disabled="activeSkillScopeRefreshing"[\s\S]{0,700}@click="handleActiveSkillScopeRefresh"/.test(configPage)) sub.push('刷新按钮应仅随 activeSkillScopeRefreshing 忙态禁用并接 handleActiveSkillScopeRefresh');
     const hAt = configPage.indexOf('async function handleGlobalSkillRefresh');
     const hBody = hAt >= 0 ? configPage.slice(hAt, hAt + 400) : '';
     if (!hBody.includes('Promise.allSettled([commandStore.refreshGlobal(), ensureProjectDirs({ bypassCache: true })])')) {
       sub.push('handleGlobalSkillRefresh 应 Promise.allSettled 并发双刷（refreshGlobal + bypassCache 重拉磁盘）');
     }
-    // N4 项目级重新枚举：bypassCache + dir + 忙碌态
-    if (!configPage.includes('@click="ensureProjectDirs({ bypassCache: true, dir: activeProjectDir?.path })"')) sub.push('项目级重新枚举未带 bypassCache + dir（坏目录负缓存穿透）');
-    const prAt = configPage.indexOf('data-testid="skill-project-refresh"');
-    const prRegion = prAt >= 0 ? configPage.slice(Math.max(0, prAt - 300), prAt + 300) : '';
-    if (!prRegion || !prRegion.includes(':disabled="projectDirsPending"')) sub.push('项目刷新按钮未随 projectDirsPending 忙态禁用');
-    if (!configPage.includes('枚举中…') || !configPage.includes('重新枚举')) sub.push('缺忙碌态文案切换（枚举中…/重新枚举）');
-    // N6：添加项目目录入口（跨端选择器，严禁 dialog.showOpenDialog）
-    if (!configPage.includes("openFilePicker({ mode: 'directory', title: '添加项目目录以扫描 Skill' })")) sub.push('缺「添加项目目录」入口（fsPickerStore 跨端选择器）');
-    if (/showOpenDialog\s*\(/.test(configPage)) sub.push('严禁 dialog.showOpenDialog 原生对话框调用（Electron 与网页版一致）');
-    if (!configPage.includes('addRecentWorkspace(r.dir)') && !configPage.includes('await window.claudeLink.addRecentWorkspace')) sub.push('选中目录后未写入最近工作区');
-    const addAt = configPage.indexOf('async function onAddSkillProjectDir');
-    const addBody = addAt >= 0 ? configPage.slice(addAt, addAt + 900) : '';
-    if (!addBody.includes('ensureProjectDirs({ bypassCache: true })')) sub.push('添加目录后未以 bypassCache 重拉项目清单');
-    if (!addBody.includes("skillScope.value = { kind: 'project', path: matched.path }")) sub.push('新目录入列后未自动切到该作用域');
+    // N4 项目级单域刷新（P6 同步：分支收敛进 handleActiveSkillScopeRefresh）：bypassCache + dir 定向 + busy finally 复位
+    if (!configPage.includes('ensureProjectDirs({ bypassCache: true, dir: activeProjectDir.value?.path })')) sub.push('项目级单域刷新未带 bypassCache + dir（坏目录负缓存穿透）');
+    const hrAt = configPage.indexOf('async function handleActiveSkillScopeRefresh');
+    const hrBody = hrAt >= 0 ? configPage.slice(hrAt, configPage.indexOf('\n}', hrAt)) : '';
+    if (!hrBody || !hrBody.includes("kind === 'project'")) sub.push('缺单作用域刷新分发项目分支');
+    if (!hrBody || !hrBody.includes('activeSkillScopeRefreshing.value = false') || !/finally\s*\{/.test(hrBody)) sub.push('刷新在飞态未在 finally 复位（异常路径卡死）');
     // P1-2（fix-r1 round-001）：错误条「重试引擎探测」改走 handleGlobalSkillRefresh——原
     // ensureGlobalSnapshot 被 60s 节流与 globalFallback 非空守卫双重封死（探测失败后点击无效）；
     // 函数名保留（tdd-skill-probe-retry ⑦ 接线零破坏）+ 按钮随忙态禁用防重复触发。
@@ -671,15 +666,20 @@ async function main(): Promise<void> {
     const retryBtnRegion = retryBtnAt >= 0 ? configPage.slice(Math.max(0, retryBtnAt - 500), retryBtnAt + 300) : '';
     if (!retryBtnRegion.includes('@click="retryGlobalSnapshot"')) sub.push('「重试引擎探测」按钮缺 @click=retryGlobalSnapshot（P1-2 接线回归）');
     if (!retryBtnRegion.includes(':disabled="commandStore.globalRefreshing"')) sub.push('「重试引擎探测」按钮缺忙态 :disabled（刷新中重复触发，P1-2）');
-    // P2-2（fix-r1 round-001）：select 受控 :value 绑定 + 移除 option 多余 :selected（下拉选择一次
-    // 后控件回显与 rail/幽灵回退脱节的根因）。锚点取 class 属性（模板 select 标签为多行属性形态）。
-    const selAt = configPage.indexOf('class="skill-scope-select"');
-    const selRegion = selAt >= 0 ? configPage.slice(selAt, selAt + 800) : '';
-    if (!selRegion) sub.push('缺 skill-scope-select（P2-2）');
+    // P2-2（fix-r1 round-001 → P6 ui-v2 2026-11-29 同步）：作用域切换控件受控回显——原生 select
+    // 随总览卡退场，改自绘 z-scope-trigger/z-scope-menu 下拉：当前作用域名/路径由 skillScope+
+    // activeProjectDir 派生（受控回显），幽灵回退/未入列态显示「…」占位不串行。
+    const selAt = configPage.indexOf('class="z-scope-trigger"');
+    const selRegion = selAt >= 0 ? configPage.slice(selAt, selAt + 1200) : '';
+    if (!selRegion) sub.push('缺 z-scope-trigger（P2-2 受控作用域下拉）');
     else {
-      if (!selRegion.includes(`:value="skillScope.kind === 'global' ? '__global__' : (activeProjectDir?.path ?? '__global__')"`)) sub.push('select 未受控绑定 :value（下拉一次后与 rail/回退脱节，P2-2）');
-      if (/selected=/.test(selRegion)) sub.push('option 仍带 :selected（受控 :value 下多余且致回显脱节，P2-2）');
+      if (!selRegion.includes("skillScope.kind === 'global' ? '~/.claude/skills' : activeProjectDir?.name ?? '…'")) sub.push('下拉未受控派生当前作用域显示（回显与幽灵回退脱节，P2-2）');
+      if (/<select/.test(selRegion)) sub.push('作用域控件退回原生 select（P6 应为自绘 z-scope-menu）');
     }
+    // P6 负向钉：添加目录入口整体移除（P6 指令：删 onAddSkillProjectDir 与两个添加目录按钮）。
+    if (configPage.includes('onAddSkillProjectDir')) sub.push('onAddSkillProjectDir 残留（P6 应删除）');
+    if (configPage.includes('添加项目目录以扫描 Skill')) sub.push('添加目录选择器入口残留（P6 应删除）');
+    if (/showOpenDialog\s*\(/.test(configPage)) sub.push('严禁 dialog.showOpenDialog 原生对话框调用（Electron 与网页版一致）');
     // P2-3（fix-r1 round-001）：userSkillsDisk 写入移入非超时 else 分支（超时拍不得清空磁盘直读卡片）。
     const ensAt2 = configPage.indexOf('async function ensureProjectDirs');
     const ensBody2 = ensAt2 >= 0 ? configPage.slice(ensAt2, ensAt2 + 1500) : '';
@@ -688,29 +688,16 @@ async function main(): Promise<void> {
     const diskWriteAt = ensBody2.indexOf('userSkillsDisk.value = r.userSkillsDisk;');
     if (ifToAt < 0 || elseToAt < 0 || diskWriteAt < 0) sub.push('ensureProjectDirs 超时分支/磁盘写入结构缺失（P2-3）');
     else if (diskWriteAt < elseToAt) sub.push('userSkillsDisk 写入仍在超时判定之前（超时拍清空磁盘直读卡片，P2-3）');
-    // P3-5（fix-r1 round-001）：添加目录失败兜底 + 修正 else 文案（collectSkillProjectDirs 收录
-    // 无 skill 目录；R3-F2/M-A-3 修正归因：addRecentWorkspace 置顶保留 + mergeProjectDirs 无上限
-    // 裁剪，「超展示上限」对刚添加目录不可达——满 12 条顶出的是最早条目，新目录始终可见）。
-    const addFnAt2 = configPage.indexOf('async function onAddSkillProjectDir');
-    // 窗宽 1600（fix-r3 round-003 A-备-1：原 1200 实测余量仅 ~117 字符，防函数头部再插入 ≥119 字符时误红；锚点与断言不动）。
-    const addFnBody2 = addFnAt2 >= 0 ? configPage.slice(addFnAt2, addFnAt2 + 1600) : '';
-    if (!addFnBody2.includes('try {') || !addFnBody2.includes('catch (')) sub.push('onAddSkillProjectDir 缺 try/catch 失败兜底（P3-5）');
-    if (!addFnBody2.includes('已加入工作区列表，但未在当前项目清单中加载（可能目录不可访问）')) sub.push('else 分支提示文案与收录语义不符（P3-5/R3-F2 归因修正）');
-    if (addFnBody2.includes('超过展示上限')) sub.push('toast 保留对刚添加目录不可达的「超展示上限」归因（R3-F2/M-A-3 回归）');
-    // A-M1（fix-r2 round-002）：ensureProjectDirs 返回值化——代际守卫丢弃过期载荷时 return false；
-    // onAddSkillProjectDir 接收返回值，false 走中性文案（不再把竞态让位误归因「不可访问/超上限」）
-    // 并跳过作用域切换（载荷未落，切换无意义）；landed=true 的未命中路 P3-5 文案保持（上方钉）。
+    // P3-5/A-M1 添加目录链（P6 ui-v2 2026-11-29 同步：添加目录入口随 P6 整体移除，链路钉收口为
+    // 负向钉「函数不残留」；ensureProjectDirs 返回值化与代卫 return false 语义仍在（A-M1 数据面））。
+    if (configPage.includes('async function onAddSkillProjectDir')) sub.push('onAddSkillProjectDir 函数残留（P6 应删除）');
+    // A-M1（fix-r2 round-002）：ensureProjectDirs 返回值化——代际守卫丢弃过期载荷时 return false
+    // （数据面保留；消费方随添加目录链移除改由分发层 landed 语义承担）。
     if (!/async function ensureProjectDirs\(opts\?: \{ bypassCache\?: boolean; dir\?: string \}\): Promise<boolean>/.test(configPage)) {
       sub.push('ensureProjectDirs 签名未改返 Promise<boolean>（A-M1）');
     }
     if (!configPage.includes('if (requestId !== projectDirsRequestId) return false;')) {
       sub.push('代际守卫丢弃分支未 return false（A-M1 discarded 判定）');
-    }
-    if (!configPage.includes('landed = await ensureProjectDirs({ bypassCache: true })')) {
-      sub.push('onAddSkillProjectDir 未接收 ensureProjectDirs 返回值（A-M1 接线）');
-    }
-    if (!configPage.includes("showToast('已加入工作区列表，清单刷新中，请稍后查看')")) {
-      sub.push('缺代际丢弃中性文案 toast（A-M1）');
     }
     // P3-3 模板面（fix-r1 round-001）：skill-card v-for :key 改 composite（同名双卡 :key 碰撞）。
     if (!configPage.includes(':key="`${skillKey(skill)}::${skill.name}`"')) sub.push('skill-card v-for :key 未改 `${skillKey(skill)}::${skill.name}` composite 键（P3-3）');
@@ -718,12 +705,13 @@ async function main(): Promise<void> {
     if (vforAt >= 0 && configPage.slice(vforAt, vforAt + 400).includes(':key="skill.name"')) sub.push('v-for 仍用 :key="skill.name"（P3-3 回归）');
     // C2：作用域代际守卫仍在（快枚举不被慢枚举回踩）
     if (!/requestId\s*!==\s*projectDirsRequestId/.test(configPage)) sub.push('缺项目目录请求代际守卫（P2a-C2 既有防线回归）');
-    // 状态提示条四层徽标
-    if (!configPage.includes('已与引擎同步 ·')) sub.push('缺「已与引擎同步 · HH:mm:ss」徽标');
+    // 状态提示条分层（P6 ui-v2 同步：「已与引擎同步」徽标随自动同步面移除；磁盘直读/引擎探测
+    // 占位/degraded 重试三层保留——正常态零噪音）
     if (!configPage.includes('本地磁盘直读（引擎后台同步中…）')) sub.push('缺「本地磁盘直读（引擎后台同步中…）」层');
     if (!configPage.includes('正在从 Claude Code 引擎探测全局 Skill…')) sub.push('缺「正在从 Claude Code 引擎探测全局 Skill…」层');
     if (!configPage.includes('重试引擎探测')) sub.push('error/degraded 态缺醒目「重试引擎探测」按钮');
-    check('⑦', 'P2a-N4/B1/N6/C2 + P2b：isActiveScopePending 解耦 / 刷新解锁 / 添加目录入口 / 四层状态徽标 / 代际守卫', sub.length === 0, sub.join('; '));
+    if (configPage.includes('已与引擎同步')) sub.push('「已与引擎同步」徽标残留（P6 应移除）');
+    check('⑦', 'P2a-N4/B1/N6/C2 + P2b（P6 同步）：isActiveScopePending 解耦 / 单作用域刷新解锁 / 添加目录移除负向钉 / 状态条分层 / 代际守卫', sub.length === 0, sub.join('; '));
   }
 
   // ── 组8 P2b-N1/B1/E1：方案 C 视觉契约 ──
@@ -733,54 +721,46 @@ async function main(): Promise<void> {
     // N1：零硬编码紫色 + 新样式语义变量
     if (configPage.includes('#7C5CFC') || configPage.includes('#5F3DC4')) sub.push('Skill 页仍存在硬编码项目紫 #7C5CFC/#5F3DC4（须统一语义变量）');
     if (!configPage.includes('var(--color-info-strong)')) sub.push('项目作用域色未统一到语义变量 var(--color-info-strong)');
-    const ovAt = configPage.indexOf('.skill-overview-card {');
-    const ovBody = ovAt >= 0 ? configPage.slice(ovAt, ovAt + 320) : '';
-    if (!ovBody) sub.push('缺 .skill-overview-card 总览卡样式');
+    // P6 ui-v2（2026-11-29）视觉契约改钉：总览卡/3 列网格/卡片家族随 ZCode 单栏统一退场，
+    // 改钉 z-resource-list 圆角容器 + z-row-item 行 hover + z-item-ico 图标章（原型 1:1）。
+    const listAt = configPage.indexOf('.z-resource-list {');
+    const listBody = listAt >= 0 ? configPage.slice(listAt, listAt + 320) : '';
+    if (!listBody) sub.push('缺 .z-resource-list 列表容器样式');
     else {
-      if (!ovBody.includes('border-radius: 16px')) sub.push('总览卡 border-radius 应为 16px（方案 C）');
-      if (!ovBody.includes('var(--color-panel)')) sub.push('总览卡背景应为 var(--color-panel)');
-      if (!ovBody.includes('var(--color-border)')) sub.push('总览卡描边应为 var(--color-border)');
+      if (!listBody.includes('border-radius: 12px')) sub.push('列表容器 border-radius 应为 12px（ZCode 原型）');
+      if (!listBody.includes('var(--color-panel)')) sub.push('列表容器背景应为 var(--color-panel)');
+      if (!listBody.includes('var(--color-border)')) sub.push('列表容器描边应为 var(--color-border)');
     }
-    // P3-4（fix-r1 round-001）：总览卡内同步条 flex-wrap: wrap（1050–1200px 关自动同步长提示撑破右栏根因）。
-    const obBarAt = configPage.indexOf('.skill-overview-card .skill-sync-bar');
-    const obBarBody = obBarAt >= 0 ? configPage.slice(obBarAt, obBarAt + 300) : '';
-    if (!obBarBody) sub.push('缺 .skill-overview-card .skill-sync-bar 覆盖样式（P3-4）');
+    const rowAt = configPage.indexOf('.z-row-item {');
+    const rowBody = rowAt >= 0 ? configPage.slice(rowAt, rowAt + 420) : '';
+    if (!rowBody) sub.push('缺 .z-row-item 行样式');
     else {
-      if (!obBarBody.includes('flex-wrap: wrap')) sub.push('.skill-overview-card .skill-sync-bar 未改 flex-wrap: wrap（P3-4）');
-      if (obBarBody.includes('nowrap')) sub.push('.skill-overview-card .skill-sync-bar 仍 nowrap（P3-4 回归）');
+      if (!rowBody.includes('grid-template-columns: auto minmax(0, 1fr) auto')) sub.push('行布局应为三列 grid（图标/主体/开关，原型 1:1）');
+      if (!rowBody.includes('border-top: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent)')) sub.push('行间分隔线形态漂移');
     }
-    const gridAt = configPage.indexOf('.skill-grid {');
-    const gridBody = gridAt >= 0 ? configPage.slice(gridAt, gridAt + 200) : '';
-    if (!gridBody.includes('grid-template-columns: repeat(3, minmax(0, 1fr))')) sub.push('卡片网格应 3 列 repeat(3, minmax(0, 1fr))（中屏 2 列/窄屏 1 列）');
-    if (!/\.skill-grid\s*\{[\s\S]{0,220}\}\s*@media[\s\S]{0,300}repeat\(2, minmax\(0, 1fr\)\)/.test(configPage)) sub.push('缺中屏 2 列断点');
-    const monoAt = configPage.indexOf('.skill-card__monogram {');
-    const monoBody = monoAt >= 0 ? configPage.slice(monoAt, monoAt + 320) : '';
-    if (!monoBody) sub.push('缺 34×34 首字母软底图标章样式（skill-card__monogram）');
+    if (!/\.z-row-item:hover\s*\{[\s\S]{0,160}background:\s*color-mix\(in srgb, var\(--color-panel-soft\) 75%, transparent\)/.test(configPage)) sub.push('缺行 hover 轻底色反馈（原型 .z-row-item:hover 1:1）');
+    const icoAt = configPage.indexOf('.z-item-ico {');
+    const icoBody = icoAt >= 0 ? configPage.slice(icoAt, icoAt + 420) : '';
+    if (!icoBody) sub.push('缺 36×36 行首图标章样式（z-item-ico，原 monogram 对应物）');
     else {
-      if (!monoBody.includes('width: 34px') || !monoBody.includes('height: 34px')) sub.push('首字母章应为 34×34px（方案 C）');
-      if (!monoBody.includes('var(--color-accent)') || !monoBody.includes('var(--color-accent-strong)')) sub.push('首字母章配色应走 accent 语义变量');
+      if (!icoBody.includes('width: 2.25rem') || !icoBody.includes('height: 2.25rem')) sub.push('图标章应为 36×36px（ZCode 原型）');
+      if (!icoBody.includes('var(--color-panel-soft)') || !icoBody.includes('var(--color-border)')) sub.push('图标章配色应走语义变量');
     }
-    const cardAt = configPage.indexOf('.skill-card {');
-    const cardBody = cardAt >= 0 ? configPage.slice(cardAt, cardAt + 420) : '';
-    if (!cardBody.includes('border-radius: 14px')) sub.push('单卡 border-radius 应为 14px（方案 C）');
-    if (!/\.skill-card:hover[\s\S]{0,200}transform: translateY\(-2px\)/.test(configPage)) sub.push('缺悬停轻抬升（translateY(-2px) + 阴影）');
     // B1：reduced-motion 停动效 + 原生可聚焦控件
-    const rmAt = configPage.indexOf('@media (prefers-reduced-motion: reduce)');
     const rmCount = configPage.split('@media (prefers-reduced-motion: reduce)').length - 1;
-    const rmBody = rmAt >= 0 ? configPage.slice(configPage.indexOf('@media (prefers-reduced-motion: reduce)', configPage.indexOf('.skill-card:hover')) , configPage.indexOf('.skill-card:hover') + 1200) : '';
-    if (!(rmCount >= 2 && rmBody.includes('.skill-card:hover') && rmBody.includes('transform: none'))) sub.push('prefers-reduced-motion 下未停用卡面抬升（P2b-B1）');
-    if (!/@media \(prefers-reduced-motion: reduce\) \{[\s\S]{0,200}\.skill-sync-bar__now--busy svg \{[\s\S]{0,80}animation:\s*none/.test(configPage)) sub.push('prefers-reduced-motion 下未停用刷新旋转（既有契约回归）');
-    for (const ctrl of ['data-testid="skill-refresh-button"', 'data-testid="skill-project-refresh"', 'class="skill-scope-select"', 'skill-md-rail__add']) {
+    if (rmCount < 1) sub.push('缺 prefers-reduced-motion 停转块（P2b-B1）');
+    if (!/@media \(prefers-reduced-motion: reduce\) \{[\s\S]{0,200}\.btn-z svg\.z-spin \{[\s\S]{0,80}animation:\s*none/.test(configPage)) sub.push('prefers-reduced-motion 下未停用刷新旋转（既有契约回归）');
+    for (const ctrl of ['data-testid="skill-scope-refresh"', 'data-testid="skill-scope-trigger"', 'data-testid="skill-search"', "'z-scope-opt'"]) {
       if (!configPage.includes(ctrl)) sub.push(`缺可聚焦交互控件：${ctrl}`);
     }
     if (!configPage.includes('aria-label="切换 Skill 作用域"')) sub.push('作用域下拉缺 aria-label（键盘可达性）');
-    // E1：长名/长描述防溢出
-    const titleAt = configPage.indexOf('.skill-card__title {');
-    const titleBody = titleAt >= 0 ? configPage.slice(titleAt, titleAt + 160) : '';
-    if (!titleBody.includes('min-width: 0')) sub.push('卡片标题列缺 min-width: 0（长名挤出开关视口，P2b-E1）');
-    if (!/\.skill-card__name\s*\{[\s\S]{0,220}(word-break|overflow-wrap)/.test(configPage)) sub.push('卡片名缺长词断行（word-break/overflow-wrap）');
-    if (!/\.skill-card__desc\s*\{[\s\S]{0,320}-webkit-line-clamp:\s*3/.test(configPage)) sub.push('卡片描述应 3 行省略（方案 C 中部 2–3 行）');
-    check('⑧', 'P2b-N1/B1/E1：零硬编码紫/语义 token/总览卡 16px/3 列网格/34px 章/14px 卡/reduced-motion/防溢出', sub.length === 0, sub.join('; '));
+    // E1：长名/长描述防溢出（P6 同步：卡片列 → 行主体列）
+    const bodyAt = configPage.indexOf('.z-item-body {');
+    const bodyStyle = bodyAt >= 0 ? configPage.slice(bodyAt, bodyAt + 160) : '';
+    if (!bodyStyle.includes('min-width: 0')) sub.push('行主体列缺 min-width: 0（长名挤出开关视口，P2b-E1）');
+    if (!/\.z-item-name\s*\{[\s\S]{0,260}(word-break|overflow-wrap)/.test(configPage)) sub.push('行名缺长词断行（word-break/overflow-wrap）');
+    if (!/\.z-item-desc\s*\{[\s\S]{0,260}text-overflow:\s*ellipsis/.test(configPage)) sub.push('行描述应单行省略（ZCode 原型 z-item-desc）');
+    check('⑧', 'P2b-N1/B1/E1（P6 同步）：零硬编码紫/语义 token/z-resource-list 12px 容器/z-row-item 三列 grid/行 hover/36px 章/reduced-motion/防溢出', sub.length === 0, sub.join('; '));
   }
 
   // ── 组9 IPC 总量与 Git 通道红线（Wave 2 P4b 已实施——原「P4b 前」交接钉同步为「P4b 后」形态）──

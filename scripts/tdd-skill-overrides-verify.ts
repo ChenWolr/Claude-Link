@@ -404,15 +404,18 @@ console.log('\n=== 组3 源形契约（regex 源码检查） ===');
     [transientOk ? '' : '暂态分支缺过滤调用（RED 预期）', backfillOk ? '' : '回填分支不应含过滤调用'].filter(Boolean).join('; '));
 }
 
-// ⑮【B2* 改写】ConfigPage.vue：TabId 含 'skill' / data-testid / PERSISTED_FIELDS / !== 'off' 绑定
+// ⑮【B2* 改写 → P6 ui-v2 2026-11-29 同步】ConfigPage.vue：TabId 单源含 'skill'（P4 起白名单
+// 收敛 use-settings-nav-bridge.SETTINGS_TAB_IDS）/ data-testid / PERSISTED_FIELDS / !== 'off' 绑定
 {
   const src = readRel('src/renderer/pages/ConfigPage.vue');
+  const bridgeSrc = readRel('src/renderer/composables/use-settings-nav-bridge.ts');
   const sub: string[] = [];
-  if (!/type TabId\s*=\s*[^;\n]*'skill'/.test(src)) sub.push("TabId 联合类型缺 'skill'");
+  if (!/type TabId\s*=\s*SettingsTabId;/.test(src)) sub.push('TabId 未单源化 SettingsTabId（P4 形态）');
+  if (!bridgeSrc.includes("'skill'")) sub.push("SETTINGS_TAB_IDS 白名单缺 'skill'（use-settings-nav-bridge 单源）");
   if (!src.includes('data-testid="skill-manage-section"')) sub.push('缺 data-testid="skill-manage-section"');
   if (!/PERSISTED_FIELDS\s*=\s*\[[\s\S]{0,800}?'skillOverrides'/.test(src)) sub.push("PERSISTED_FIELDS 数组缺 'skillOverrides'");
   if (!src.includes("!== 'off'")) sub.push("缺开关绑定形态 !== 'off'（启用语义 checked = 未禁用）");
-  check('⑮', "ConfigPage.vue：TabId 含 'skill'；skill-manage-section testid；PERSISTED_FIELDS 含 skillOverrides；开关绑定 !== 'off'",
+  check('⑮', "ConfigPage.vue：TabId=SettingsTabId（含 'skill' 白名单单源）；skill-manage-section testid；PERSISTED_FIELDS 含 skillOverrides；开关绑定 !== 'off'",
     sub.length === 0, sub.join('; ') + (sub.length ? '（RED 预期）' : ''));
 }
 
@@ -511,23 +514,28 @@ console.log('\n=== S2 review P2 修复源形契约（load() 现值过滤 / 回�
      afterTransientElse ? '' : '回填语句不在暂态 if/else 收口之后（仍在暂态分支内）'].filter(Boolean).join('; '));
 }
 
-// ㉑【S2-P2-2】ConfigPage.vue：状态链补 loading 分支（null 与 loading 同占位「正在探测」），
-// 统计三卡与空态网格在「探测中」不渲染（0/0/0 + 「当前筛选下无匹配的 Skill」误导空态修复）。
+// ㉑【S2-P2-2 → P6 ui-v2 2026-11-29 同步】ConfigPage.vue：状态链 loading 分支（null 与 loading
+// 同占位「正在探测」）；加载占位臂与空态臂 v-if/v-else-if 互斥链（加载/刷新进行中绝不闪空态；
+// 统计三卡随 P6 ZCode 单栏重构移除——误导空态防护由互斥链承担，门控语义不放松）。
 {
   const src = readRel('src/renderer/pages/ConfigPage.vue');
   const pendingComputedOk = src.includes('const skillProbePending = computed')
     && /const skillProbePending = computed[\s\S]{0,200}?status === 'loading'/.test(src);
   const armOk = src.includes('v-if="skillProbePending"');
-  // P2a（2026-11-27 计划 §2.4）改钉：统计三卡与空态网格改由 !isActiveScopePending 门控——项目级
-  // 作用域永不被全局探针遮挡（skillProbePending 保留为全局探针自身状态表述 + 全局状态条检查）。
-  const statOk = src.includes('<div v-if="!isActiveScopePending" class="stat-grid">');
-  const emptyOk = src.includes('v-if="!isActiveScopePending && visibleSkills.length === 0"');
-  check('㉑', "ConfigPage 状态链含 loading（skillProbePending：null||loading 同占位）；统计三卡与空态网格排除「当前作用域等待中」（isActiveScopePending）",
-    pendingComputedOk && armOk && statOk && emptyOk,
+  const loadOk = src.includes('v-if="isActiveScopePending"');
+  const emptyOk = src.includes('v-else-if="visibleSkills.length === 0"');
+  const listOk = src.includes('class="z-resource-list"');
+  const loadAt = src.indexOf('v-if="isActiveScopePending"');
+  const emptyAt = src.indexOf('v-else-if="visibleSkills.length === 0"');
+  const orderOk = loadAt > -1 && emptyAt > loadAt;
+  check('㉑', "ConfigPage 状态链含 loading（skillProbePending：null||loading 同占位）；加载占位臂（isActiveScopePending）与空态臂 v-else-if 互斥、空态在列表前（统计三卡已随 P6 移除）",
+    pendingComputedOk && armOk && loadOk && emptyOk && listOk && orderOk,
     [pendingComputedOk ? '' : "缺 skillProbePending computed（含 status === 'loading' 判定）",
      armOk ? '' : '状态条占位臂未改用 skillProbePending',
-     statOk ? '' : '统计三卡未排除「作用域等待中」（isActiveScopePending）',
-     emptyOk ? '' : '空态网格未排除「作用域等待中」（isActiveScopePending）'].filter(Boolean).join('; '));
+     loadOk ? '' : '缺加载占位臂（isActiveScopePending）',
+     emptyOk ? '' : '空态臂未以 v-else-if 挂在加载臂后（加载中闪空态）',
+     listOk ? '' : '缺统一列表容器 z-resource-list',
+     orderOk ? '' : '空态臂未在加载臂之后（链序漂移）'].filter(Boolean).join('; '));
 }
 
 // ── 冷启动自愈正式化源形契约（组3 风格，㉒㉓㉔）─────────────────────────────

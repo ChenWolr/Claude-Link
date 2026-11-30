@@ -2,10 +2,16 @@
 // UI13-P8「Skill 每项目刷新与目录监听」契约脚本（docs/plans/2026-11-14-ui13-batch/03-test-cases.md
 // P8 节 T8-A~M 转写；实现细节见 01-impl-details.md P8 节 A/B/C/D/E 五段；R7 裁决：广播不受
 // skillAutoSync 门控、重探受门控）。
+// 口径收口（P6 ui-v2，2026-11-30 round-001 D15 = R3 P3-1 方案 A）：项目 A 刷新 = 零全局 CLI
+// 探测 + A 目录负缓存单键清；「不触项目 B 枚举」仅在渲染层接线语义成立——IO 层载荷全表只读
+// 刷新为 SKILL_PROJECT_DIRS_GET 回路前既有语义（逐目录正缓存列为后续独立任务）。本同步仅注释
+// 级，断言本体零改动。
 // 用例→断言映射：
 //   T8-A   全局刷新回归门：spawn npx tsx scripts/tdd-skill-refresh-verify.ts 退出码 0；
-//   T8-B   项目作用域刷新按钮：data-testid="skill-project-refresh" + :disabled + @click 接线（结构钉）；
-//   T8-C   整句提示清零：负向钉「监听 ~/.claude/skills 与全局工作目录 …」零命中 + 新 hint 两态字面（结构钉）；
+//   T8-B   项目作用域刷新通道（P6 ui-v2 2026-11-29 同步：自动同步移除后收敛为唯一单作用域手动
+//          「刷新」钮 data-testid="skill-scope-refresh"，项目分支在 handleActiveSkillScopeRefresh 内
+//          ensureProjectDirs({ bypassCache: true, dir }) 定向单目录）；
+//   T8-C   整句提示清零（P6 同步：两态 hint 负向钉化——自动同步 UI 整体移除，文案回潮即假承诺）；
 //   T8-D   清单三源 ∪ 且 ≤20：镜像纯逻辑直测（normalizeDirKey/mergeProjectDirs 真函数 + >20 夹具
 //          截断、去重、默认目录必含）+ handler / index.ts 注入侧结构钉；
 //   T8-E   会话 distinct 工作目录源：session-repo listRecentWorkingDirs SQL 文本提取 → 内存
@@ -16,8 +22,8 @@
 //          T8-F-3（UI13 批评审 P2-D）增量挂载：refreshFingerprints 比对本次 roots vs 已挂载
 //          集合——新增根增量挂载、消失根关闭句柄（结构钉：roots 差集 → mountRoot/close 字面
 //          + 误导注释「mountAll 自然覆盖新根」清零）；
-//   T8-G   门控切分：index.ts 广播调用不在 skillAutoSync 门内 + triggerGlobalProbe 既有守卫在位
-//          + watcher queueProbe 处广播（R7：广播不受门控）；
+//   T8-G   门控切分（P6 同步：自动同步已取消——triggerGlobalProbe 无条件跳过自动重探，广播照常
+//          不受门控 + watcher queueProbe 处广播）；
 //   T8-H   tab 活跃自动重拉：ConfigPage 订阅注册 + tab 守卫 + 重拉调用三链 + 卸载反注册（结构钉）；
 //   T8-I   网页端同广播：ipc 常量 + preload 接口/实现 + WEB_CHANNEL_TABLE 两键（结构钉；
 //          键集对等全量校验由 tdd-web-access-wiring-verify §11.2 承担）；
@@ -141,28 +147,33 @@ check('T8-A npx tsx scripts/tdd-skill-refresh-verify.ts 退出码 0（立即刷�
   spawnAssert('scripts/tdd-skill-refresh-verify.ts');
 });
 
-console.log('\n=== T8-B 项目作用域刷新按钮（结构钉） ===');
-check('T8-B data-testid="skill-project-refresh" 按钮存在 + 项目作用域条件 + 忙态禁用 + @click=ensureProjectDirs 接线', () => {
-  assert.ok(configPageSrc.includes('data-testid="skill-project-refresh"'), '缺 data-testid="skill-project-refresh"（项目作用域无手动刷新→新自建 skill 不进 tab 就看不到）');
-  const btnAt = configPageSrc.indexOf('data-testid="skill-project-refresh"');
-  const btnRegion = configPageSrc.slice(Math.max(0, btnAt - 300), btnAt + 300);
-  assert.ok(/v-if="skillScope\.kind === 'project'"/.test(btnRegion) || /v-else-if="skillScope\.kind === 'project'"/.test(btnRegion),
-    '按钮渲染条件应绑项目作用域（skillScope.kind === \'project\'）');
-  assert.ok(btnRegion.includes(':disabled="projectDirsPending"'), '按钮应随 projectDirsPending 忙态禁用');
-  // P2a（2026-11-27 计划 §2.4）改钉：重新枚举穿透坏目录负缓存（bypassCache: true + dir 定向）。
-  assert.ok(btnRegion.includes('@click="ensureProjectDirs({ bypassCache: true'), '按钮应接线 @click="ensureProjectDirs({ bypassCache: true, ... })"（穿透坏目录缓存=重新枚举）');
-  assert.ok(btnRegion.includes('重新枚举'), '按钮文案应为「重新枚举」');
-  assert.ok(btnRegion.includes('title="重新枚举项目 Skill 清单"'), '按钮应有 title 说明');
+console.log('\n=== T8-B 项目作用域刷新通道（P6 ui-v2 同步：唯一单作用域手动「刷新」钮，项目分支定向单目录） ===');
+check('T8-B data-testid="skill-scope-refresh" 唯一刷新钮 + 忙态禁用 + @click=handleActiveSkillScopeRefresh + 项目分支 bypassCache+dir 定向接线', () => {
+  assert.ok(configPageSrc.includes('data-testid="skill-scope-refresh"'), '缺 data-testid="skill-scope-refresh"（项目作用域无手动刷新→新自建 skill 不进 tab 就看不到）');
+  assert.ok((configPageSrc.match(/data-testid="skill-scope-refresh"/g) ?? []).length === 1, '刷新钮应恰 1 处（单作用域唯一手动入口）');
+  const btnAt = configPageSrc.indexOf('data-testid="skill-scope-refresh"');
+  const btnRegion = configPageSrc.slice(Math.max(0, btnAt - 300), btnAt + 700);
+  assert.ok(btnRegion.includes(':disabled="activeSkillScopeRefreshing"'), '按钮应随刷新在飞忙态禁用');
+  assert.ok(btnRegion.includes('@click="handleActiveSkillScopeRefresh"'), '按钮应接 handleActiveSkillScopeRefresh 单作用域分发');
+  // P6 改钉：项目分支收敛进 handleActiveSkillScopeRefresh——ensureProjectDirs({ bypassCache: true, dir })
+  // 定向单目录（穿透坏目录负缓存单键清；IO 层全表只读枚举口径见头注「口径收口」段）。
+  const hAt = configPageSrc.indexOf('async function handleActiveSkillScopeRefresh');
+  const hBody = configPageSrc.slice(hAt, configPageSrc.indexOf('\n}', hAt));
+  assert.ok(hBody.includes("kind === 'project'"), '项目分支判定缺失');
+  assert.ok(hBody.includes('ensureProjectDirs({ bypassCache: true, dir: activeProjectDir.value?.path })'),
+    '项目分支应定向 ensureProjectDirs({ bypassCache: true, dir })（穿透坏目录缓存=单域重枚举）');
+  assert.ok(!configPageSrc.includes('data-testid="skill-project-refresh"'), '旧项目独立刷新钮残留（应收敛到唯一单作用域刷新钮）');
 });
 
-console.log('\n=== T8-C 整句提示清零（负向钉 + 新 hint 两态） ===');
-check('T8-C 模板不再含「监听 ~/.claude/skills 与全局工作目录 .claude/skills，变化自动重新探测」整句；hint 两态新文案在位', () => {
+console.log('\n=== T8-C 整句提示清零（P6 ui-v2 同步：自动同步 UI 整体移除，两态 hint 负向钉化） ===');
+check('T8-C 模板不再含「监听 ~/.claude/skills 与全局工作目录 .claude/skills，变化自动重新探测」整句；自动同步两态 hint 与开关零残留', () => {
   assert.ok(!configPageSrc.includes('监听 ~/.claude/skills 与全局工作目录 .claude/skills'),
     '整句提示回潮（用户被误导为已自动同步所有项目——需求 7 明确「提示不要展示」）');
-  assert.ok(configPageSrc.includes('目录变化自动重新探测'), 'hint 开态文案缺「目录变化自动重新探测」');
-  assert.ok(configPageSrc.includes('已暂停自动同步'), 'hint 关态文案缺「已暂停自动同步」');
-  assert.ok(configPageSrc.includes("store.config.skillAutoSync ? '目录变化自动重新探测' : '已暂停自动同步，目录变化需手动刷新'"),
-    'hint 应为 skillAutoSync 两态三元（单态化后字面）');
+  // P6（2026-11-29 ui-v2）：自动同步已彻底停用（watcher 无条件跳过，index.ts triggerGlobalProbe），
+  // 开关与两态 hint 随同步条移除——文案回潮即「UI 宣称有自动同步」的假承诺，负向钉死。
+  assert.ok(!configPageSrc.includes('目录变化自动重新探测'), '自动同步开态 hint 文案回潮（功能已停用，不得再宣称）');
+  assert.ok(!configPageSrc.includes('已暂停自动同步'), '自动同步关态 hint 文案残留（控件已随 P6 移除）');
+  assert.ok(!configPageSrc.includes('v-model="store.config.skillAutoSync"'), '自动同步开关 v-model 残留');
 });
 
 console.log('\n=== T8-D 清单三源 ∪ 且 ≤20（镜像纯逻辑直测 + 生产侧结构钉） ===');
@@ -293,20 +304,21 @@ check('T8-F-3 增量挂载（UI13 批评审 P2-D）：refreshFingerprints 比对
   assert.ok(!watcherSrc.includes('mountAll 自然覆盖新根'), '「mountAll 自然覆盖新根」注释残留（与实现不符——清单新增根不经 mountAll 挂载）');
 });
 
-console.log('\n=== T8-G 门控切分（R7：广播不受门控、重探受门控） ===');
-check('T8-G-1 index.ts：onProjectSkillsChanged 直推 SKILL_PROJECT_DIRS_CHANGED 且不受 skillAutoSync 门控；triggerGlobalProbe 守卫仍在门内', () => {
+console.log('\n=== T8-G 门控切分（P6 ui-v2 同步：自动同步已取消——重探无条件跳过，广播照常不受门控） ===');
+check('T8-G-1 index.ts：onProjectSkillsChanged 直推 SKILL_PROJECT_DIRS_CHANGED 且不读 skillAutoSync；triggerGlobalProbe 无条件跳过自动重探（恒 () => true，残留 true 亦不触发）', () => {
   const pipe = pipelineSlice();
-  const bcAt = pipe.indexOf('onProjectSkillsChanged');
+  const bcAt = pipe.indexOf('onProjectSkillsChanged: () => {');
   assert.ok(bcAt > -1, 'index.ts 缺 onProjectSkillsChanged 注入');
   const bcRegion = pipe.slice(bcAt, bcAt + 300);
   assert.ok(bcRegion.includes('IPC_CHANNELS.SKILL_PROJECT_DIRS_CHANGED'), '广播应推 IPC_CHANNELS.SKILL_PROJECT_DIRS_CHANGED（空载荷 {}）');
-  assert.ok(!bcRegion.includes('skillAutoSync'), '广播调用被 skillAutoSync 门控（关开关后清单永不更新——R7 裁决：广播不受门控）');
+  assert.ok(!bcRegion.includes('skillAutoSync'), '广播调用被 skillAutoSync 门控（清单永不更新——R7 裁决：广播不受门控）');
+  // P6（2026-11-29 ui-v2）：triggerGlobalProbe 恒 () => true（无条件跳过自动 CLI 重探，不再读开关
+  // ——旧 config.json 残留 true 亦不触发）；重探仅经手动单作用域刷新与会话开启时探测两条通道。
   const gateAt = pipe.indexOf('triggerGlobalProbe');
   const gateRegion = pipe.slice(gateAt, gateAt + 400);
-  const gatePos = gateRegion.indexOf('!getConfig().skillAutoSync');
-  const probePos = gateRegion.indexOf('runGlobalCommandProbe');
-  assert.ok(gatePos > -1, 'triggerGlobalProbe 缺 skillAutoSync 早退守卫（重探脱门→关闭后仍自动重探）');
-  assert.ok(probePos > gatePos, '重探调用应在 skillAutoSync 守卫之后（门内）');
+  assert.ok(/triggerGlobalProbe:\s*\(\)\s*=>\s*true,/.test(gateRegion), 'triggerGlobalProbe 未改为无条件跳过（残留 true 会复活自动重探）');
+  assert.ok(!gateRegion.includes('getConfig().skillAutoSync'), 'triggerGlobalProbe 仍在读 skillAutoSync（读开关=给残留 true 开口子）');
+  assert.ok(!gateRegion.includes('runGlobalCommandProbe'), 'triggerGlobalProbe 回调内仍拉起引擎重探（自动同步未彻底拆除）');
 });
 check('T8-G-2 watcher：queueProbe 处联动广播（指纹变化即广播）；该路径不读配置（watcher 保持纯 node 零 app import）', () => {
   const qp = queueProbeSlice();
