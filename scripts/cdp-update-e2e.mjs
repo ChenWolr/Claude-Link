@@ -247,6 +247,11 @@ try {
     if (ensured !== true) throw new Error('更新说明 details 不存在或未展开（弹窗缺 releaseNotes）');
     await sleep(300); // 等展开布局与 rAF 兜底稳定后再缩窗
     await cdpCall(ws, 'Emulation.setDeviceMetricsOverride', { width: 1280, height: 560, deviceScaleFactor: 1, mobile: false });
+    // F3（2026-11-30 发布链诊断）：Emulation 覆写与 window resize 事件派发存在竞态（三跑两败一过，
+    // 失败读数=卡片停留 800 视口态：height 663.8 未被 max-height 压到 520、钳制链整体未运行）——
+    // 真实用户缩窗必然派发真实 resize（视觉验证正常），此处手动补派发仿真环境缺失的事件，
+    // 确定性触发壳层 80ms + 组件 120ms 钳制链与 100vh 重算；全部断言零放松。
+    await evalExpr(ws, `window.dispatchEvent(new Event('resize')); true`);
     // F2（R1 评审）：视口覆写后全部断言体包进 try，finally 兜底 clear——任一步 throw 时
     // 560px 视口不泄漏给 E5；clear 自身失败可吞（不掩盖原始用例失败）。
     try {
