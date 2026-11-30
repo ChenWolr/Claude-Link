@@ -266,10 +266,11 @@ check('ChatInput 底栏 footer 双插槽（footer-left 注入 SessionToolbar；�
   assert.ok(sendAt > footerAt, '发送钮不在底栏容器之后（须居底栏右端）');
 });
 
-check('发送钮 34×34px 圆形 + 向上箭头（方案 C c-send 1:1；ink 对语义色保持）', () => {
+check('发送钮 34×34px 方角方块（border-radius: 9px，UI-v2 P3 对齐原型 .send-btn）+ 向上箭头；ink 对语义色保持', () => {
   const rule = /button\s*\{[^}]*\}/.exec(chatInput)?.[0] ?? '';
   assert.ok(rule.includes('width: 34px') && rule.includes('height: 34px'), '发送钮非 34×34px（方案 C c-send）');
-  assert.ok(rule.includes('border-radius: 50%'), '发送钮非圆形');
+  assert.ok(rule.includes('border-radius: 9px'), '发送钮非 9px 方角（UI-v2 P3 对齐原型 .send-btn）');
+  assert.ok(!rule.includes('border-radius: 50%'), '发送钮残留圆形 border-radius: 50%（P3 方角化未收口）');
   assert.ok(rule.includes('background: var(--color-btn-ink)'), '发送钮底色未走 ink 语义对');
   const tplAt = chatInput.indexOf('data-testid="chat-send-button"');
   const tpl = chatInput.slice(chatInput.lastIndexOf('<button', tplAt), chatInput.indexOf('</button>', tplAt));
@@ -463,12 +464,16 @@ console.log('\n=== Round-001 Fix-D2 · P1-3/P2-13/P2-15/M1/M2 真实行为断言
 // P1-3：IM 桥接只读会话回归——工作目录/分支顶栏（ComposerWorkspaceBar）必须挂 !bridgeLocked
 // 只读门；门信号为真实派生值（activeSession.bridgePlatform != null），联动为真实函数体
 // （changesStore.refresh(true) 强制重拉），断言打在真实标记/代码表达式上，不命中注释字面。
-check('P1-3 ComposerWorkspaceBar 挂 v-if="!bridgeLocked" 只读门 + sending 透传 + branch-switched 联动', () => {
+// UI-v2 P1 收口规则（2026-11-29）：顶栏改为仅居中空态挂载——v-if 收口为
+// "!bridgeLocked && isCenteredEmpty"，落底/有消息会话从 DOM 完全卸载（节点数 0，非仅隐藏），
+// 回滚 0 消息/切回新空会话自动恢复；桥接守卫仍独立前置（双保险，isCenteredEmpty 口径即使
+// 未来变动也不破只读门）。契约细则另见 tdd-ui-v2-p1-welcome-workspace-verify.ts P1-T2~T8。
+check('P1-3 ComposerWorkspaceBar 挂 v-if="!bridgeLocked && isCenteredEmpty" 只读门 + 居中态收口 + sending 透传 + branch-switched 联动', () => {
   const at = chatPage.indexOf('<ComposerWorkspaceBar');
   assert.ok(at > -1, 'ChatPage 缺 <ComposerWorkspaceBar 挂载');
   const tagEnd = chatPage.indexOf('/>', at);
   const tag = chatPage.slice(at, tagEnd + 2);
-  assert.ok(tag.includes('v-if="!bridgeLocked"'), '顶栏缺只读门 v-if="!bridgeLocked"（桥接会话可篡改目录/切分支）');
+  assert.ok(tag.includes('v-if="!bridgeLocked && isCenteredEmpty"'), '顶栏缺只读门+居中态收口 v-if="!bridgeLocked && isCenteredEmpty"（桥接会话可篡改目录/切分支，或落底残留目录栏）');
   assert.ok(tag.includes(':sending="sending"'), '顶栏缺 :sending 透传');
   assert.ok(tag.includes('@branch-switched="refreshChangesOnBranchSwitched"'), '顶栏缺 branch-switched 联动事件');
   const lockAt = chatPage.indexOf('const bridgeLocked');

@@ -1,10 +1,12 @@
 <script setup lang="ts">
 // 会话底部工具栏（P4b 方案 C 内卡底栏 c-bar 1:1，经 ChatInput footer-left 插槽注入）：
 // 左组 = + 添加附件 → 权限盾牌 → 上下文占用环；右组 = 模型 + 思考强度联合视觉胶囊
-//（margin-left:auto 推到最右）→ sending 中「长按 1 秒中断」钮（紧邻 ChatInput 34px 圆形
-// 发送钮左侧——sending && !queueEnabled 时发送钮隐藏，中断钮接管同一圆形按钮位）。
+//（margin-left:auto 推到最右）→ sending 中「长按 1 秒充能中断」钮（与 ChatInput 34px
+// 方角发送钮同尺寸同位——sending && !queueEnabled 时发送钮隐藏，中断钮接管同一按钮位；
+// UI-v2 点 P3：充能层从左到右扫满变红，进度 ≥45% 中央停止方块翻反色）。
 // 工作空间选择器已上移 ComposerWorkspaceBar 顶栏（P4b 迁移裁决：顶栏为唯一工作目录 pill）。
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
+import { getAbortHintText, isAbortChargeMidpoint } from '../../../shared/composer-ui';
 import { useSessionStore } from '../../stores/session-store';
 import { useConfigStore } from '../../stores/config-store';
 import { useHoldAction } from '../../composables/use-hold-action';
@@ -42,6 +44,10 @@ const {
   onBlur: onAbortBlur,
   resetHold: resetAbortHold,
 } = useHoldAction(() => emit('abort'));
+
+// UI-v2 点 P3：中断钮悬停/按住提示文案（静息=操作提示；按住=实时充能百分比，钳制取整
+// 在 shared/composer-ui 单源）。
+const abortHint = computed(() => getAbortHintText(abortHolding.value, abortHoldProgress.value));
 
 // P2 补做：长按进行中回合自然结束（sending 翻 false）时按钮被 v-if 卸载，但 composable 的
 // rAF/doneTimer 仍在跑，最迟 1s 后会迟发一次幽灵 abort 落在空闲会话上（组件级
@@ -200,16 +206,20 @@ onUnmounted(() => {
       <ThinkingLevelSelector />
     </div>
 
-    <!-- 右组尾：仅发送中显示中断——紧邻 ChatInput 圆形发送钮左侧；
-         sending && !queueEnabled 时 ChatInput 发送钮隐藏（hideSend），本钮接管同一圆形按钮位；
+    <!-- 右组尾：仅发送中显示中断——与 ChatInput 方角发送钮同尺寸同位；
+         sending && !queueEnabled 时 ChatInput 发送钮隐藏（hideSend），本钮接管同一按钮位；
          sending && queueEnabled 时两者并排（排队消息可正常提交）。
-         问题⑥：长按 1 秒才中断（进度填充可视反馈），单击不动作；Esc 急停见 ChatPage。 -->
-    <div v-if="sending" class="ctl">
+         问题⑥：长按 1 秒才中断（进度填充可视反馈），单击不动作；Esc 急停见 ChatPage。
+         UI-v2 点 P3：充能层从左到右扫满变红（linear-gradient 90deg），进度 ≥45% 起中央
+         停止方块翻反色（ctl__btn--abort-mid → --color-on-danger）；松手/移出/取消/失焦
+         平滑回退归零（width 140ms 过渡，按住中 transition:none 即扫即显）。 -->
+    <div v-if="sending" class="ctl ctl__abort-wrap">
       <button
         type="button"
         class="ctl__btn ctl__btn--abort"
-        :class="{ 'ctl__btn--abort-holding': abortHolding }"
+        :class="{ 'ctl__btn--abort-holding': abortHolding, 'ctl__btn--abort-mid': isAbortChargeMidpoint(abortHoldProgress) }"
         title="长按 1 秒中断"
+        aria-label="长按 1 秒中断回复"
         @pointerdown.prevent="onAbortPointerDown"
         @pointermove="onAbortPointerMove"
         @pointerup="onAbortPointerUp"
@@ -220,8 +230,9 @@ onUnmounted(() => {
         @blur="onAbortBlur"
       >
         <span class="ctl__abort-fill" :style="{ width: `${abortHoldProgress}%` }" aria-hidden="true"></span>
-        <span class="ctl__abort-label">■ 中断</span>
+        <span class="ctl__abort-icon" aria-hidden="true"></span>
       </button>
+      <span class="ctl__abort-hint" aria-hidden="true">{{ abortHint }}</span>
     </div>
   </div>
 </template>
@@ -315,41 +326,121 @@ onUnmounted(() => {
   border-color: color-mix(in srgb, var(--color-fail) 50%, transparent);
 }
 
+/* UI-v2 点 P3：中断钮 = 与发送钮同尺寸的 34×34 / radius 9px 小圆角方块（原型 .stop-btn 1:1）：
+   danger 软底 + danger 描边 + danger 文字；长按中充能层从左到右扫满变红，进度 ≥45%
+   （isAbortChargeMidpoint，shared/composer-ui 单源）起中央停止方块翻 --color-on-danger 反色。
+   全部颜色走色板 token / color-mix（零硬编码色）。 */
 .ctl__btn--abort {
   position: relative;
-  /* 底/边同拼黑 20% 加深：终端深色板下白字 3.91:1<AA（O-2 返工），混合后 ≈5.7:1 过；
-     danger 本身仍作色板文字色（不能调色板值，深色主题双向无解）。holding 光环保持纯 danger
-     （比加深后的底亮，按住中可辨）。
-     R2-G1 语义化：底/边/字/进度叠层四色全部走 --color-danger-ink / --color-on-danger-ink
-     （variables.css 派生 token，随色板 danger 覆写自动重算，零硬编码字面）；实测 12 板白字
-     对比度 5.70~11.50:1 全过 AA（读变量值按 WCAG 2.x 计算，最低=终端暗板）。 */
-  background: var(--color-danger-ink);
-  border-color: var(--color-danger-ink);
-  color: var(--color-on-danger-ink);
-  font-weight: 700;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  max-width: none;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+  border: 1.5px solid color-mix(in srgb, var(--color-danger) 48%, var(--color-border-strong));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--color-danger) 9%, var(--color-panel-soft));
+  color: var(--color-danger);
+  font-weight: 600;
+  user-select: none;
+  touch-action: none;
+  transition: border-color var(--duration-fast), box-shadow var(--duration-fast), color var(--duration-fast);
 }
 
-/* 问题⑥：长按进度填充——按住时从左向右铺满，满 1s 触发中断。
-   计划原配方 color-mix(danger 18%, transparent) 在已是 danger 实底的按钮上不可见，
-   改用白色 30% 半透明叠加保证进度可视（偏差已在实施报告申报；R2-G1 起白色走 on-danger-ink token）。 */
+.ctl__btn--abort:hover {
+  border-color: var(--color-danger);
+  background: color-mix(in srgb, var(--color-danger) 14%, var(--color-panel-soft));
+}
+
+/* 问题⑥：长按进度填充——按住时红色渐变从左向右铺满（transition:none 即扫即显），
+   满 1s 触发中断；松手/取消回 0% 走 140ms width 过渡平滑回退（reduced-motion 禁过渡）。 */
 .ctl__abort-fill {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  border-radius: inherit; /* 随按钮 --radius-md 圆角裁剪，填充左右不露直角 */
-  background: color-mix(in srgb, var(--color-on-danger-ink) 30%, transparent);
+  width: 0%;
+  border-radius: inherit; /* 随按钮 9px 圆角裁剪，填充左右不露直角 */
+  background: linear-gradient(90deg, var(--color-danger) 0%, var(--color-danger-ink) 100%);
   pointer-events: none;
+  transition: width 140ms var(--ease-out);
 }
 
-.ctl__abort-label {
+/* 按住中禁用过渡：宽度逐帧跟手（rAF 驱动），不做补间。 */
+.ctl__btn--abort-holding .ctl__abort-fill {
+  transition: none;
+}
+
+/* 充能跨过中点（≥45%）反色：中央停止方块随之翻白（currentColor 联动）。 */
+.ctl__btn--abort-mid {
+  color: var(--color-on-danger);
+}
+
+/* 中央停止方块图标（原型 .stop-btn__icon 12×12 / radius 2.5px / background: currentColor）：
+   反色态随按钮 color 切换（danger → on-danger），z-index 压在充能层之上。 */
+.ctl__abort-icon {
+  position: relative;
+  z-index: 1;
+  width: 12px;
+  height: 12px;
+  border-radius: 2.5px;
+  background: currentColor;
+  flex: none;
+  transition: transform var(--duration-fast);
+}
+
+.ctl__btn--abort-holding .ctl__abort-icon {
+  transform: scale(0.92);
+}
+
+/* holding 态「已武装」反馈：danger 描边 + 同色外圈光环（原型 .stop-btn.holding 同款 3px/28%）。 */
+.ctl__btn--abort-holding {
+  border-color: var(--color-danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-danger) 28%, transparent);
+}
+
+/* 悬停气泡（原型 .stop-hint 同位）：静息=操作提示；按住=实时充能百分比（getAbortHintText）。
+   底/字走 ink 语义对（原型墨底白字气泡的 token 化形态，零硬编码色）。 */
+.ctl__abort-wrap {
   position: relative;
 }
 
-/* holding 态「已武装」反馈：边框本就是 danger（实底按钮），叠加同色外圈微光环区分按住中。 */
-.ctl__btn--abort-holding {
-  border-color: var(--color-danger);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-danger) 35%, transparent);
+.ctl__abort-hint {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  z-index: 5;
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--color-btn-ink);
+  color: var(--color-on-btn-ink);
+  box-shadow: var(--elevation-2);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity var(--duration-fast), transform var(--duration-fast);
+}
+
+.ctl__abort-wrap:hover .ctl__abort-hint,
+.ctl__btn--abort-holding + .ctl__abort-hint {
+  opacity: 1;
+  transform: none;
+}
+
+/* reduced-motion：充能/回退/气泡/图标全部禁过渡（按住仍逐帧跟手，松手直接归零不中断）。 */
+@media (prefers-reduced-motion: reduce) {
+  .ctl__btn--abort,
+  .ctl__abort-fill,
+  .ctl__btn--abort-holding .ctl__abort-fill,
+  .ctl__abort-icon,
+  .ctl__abort-hint {
+    transition: none;
+  }
 }
 
 /* 添加文件按钮内的小图标（回形针），与权限图标同 stroke 风格 */

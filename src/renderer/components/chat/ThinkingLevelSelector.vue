@@ -153,11 +153,14 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
+  /* UI-v2 点 P3：对齐 Option A v2 样板图控件（原型 .ctl-btn 30px 高 / 0 10px padding；
+     圆角收 var(--radius-sm) 与 model-trigger 统一方角语言）。 */
+  height: 30px;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--color-panel-soft);
   color: var(--color-text);
-  padding: 0.3125rem 0.625rem;
+  padding: 0 10px;
   font-size: 0.75rem;
   cursor: pointer;
   white-space: nowrap;

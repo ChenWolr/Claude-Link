@@ -590,10 +590,11 @@ textarea {
 }
 
 /* E1：发送钮 ink 化——底/字走 A2 ink 语义对（墨石近黑/白，11 套旧板经 variables.css
-   回退 accent/on-accent，观感与改版前一致）；P4b 方案 C 圆形化（原型 c-send 1:1）：
-   34×34px 圆形向上箭头。不再挂 box-shadow: var(--ring-light-accent)，该 inset 暗边语义属
-   「强调色表面」（variables.css），ink 近黑表面无高光需求且原型 .send 亦无。聚焦环不在此
-   声明（main.css 全局 button:focus-visible 2px accent outline 承担），本块不得加 outline:none。 */
+   回退 accent/on-accent，观感与改版前一致）；UI-v2 点 P3 方角化（原型 .send-btn 1:1）：
+   34×34px、border-radius: 9px 小圆角方块向上箭头（P4b 圆形形态退场）。不再挂
+   box-shadow: var(--ring-light-accent)，该 inset 暗边语义属「强调色表面」（variables.css），
+   ink 近黑表面无高光需求且原型 .send 亦无。聚焦环不在此声明（main.css 全局
+   button:focus-visible 2px accent outline 承担），本块不得加 outline:none。 */
 button {
   width: 34px;
   height: 34px;
@@ -603,7 +604,7 @@ button {
   justify-content: center;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: 9px;
   background: var(--color-btn-ink);
   color: var(--color-on-btn-ink);
   cursor: pointer;

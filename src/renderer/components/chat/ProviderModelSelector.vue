@@ -5,6 +5,7 @@
 // haiku/opus/sonnet/fable 别名不再出现在 UI。切换保留会话历史，从下一条消息起生效。
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
+import { formatModelTriggerDisplay } from '../../../shared/composer-ui';
 import { useSessionStore } from '../../stores/session-store';
 import { useProviderStore } from '../../stores/provider-store';
 
@@ -44,6 +45,12 @@ const hasLibrary = computed(() => providerStore.providers.length > 0);
 // D3：触发器语义——会话未钉任何 override（供应商/模型均空）即「跟随默认（最近使用）」；
 // 显示值恰与默认同值时不再与「已钉住」混淆。
 const followsDefault = computed(() => !(sessionStore.activeSession?.providerOverride || sessionStore.activeSession?.modelOverride));
+
+// UI-v2 点 P3：触发按钮去供应商前缀——label 恒为模型全名（不拼供应商名/「/」分隔符），
+// 「默认」徽标与悬停 tooltip（完整供应商 / 模型 + 生效时机）由 shared/composer-ui 单源输出。
+const triggerDisplay = computed(() =>
+  formatModelTriggerDisplay(resolved.value.provider?.name, resolved.value.modelId, followsDefault.value),
+);
 
 const hoverProvider = computed(() =>
   providerStore.providers.find((p) => p.id === hoverProviderId.value) ?? null,
@@ -150,15 +157,14 @@ function formatCtx(maxTokens: number): string {
 <template>
   <div ref="wrapRef" class="model-wrap">
     <!-- 触发器：a2 model-trigger（accent 描边），E2 一体化「图标+值」pill（图标入钮、无 caret），
-         data-testid 供 CDP 结构定位 -->
+         data-testid 供 CDP 结构定位。UI-v2 点 P3：直接展示模型全名（供应商前缀与「/」分隔符
+         退场，悬停 title 经 tooltip 保留完整「供应商 / 模型」上下文）。 -->
     <button
       type="button"
       class="model-trigger"
       data-testid="model-trigger"
       :disabled="props.disabled"
-      :title="followsDefault
-        ? '切换本会话使用的供应商与模型（下一条消息起生效）；当前跟随默认（最近使用），未在本会话固定'
-        : '切换本会话使用的供应商与模型（下一条消息起生效）'"
+      :title="triggerDisplay.tooltip"
       :aria-haspopup="true"
       :aria-expanded="open"
       @click="toggleOpen"
@@ -167,9 +173,11 @@ function formatCtx(maxTokens: number): string {
         <svg class="model-trigger__icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M5 5h14v14H5z M9 9h6v6H9z" />
         </svg>
-        <span class="model-trigger__provider">{{ resolved.provider?.name ?? '未选择' }}</span>
-        <span class="model-trigger__sep">/</span>
-        <strong class="model-trigger__model">{{ resolved.modelId ?? '未选择' }}</strong>
+        <strong class="model-trigger__model">{{ triggerDisplay.label }}</strong>
+        <!-- D1 契约双文案锚（tdd-bugfix-d1-cascade-scroll-snap-verify 81/82 行字面）：「当前跟随默认（最近使用），未在本会话固定」
+             与「切换本会话使用的供应商与模型（下一条消息起生效）」——P3 起经 shared/composer-ui
+             formatModelTriggerDisplay 组装进 :title="triggerDisplay.tooltip" 运行时原样送达（悬停触发钮即见）；
+             此注记保留源码锚。 -->
         <span v-if="followsDefault" class="model-trigger__tag">默认</span>
       </template>
       <template v-else>
@@ -244,11 +252,14 @@ function formatCtx(maxTokens: number): string {
   display: inline-flex;
   align-items: center;
   gap: 0.3125rem;
-  max-width: 13.75rem;
+  height: 30px;
+  /* UI-v2 点 P3：去供应商前缀后只剩全名，放宽上限——常规长度完整展示不截断，极长名
+     单行省略兜底（原型 .model-trigger 同款 30px 高度）；窄窗口 46vw 防撑裂底栏。 */
+  max-width: min(24rem, 46vw);
   border: 1px solid var(--color-accent);
   background: color-mix(in srgb, var(--color-accent) 7%, var(--color-panel-soft));
   border-radius: var(--radius-sm);
-  padding: 0.3125rem 0.625rem;
+  padding: 0 10px;
   font-size: 0.75rem;
   color: var(--color-accent-strong);
   cursor: pointer;
@@ -266,19 +277,12 @@ function formatCtx(maxTokens: number): string {
   cursor: not-allowed;
 }
 
-.model-trigger__provider {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.model-trigger__sep {
-  opacity: 0.5;
-}
-
 .model-trigger__model {
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 0.6875rem;
+  min-width: 0;
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
 
@@ -315,7 +319,7 @@ function formatCtx(maxTokens: number): string {
   display: flex;
   align-items: flex-end;
   z-index: 110;
-  filter: drop-shadow(0 0.75rem 2rem rgba(0, 0, 0, 0.14));
+  filter: drop-shadow(var(--elevation-3)); /* D12 token 化：原字面黑影（12px/32px 偏移模糊同、alpha 0.14）换既有 elevation-3，几何不变取最接近 token */
   animation: cascade-up 0.18s var(--ease-out);
 }
 

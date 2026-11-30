@@ -35,7 +35,7 @@
 // 探针元素读 computed——隔离场景无 provider 发不了真消息，与 A2 组 cssVarResolved 探针同源思路；
 // --user-data-dir 隔离纪律不变。
 // 形态对齐 tdd-tokens-inkstone-verify.ts：check/readRel/`结果：N 通过 / M 失败`/fail>0 exit(1)。
-// 运行：npx tsx scripts/tdd-c-chat-stream-verify.ts（登记 scripts/selftest-static-list.txt + tsconfig.tdd.json）
+// 运行：npx tsx scripts/tdd-c-chat-stream-verify.ts（未登记 scripts/selftest-static-list.txt——npx tsx 手跑；tsconfig.tdd.json 已含〔2026-11-30 实查 :21〕）
 
 import { strict as assert } from 'node:assert';
 import * as fs from 'node:fs';
@@ -703,25 +703,28 @@ check('C4 类名互斥（UI13 死钉清账）：MessageList 零 turn-timer 子�
 // --empty 键控）在 src 全历史未落地（git log -S 零命中）——现行空态 = ChatPage 无会话分支
 // `.empty-state`（v-if="store.activeSession" 的 v-else），空态与消息流分支结构性互斥。
 // C5 各钉改钉该面；C5 红线钉保留 MessageList 跟底判定全套字面（原红线精神不变）。
+// 【P4b 文案重钉，2026-11-30（R3-F1 ≡ R3-P3-2 契约现值维护）】空态标题随 P4b 居中欢迎态
+// 改版重钉「有什么我可以帮你的？」（ChatPage 空态防御分支现值）；原副文提示段已被 P1 瘦身
+// 整体移除（ChatPage 内零残留），第四节点改钉 + 新会话钮（原四节点行序钉结构不变）。
 // ═══════════════════════════════════════════════════════════════════════
 
 const EMPTY_BLOCK = '<div class="empty-state">';
 const EMPTY_EYEBROW = '<p class="empty-state__eyebrow">Chat</p>';
-const EMPTY_TITLE = '<h1>选择或创建一个会话</h1>';
-const EMPTY_HINT = '<p>聊天区将在这里显示消息流和 Claude Code 执行详情。</p>';
+const EMPTY_TITLE = '<h1>有什么我可以帮你的？</h1>';
+const EMPTY_BUTTON = '<button type="button" class="new-session-button" @click="handleNewSession">+ 新会话</button>';
 const CP_SESSION_VIF = '<template v-if="store.activeSession">';
 const CP_ELSE = '<template v-else>';
 
 console.log('\n=== C5 空消息态契约（UI13 后形态：ChatPage 无会话分支 .empty-state） ===');
 
 // ── C5-1 空态块文案逐字（正常向；ChatPage 无会话分支面）──
-check('C5-1 空态块（UI13 死钉清账）：四节点文案逐字（Chat/选择或创建一个会话/聊天区提示/+ 新会话钮）+ grid 居中 + 落点（v-else 分支内）', () => {
-  for (const [name, node] of [['容器', EMPTY_BLOCK], ['eyebrow', EMPTY_EYEBROW], ['标题', EMPTY_TITLE], ['副文', EMPTY_HINT]] as const) {
+check('C5-1 空态块（UI13 死钉清账）：四节点文案逐字（Chat/有什么我可以帮你的？/+ 新会话钮）+ grid 居中 + 落点（v-else 分支内）', () => {
+  for (const [name, node] of [['容器', EMPTY_BLOCK], ['eyebrow', EMPTY_EYEBROW], ['标题', EMPTY_TITLE], ['新会话钮', EMPTY_BUTTON]] as const) {
     assert.ok(cpTpl.includes(node), `空态块 ${name} 节点缺失或逐字漂移：${node}`);
   }
   // 行序钉（自上而下）。
   const idx = (s: string): number => cpTpl.indexOf(s);
-  assert.ok(idx(EMPTY_BLOCK) > 0 && idx(EMPTY_EYEBROW) > idx(EMPTY_BLOCK) && idx(EMPTY_TITLE) > idx(EMPTY_EYEBROW) && idx(EMPTY_HINT) > idx(EMPTY_TITLE), '空态行序漂移');
+  assert.ok(idx(EMPTY_BLOCK) > 0 && idx(EMPTY_EYEBROW) > idx(EMPTY_BLOCK) && idx(EMPTY_TITLE) > idx(EMPTY_EYEBROW) && idx(EMPTY_BUTTON) > idx(EMPTY_TITLE), '空态行序漂移');
   // 落点钉（v-else 分支内、v-if 消息流分支外）。
   const vifIdx = cpTpl.indexOf(CP_SESSION_VIF);
   const elseIdx = cpTpl.indexOf(CP_ELSE);

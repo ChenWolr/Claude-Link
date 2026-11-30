@@ -419,7 +419,8 @@ await check('C3 内层进度填充 span：width 绑定 holdProgress', () => {
   assert.ok(toolbarSrc!.includes('ctl__abort-fill'), '缺内层进度填充 span');
   assert.ok(/width: `\$\{abortHoldProgress\}%`/.test(toolbarSrc!), '填充宽度未绑定 abortHoldProgress');
   const fill = toolbarSrc!.match(/\.ctl__abort-fill\s*\{[^}]*\}/)?.[0] ?? '';
-  assert.ok(fill.includes('color-mix'), '填充未用 color-mix');
+  // 渐变尾钉原型基准 token（option-a-zcode-native-v2 L451）：--color-danger-ink 实存于 variables.css。
+  assert.ok(fill.includes('var(--color-danger-ink)'), '填充渐变尾未用 var(--color-danger-ink)（原型 1:1 基准配方）');
 });
 
 await check('C4 holding 态可视反馈：.ctl__btn--abort-holding 规则存在', () => {

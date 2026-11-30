@@ -249,13 +249,6 @@ function refreshChangesOnBranchSwitched(): void {
   void changesStore.refresh(true);
 }
 
-// P4b：居中欢迎抬头的当前目录摘要（纯展示；null 显示「未选择工作目录」）。
-const activeWorkingDirSummary = computed(() => {
-  const dir = store.activeSession?.workingDir;
-  if (!dir) return '未选择工作目录';
-  const parts = dir.replace(/\\/g, '/').split('/').filter(Boolean);
-  return `当前目录：${parts.slice(-2).join('/') || dir}`;
-});
 const draftText = computed<string>({
   get: () => (activeSessionId.value ? draftStore.getText(activeSessionId.value) : ''),
   set: (v) => {
@@ -675,11 +668,11 @@ function handleNewSession() {
            isCenteredEmpty 翻 false，会话框/消息列表均不重建，保焦点与 IME 组合态）。 -->
       <div class="chat-stage">
         <MessageList v-show="!isCenteredEmpty" :messages="store.messages" :streaming-content="displayContent" :streaming-thinking="displayThinking" :streaming-tool="displayTool" :sending="sending" />
-        <!-- P4b：居中欢迎抬头（纯展示不阻断输入；有历史消息/发送中绝不出现——P4-N5） -->
+        <!-- P4b：居中欢迎抬头（纯展示不阻断输入；有历史消息/发送中绝不出现——P4-N5）。
+             P1 瘦身：仅主标题 h1（原型 option-a-zcode-native-v2.html L1065-1067 1:1），
+             目录信息由顶栏 ComposerWorkspaceBar 承担，旧副标题与目录摘要文案行已移除。 -->
         <div v-if="isCenteredEmpty" class="chat-welcome">
           <h1 class="chat-welcome__title">有什么我可以帮你的？</h1>
-          <p class="chat-welcome__sub">新会话默认居中输入，发送首条消息后平滑落底进入对话流</p>
-          <p class="chat-welcome__dir">{{ activeWorkingDirSummary }}</p>
         </div>
         <ExportImageOverlay />
 
@@ -702,8 +695,11 @@ function handleNewSession() {
              ChatInput（regression-tests 四索引链契约）。 -->
         <div class="chat-composer" :class="{ 'chat-composer--drag': dragActive }">
           <!-- P1-3：只读门——IM 桥接会话桌面端只读，工作目录/分支顶栏一并收起（防篡改 workingDir /
-               git 切分支）；普通会话 bridgeLocked 恒 false，不破坏居中→落底单实例不变量。 -->
-          <ComposerWorkspaceBar v-if="!bridgeLocked" :sending="sending" @branch-switched="refreshChangesOnBranchSwitched" />
+               git 切分支）。P1 收口：顶栏仅居中空态挂载（!bridgeLocked && isCenteredEmpty）——发送
+               首条消息落底（sending 翻 true 先于落库，飞行窗口即卸载）/切至有消息会话即刻从 DOM
+               完全卸载（节点数 0，非仅隐藏）；切回新空会话或发送失败回滚 0 消息时 isCenteredEmpty
+               重算回 true 自动恢复挂载。普通会话 bridgeLocked 恒 false，不破坏居中→落底单实例不变量。 -->
+          <ComposerWorkspaceBar v-if="!bridgeLocked && isCenteredEmpty" :sending="sending" @branch-switched="refreshChangesOnBranchSwitched" />
           <div class="chat-composer__card">
             <!-- 实时计时器（方案 A 状态头条）：内卡第一行，sending 期间展开显示本回合耗时 + 阶段徽章。 -->
             <TurnTimer />
@@ -746,7 +742,8 @@ function handleNewSession() {
       <div class="empty-state">
         <p class="empty-state__eyebrow">Chat</p>
         <h1>有什么我可以帮你的？</h1>
-        <p>新会话默认居中输入，发送首条消息后平滑落底进入对话流。</p>
+        <!-- P1 瘦身：旧副标题同句文案随居中态瘦身一并移除（实现标准①「源码彻底移除旧副标题」
+             ——本分支虽不可达，源码残留该句仍会被 P1-T1 全源负断言命中）。 -->
         <button type="button" class="new-session-button" @click="handleNewSession">+ 新会话</button>
       </div>
     </template>
@@ -841,28 +838,17 @@ function handleNewSession() {
   max-width: none;
 }
 
-/* 居中欢迎抬头：纯展示不阻断输入（输入焦点仍由 ChatInput 承担） */
+/* 居中欢迎抬头：纯展示不阻断输入（输入焦点仍由 ChatInput 承担）。
+   P1 瘦身：仅主标题一块（margin-bottom 1.5rem 对齐原型 24px），死样式随节点一并移除。 */
 .chat-welcome {
   text-align: center;
-  margin-bottom: 26px;
+  margin-bottom: 1.5rem;
 }
 
 .chat-welcome__title {
   margin: 0;
   font-size: 1.5rem;
   font-weight: 700;
-}
-
-.chat-welcome__sub {
-  margin: 8px 0 0;
-  color: var(--color-text-muted);
-  font-size: 0.8438rem;
-}
-
-.chat-welcome__dir {
-  margin: 6px 0 0;
-  color: var(--color-text-muted);
-  font-size: 0.75rem;
 }
 
 /* IM 桥接会话锁定提示：替代输入区/工具栏（桌面端只读会话）。 */
