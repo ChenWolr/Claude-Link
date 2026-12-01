@@ -5,11 +5,15 @@
 // haiku/opus/sonnet/fable 别名不再出现在 UI。切换保留会话历史，从下一条消息起生效。
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { formatModelTriggerDisplay } from '../../../shared/composer-ui';
+import { formatModelTriggerDisplay, formatModelSwitchedToast } from '../../../shared/composer-ui';
 import { useSessionStore } from '../../stores/session-store';
 import { useProviderStore } from '../../stores/provider-store';
 
 const props = withDefaults(defineProps<{ disabled?: boolean }>(), { disabled: false });
+
+// U3b：切换模型成功后的即时轻提示文案上抛（经 SessionToolbar 透传至 ChatPage showNotice，
+// 输入区上方轻提示不落库；失败/重复点同组合不弹——判定在 shared 单源）。
+const emit = defineEmits<{ modelSwitched: [message: string] }>();
 
 const router = useRouter();
 const sessionStore = useSessionStore();
@@ -99,8 +103,25 @@ function selectProvider(pid: string): void {
 async function selectModel(modelId: string): Promise<void> {
   const pid = hoverProviderId.value;
   if (!pid) return;
+  // U3b：切换前快照旧生效目标与新供应商名（close() 不动 resolved/hoverProvider，快照
+  // 仍须先于 await——await 期间两 computed 均可能被并发写入改写）。
+  const prevProviderId = resolved.value.provider?.id ?? null;
+  const prevModelId = resolved.value.modelId ?? null;
+  const nextProviderName = hoverProvider.value?.name ?? null;
   close();
   await sessionStore.setActiveSessionProviderModel(pid, modelId);
+  // U3b：store 内部吞错（catch → this.fail，不 rethrow），「未抛错」不足以判成功——
+  // 以切换后生效目标与入参一致为唯一成功凭据：暂态原位写 / 持久回包替换 activeSession
+  // 均会驱动 resolved 重算；失败或被并发切走时 resolved 未指向入参 → 静默不弹。
+  if (resolved.value.provider?.id !== pid || resolved.value.modelId !== modelId) return;
+  const msg = formatModelSwitchedToast({
+    prevProviderId,
+    prevModelId,
+    nextProviderId: pid,
+    nextProviderName,
+    nextModelId: modelId,
+  });
+  if (msg) emit('modelSwitched', msg);
 }
 
 function goSettings(): void {

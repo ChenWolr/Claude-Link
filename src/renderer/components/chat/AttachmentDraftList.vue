@@ -196,6 +196,7 @@ onBeforeUnmount(() => {
       >×</button>
       <span v-if="errors[att.id]" class="att-card__err">{{ errors[att.id] }}</span>
     </div>
+    <div class="attachment-draft-list__divider" aria-hidden="true"></div>
   </div>
 </template>
 
@@ -210,6 +211,21 @@ onBeforeUnmount(() => {
   max-width: 100%;
   padding: 0.5rem var(--chat-bottom-pad-x) 0;
   box-sizing: border-box;
+}
+
+/* U11：附件区与下方输入区之间的若隐若现浅色细分隔线（仅随 v-if="attachments.length" 渲染，
+   无附件零占位；不使用容器 border:，守住 regression-tests 契约）。 */
+.attachment-draft-list__divider {
+  flex: 0 0 100%;
+  height: 1px;
+  margin-top: 0.25rem;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--color-border-strong) 58%, transparent) 10%,
+    color-mix(in srgb, var(--color-border-strong) 58%, transparent) 90%,
+    transparent 100%
+  );
 }
 
 .att-card {
@@ -311,7 +327,8 @@ onBeforeUnmount(() => {
 
 .att-card__remove:hover {
   background: var(--color-danger);
-  color: #fff;
+  /* M6（round-002 G3）：悬停白字由硬编码字面改语义 token（danger 系实底白字，variables.css 单源）。 */
+  color: var(--color-on-danger);
 }
 
 .att-card__err {

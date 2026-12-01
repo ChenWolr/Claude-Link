@@ -1,59 +1,35 @@
 <script setup lang="ts">
 // 会话底部工具栏（P4b 方案 C 内卡底栏 c-bar 1:1，经 ChatInput footer-left 插槽注入）：
 // 左组 = + 添加附件 → 权限盾牌 → 上下文占用环；右组 = 模型 + 思考强度联合视觉胶囊
-//（margin-left:auto 推到最右）→ sending 中「长按 1 秒充能中断」钮（与 ChatInput 34px
-// 方角发送钮同尺寸同位——sending && !queueEnabled 时发送钮隐藏，中断钮接管同一按钮位；
-// UI-v2 点 P3：充能层从左到右扫满变红，进度 ≥45% 中央停止方块翻反色）。
+//（margin-left:auto 推到最右）。
+// U2（2026-11-30）：sending 中「长按 1 秒充能中断」钮已迁出至独立 AbortHoldButton.vue——
+// 由 ChatPage 经 ChatInput #footer-right 插槽挂入底栏最右 34×34 单一动作槽，与发送钮
+// 原地互斥接管（不再有并排双钮）。props.sending 仍保留：附件钮与 ContextButton 的
+// 运行中禁用绑定依赖它。
 // 工作空间选择器已上移 ComposerWorkspaceBar 顶栏（P4b 迁移裁决：顶栏为唯一工作目录 pill）。
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
-import { getAbortHintText, isAbortChargeMidpoint } from '../../../shared/composer-ui';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useSessionStore } from '../../stores/session-store';
 import { useConfigStore } from '../../stores/config-store';
-import { useHoldAction } from '../../composables/use-hold-action';
 import ProviderModelSelector from './ProviderModelSelector.vue';
 import ThinkingLevelSelector from './ThinkingLevelSelector.vue';
 import ContextButton from './ContextButton.vue';
 import type { Session } from '../../../shared/types/session';
 
-const props = defineProps<{
+// sending 仅由模板（附件钮/ContextButton 的 disabled 绑定）消费，script 内无读者，
+// 不解构（noUnusedLocals）。U2 起中断钮 watch 已随迁 AbortHoldButton.vue，此处不再读 props。
+defineProps<{
   sending?: boolean;
 }>();
 
 const emit = defineEmits<{
-  abort: [];
   compress: [];
   addAttachment: [];
+  // U3b：模型切换即时轻提示文案透传（ProviderModelSelector → ChatPage showNotice）。
+  modelSwitched: [message: string];
 }>();
 
 const sessionStore = useSessionStore();
 const activeSession = computed(() => sessionStore.activeSession);
-
-// 问题⑥：中断按钮长按 1 秒防误触——单击不再立即 abort（误触曾硬杀当前回合 + 熔断整个
-// 任务队列）。按住时按钮内横向进度填充，<1s 松开/滑出/取消均无动作；满 1s 走既有
-// emit('abort')（abort 链/主进程零改动）。键盘 Space/Enter 按住 1 秒等效（可达性）。
-const {
-  holding: abortHolding,
-  holdProgress: abortHoldProgress,
-  onPointerDown: onAbortPointerDown,
-  onPointerMove: onAbortPointerMove,
-  onPointerUp: onAbortPointerUp,
-  onPointerLeave: onAbortPointerLeave,
-  onPointerCancel: onAbortPointerCancel,
-  onKeydown: onAbortKeydown,
-  onKeyup: onAbortKeyup,
-  onBlur: onAbortBlur,
-  resetHold: resetAbortHold,
-} = useHoldAction(() => emit('abort'));
-
-// UI-v2 点 P3：中断钮悬停/按住提示文案（静息=操作提示；按住=实时充能百分比，钳制取整
-// 在 shared/composer-ui 单源）。
-const abortHint = computed(() => getAbortHintText(abortHolding.value, abortHoldProgress.value));
-
-// P2 补做：长按进行中回合自然结束（sending 翻 false）时按钮被 v-if 卸载，但 composable 的
-// rAF/doneTimer 仍在跑，最迟 1s 后会迟发一次幽灵 abort 落在空闲会话上（组件级
-// onBeforeUnmount 不覆盖 v-if 卸载路径）。sending 翻 false 即取消进行中的长按——只取消、
-// 绝不触发 abort（resetHold 幂等：未持有时 no-op；恰逢满时长已完成时清掉 doneTimer 不二次触发）。
-watch(() => props.sending, (v) => { if (!v) resetAbortHold(); });
 
 // 权限模式：value 对齐 Claude Code 原生字面值（default/acceptEdits/plan/bypassPermissions），
 // 仅在 SDK 注入时生效；label/desc/icon 仅用于 UI 展示，不影响底层。
@@ -202,38 +178,11 @@ onUnmounted(() => {
          思考强度：每会话切档（低=快速响应 … 工作流=xhigh+动态编排）；默认跟随全局配置。
          E2 一体化：图标在各触发钮内（ProviderModelSelector/ThinkingLevelSelector 自带）。 -->
     <div class="ctl ctl--capsule">
-      <ProviderModelSelector />
+      <!-- U3b：模型切换轻提示文案向上透传（ChatPage showNotice 接管展示与定时/切会话清理）。 -->
+      <ProviderModelSelector @model-switched="emit('modelSwitched', $event)" />
       <ThinkingLevelSelector />
     </div>
 
-    <!-- 右组尾：仅发送中显示中断——与 ChatInput 方角发送钮同尺寸同位；
-         sending && !queueEnabled 时 ChatInput 发送钮隐藏（hideSend），本钮接管同一按钮位；
-         sending && queueEnabled 时两者并排（排队消息可正常提交）。
-         问题⑥：长按 1 秒才中断（进度填充可视反馈），单击不动作；Esc 急停见 ChatPage。
-         UI-v2 点 P3：充能层从左到右扫满变红（linear-gradient 90deg），进度 ≥45% 起中央
-         停止方块翻反色（ctl__btn--abort-mid → --color-on-danger）；松手/移出/取消/失焦
-         平滑回退归零（width 140ms 过渡，按住中 transition:none 即扫即显）。 -->
-    <div v-if="sending" class="ctl ctl__abort-wrap">
-      <button
-        type="button"
-        class="ctl__btn ctl__btn--abort"
-        :class="{ 'ctl__btn--abort-holding': abortHolding, 'ctl__btn--abort-mid': isAbortChargeMidpoint(abortHoldProgress) }"
-        title="长按 1 秒中断"
-        aria-label="长按 1 秒中断回复"
-        @pointerdown.prevent="onAbortPointerDown"
-        @pointermove="onAbortPointerMove"
-        @pointerup="onAbortPointerUp"
-        @pointerleave="onAbortPointerLeave"
-        @pointercancel="onAbortPointerCancel"
-        @keydown="onAbortKeydown"
-        @keyup="onAbortKeyup"
-        @blur="onAbortBlur"
-      >
-        <span class="ctl__abort-fill" :style="{ width: `${abortHoldProgress}%` }" aria-hidden="true"></span>
-        <span class="ctl__abort-icon" aria-hidden="true"></span>
-      </button>
-      <span class="ctl__abort-hint" aria-hidden="true">{{ abortHint }}</span>
-    </div>
   </div>
 </template>
 
@@ -258,7 +207,8 @@ onUnmounted(() => {
 }
 
 /* P4b：右组（模型+思考联合胶囊）margin-left:auto 推到最右——与 ChatInput 圆形发送钮
-   （footer-right）6px 联合间隙；中断钮 v-if 在场时紧随其后（并排），不在场时胶囊贴右。 */
+   （footer-right）6px 联合间隙。U2 起中断钮已迁 AbortHoldButton（ChatPage footer-right
+   挂载），本栏右端恒为胶囊，无并排中断钮。 */
 .ctl--capsule {
   margin-left: auto;
 }
@@ -321,127 +271,8 @@ onUnmounted(() => {
   border-color: var(--color-warn);
 }
 
-.ctl__btn--danger {
-  color: var(--color-danger);
-  border-color: color-mix(in srgb, var(--color-fail) 50%, transparent);
-}
-
-/* UI-v2 点 P3：中断钮 = 与发送钮同尺寸的 34×34 / radius 9px 小圆角方块（原型 .stop-btn 1:1）：
-   danger 软底 + danger 描边 + danger 文字；长按中充能层从左到右扫满变红，进度 ≥45%
-   （isAbortChargeMidpoint，shared/composer-ui 单源）起中央停止方块翻 --color-on-danger 反色。
-   全部颜色走色板 token / color-mix（零硬编码色）。 */
-.ctl__btn--abort {
-  position: relative;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  max-width: none;
-  justify-content: center;
-  overflow: hidden;
-  flex-shrink: 0;
-  border: 1.5px solid color-mix(in srgb, var(--color-danger) 48%, var(--color-border-strong));
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--color-danger) 9%, var(--color-panel-soft));
-  color: var(--color-danger);
-  font-weight: 600;
-  user-select: none;
-  touch-action: none;
-  transition: border-color var(--duration-fast), box-shadow var(--duration-fast), color var(--duration-fast);
-}
-
-.ctl__btn--abort:hover {
-  border-color: var(--color-danger);
-  background: color-mix(in srgb, var(--color-danger) 14%, var(--color-panel-soft));
-}
-
-/* 问题⑥：长按进度填充——按住时红色渐变从左向右铺满（transition:none 即扫即显），
-   满 1s 触发中断；松手/取消回 0% 走 140ms width 过渡平滑回退（reduced-motion 禁过渡）。 */
-.ctl__abort-fill {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 0%;
-  border-radius: inherit; /* 随按钮 9px 圆角裁剪，填充左右不露直角 */
-  background: linear-gradient(90deg, var(--color-danger) 0%, var(--color-danger-ink) 100%);
-  pointer-events: none;
-  transition: width 140ms var(--ease-out);
-}
-
-/* 按住中禁用过渡：宽度逐帧跟手（rAF 驱动），不做补间。 */
-.ctl__btn--abort-holding .ctl__abort-fill {
-  transition: none;
-}
-
-/* 充能跨过中点（≥45%）反色：中央停止方块随之翻白（currentColor 联动）。 */
-.ctl__btn--abort-mid {
-  color: var(--color-on-danger);
-}
-
-/* 中央停止方块图标（原型 .stop-btn__icon 12×12 / radius 2.5px / background: currentColor）：
-   反色态随按钮 color 切换（danger → on-danger），z-index 压在充能层之上。 */
-.ctl__abort-icon {
-  position: relative;
-  z-index: 1;
-  width: 12px;
-  height: 12px;
-  border-radius: 2.5px;
-  background: currentColor;
-  flex: none;
-  transition: transform var(--duration-fast);
-}
-
-.ctl__btn--abort-holding .ctl__abort-icon {
-  transform: scale(0.92);
-}
-
-/* holding 态「已武装」反馈：danger 描边 + 同色外圈光环（原型 .stop-btn.holding 同款 3px/28%）。 */
-.ctl__btn--abort-holding {
-  border-color: var(--color-danger);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-danger) 28%, transparent);
-}
-
-/* 悬停气泡（原型 .stop-hint 同位）：静息=操作提示；按住=实时充能百分比（getAbortHintText）。
-   底/字走 ink 语义对（原型墨底白字气泡的 token 化形态，零硬编码色）。 */
-.ctl__abort-wrap {
-  position: relative;
-}
-
-.ctl__abort-hint {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  right: 0;
-  z-index: 5;
-  white-space: nowrap;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  padding: 4px 9px;
-  border-radius: 7px;
-  background: var(--color-btn-ink);
-  color: var(--color-on-btn-ink);
-  box-shadow: var(--elevation-2);
-  pointer-events: none;
-  opacity: 0;
-  transform: translateY(3px);
-  transition: opacity var(--duration-fast), transform var(--duration-fast);
-}
-
-.ctl__abort-wrap:hover .ctl__abort-hint,
-.ctl__btn--abort-holding + .ctl__abort-hint {
-  opacity: 1;
-  transform: none;
-}
-
-/* reduced-motion：充能/回退/气泡/图标全部禁过渡（按住仍逐帧跟手，松手直接归零不中断）。 */
-@media (prefers-reduced-motion: reduce) {
-  .ctl__btn--abort,
-  .ctl__abort-fill,
-  .ctl__btn--abort-holding .ctl__abort-fill,
-  .ctl__abort-icon,
-  .ctl__abort-hint {
-    transition: none;
-  }
-}
+/* U2（2026-11-30）：中断钮全套样式已随组件迁入 AbortHoldButton.vue（独立 scoped，
+   含 prefers-reduced-motion 降级），本文件零残留。 */
 
 /* 添加文件按钮内的小图标（回形针），与权限图标同 stroke 风格 */
 .ctl__add-icon {

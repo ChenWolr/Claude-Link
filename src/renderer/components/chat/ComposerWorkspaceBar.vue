@@ -1,13 +1,19 @@
 <script setup lang="ts">
-// ComposerWorkspaceBar.vue（P4b，01-实现细节.md §4.2.2）
-// ZCode 双层外托盘顶栏（左对齐紧密编排）：① 工作目录选择器（自 SessionToolbar.vue 上移至此，
-// 逐项对照迁移不丢能力：workspace-trigger / .menu 弹出层 / 最近工作区列表 / 逐条
-// 删除 / 浏览选择目录 / 清除工作目录——HEAD 原菜单本无搜索过滤，R3-G-M① 订正）② Git 分支切换器（仅有效 Git 仓库显现）③ 快捷添加
-// 目录 + 按钮（自绘 FilePickerDialog，严禁原生 dialog.show-Open-Dialog——网页版 B 链同能力）。
+// ComposerWorkspaceBar.vue（P4b，01-实现细节.md §4.2.2；U1，2026-11-30 UI polish）
+// ZCode 双层外托盘顶栏（左对齐紧密编排），现仅含两元素：
+// ① 工作目录选择器（自 SessionToolbar.vue 上移至此，逐项对照迁移不丢能力：workspace-trigger /
+//    .menu 弹出层 / 最近工作区列表 / 逐条删除 / 浏览选择目录 / 清除工作目录——HEAD 原菜单本无
+//    搜索过滤，R3-G-M① 订正；按钮文案与警示态单源走 shared resolveWorkspaceTriggerDisplay：
+//    未选兜底「工作目录」+ bar-pill--warn，已选为目录末段名；U1 起钮内不再有下拉箭头字符）；
+// ② Git 分支切换器（仅有效 Git 仓库显现）。
+// U1 移除原 ③ 快捷添加目录按钮（与菜单首项「📁 选择目录…」功能重复）及其关联函数与死样式——
+// 目录选择统一走下拉菜单 pickDirectory（自绘 FilePickerDialog，严禁原生
+// dialog.show-Open-Dialog——网页版 B 链同能力）。
 // 全文件（含注释）符合 P4-N1 禁令：搬 ZCode 参考源码时不带入该选项（禁用字面零命中）。
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useSessionStore } from '../../stores/session-store';
 import { useFsPickerStore } from '../../stores/fs-picker-store';
+import { resolveWorkspaceTriggerDisplay } from '../../../shared/composer-ui';
 import GitBranchSelector from './GitBranchSelector.vue';
 
 // R3-2：无脚本侧 props 消费者（模板按名直用 sending），defineProps 不赋值直用。
@@ -35,12 +41,10 @@ function toggleWorkspaceMenu(): void {
   if (showWorkspaceMenu.value) void sessionStore.loadRecentWorkspaces();
 }
 
-const workspaceLabel = computed(() => {
-  const dir = activeSession.value?.workingDir;
-  if (!dir) return '未选择';
-  const parts = dir.replace(/\\/g, '/').split('/').filter(Boolean);
-  return parts[parts.length - 1] || dir;
-});
+// U1：触发按钮文案与警示态单源（shared resolveWorkspaceTriggerDisplay）——未选/空/纯空白
+// 兜底「工作目录」+ warn，已选为末段名；computed 直喂 activeSession，跨会话快切即时重算。
+const workspaceDisplay = computed(() => resolveWorkspaceTriggerDisplay(activeSession.value?.workingDir));
+const workspaceLabel = computed(() => workspaceDisplay.value.label);
 
 async function pickDirectory() {
   // 先关下拉再弹自绘选择器（时序与旧原生弹窗一致）。
@@ -81,16 +85,6 @@ async function clearWorkspace() {
   }
 }
 
-// 快捷添加目录 + 按钮：直接唤起自绘目录选择器（严禁原生 dialog.show-Open-Dialog——网页版
-// 点击无响应），选中后切 setActiveSessionWorkingDir（留痕统一前置在 store 内，R2-P3-3 同
-// pickDirectory：此处零直调，每次选目录仅发 1 次 WORKSPACE_ADD_RECENT）。
-async function quickAddWorkspace() {
-  const r = await fsPickerStore.openFilePicker({ mode: 'directory', title: '选择工作目录' });
-  if (r && r.kind === 'directory') {
-    await sessionStore.setActiveSessionWorkingDir(r.dir);
-  }
-}
-
 // Git 分支切换联动：分支变化 → 通知父级（ChatPage 在右栏改动面板在场时刷新 changesStore）。
 function onBranchSwitched(branch: string): void {
   emit('branchSwitched', branch);
@@ -121,7 +115,7 @@ onUnmounted(() => {
       <button
         type="button"
         data-testid="workspace-trigger"
-        :class="['bar-pill', { 'bar-pill--warn': !activeSession?.workingDir }]"
+        :class="['bar-pill', { 'bar-pill--warn': workspaceDisplay.isUnset }]"
         :disabled="sending"
         :title="activeSession?.workingDir ?? '未选择工作空间（运行前必须选择）'"
         @click="toggleWorkspaceMenu()"
@@ -130,7 +124,6 @@ onUnmounted(() => {
           <path d="M3 6l2-2h5l2 2h9v12H3z" />
         </svg>
         {{ workspaceLabel }}
-        <span class="bar-pill-caret" aria-hidden="true">⌄</span>
       </button>
       <div v-if="showWorkspaceMenu" class="menu">
         <button type="button" class="menu__item menu__item--accent" @click="pickDirectory">📁 选择目录…</button>
@@ -175,20 +168,6 @@ onUnmounted(() => {
       :disabled="sending"
       @switched="onBranchSwitched"
     />
-
-    <!-- ③ 快捷添加目录 +：自绘选择器（严禁原生 dialog.show-Open-Dialog） -->
-    <button
-      type="button"
-      data-testid="workspace-add-quick"
-      class="bar-pill bar-pill--icon"
-      title="选择或添加工作目录"
-      :disabled="sending"
-      @click="quickAddWorkspace"
-    >
-      <svg class="bar-pill-icon" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M12 5v14 M5 12h14" />
-      </svg>
-    </button>
   </div>
 </template>
 
@@ -241,11 +220,6 @@ onUnmounted(() => {
   cursor: not-allowed;
 }
 
-.bar-pill--icon {
-  padding: 4px 7px;
-  color: var(--color-text-muted);
-}
-
 .bar-pill--warn {
   /* E2-04 裁决形态随工作空间钮迁入顶栏（自 SessionToolbar .ctl__btn--warn 迁锚）：
      未选工作目录 = 50% warn 描边 + warn-strong 文字（半透明描边 alpha=0.5<1 可辨）；
@@ -268,13 +242,6 @@ onUnmounted(() => {
   stroke-linecap: round;
   stroke-linejoin: round;
   opacity: 0.85;
-}
-
-.bar-pill-caret {
-  flex-shrink: 0;
-  color: var(--color-text-muted);
-  font-size: 0.75rem;
-  line-height: 1;
 }
 
 /* 弹出层：样式对齐 SessionToolbar .menu 先例（向上弹出；menu__recent-list 4 条封顶滚动） */

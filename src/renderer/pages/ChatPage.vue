@@ -19,6 +19,7 @@ import MessageList from '../components/chat/MessageList.vue';
 import ChatInput from '../components/chat/ChatInput.vue';
 import TurnTimer from '../components/chat/TurnTimer.vue';
 import SessionToolbar from '../components/chat/SessionToolbar.vue';
+import AbortHoldButton from '../components/chat/AbortHoldButton.vue';
 import ComposerWorkspaceBar from '../components/chat/ComposerWorkspaceBar.vue';
 import { useChangesStore } from '../stores/changes-store';
 import AttachmentDraftList from '../components/chat/AttachmentDraftList.vue';
@@ -27,6 +28,8 @@ import type { ChatSendPayload, AttachmentSummary } from '../../shared/types/atta
 import { filterDraftAttachmentsByQuota, draftQuotaKindFromMime, type DraftQuotaItem } from '../../shared/draft-attachment-quota';
 import { taskEtaText } from '../../shared/queue-eta';
 import { resolveQueueDelaySeconds } from '../../shared/queue-config';
+import { resolveComposerPrimaryAction } from '../../shared/composer-ui';
+import { deriveQueueStatusStrip, type QueueStripLine } from '../utils/queue-status-strip';
 import { setFileLinkWorkspaceRoot } from '../utils/markdown';
 import { createTrailingThrottle } from '../utils/trailing-throttle';
 
@@ -179,43 +182,22 @@ const queueRecovering = computed(() =>
   queueEnabled.value && !!store.activeSession?.id
   && taskStore.overviewReadyBySession[store.activeSession.id] !== true);
 const chatInputDisabled = computed(() => (sending.value && !queueEnabled.value) || queueRecovering.value);
-// A3 队列状态轻量指示（00 行为规范 A3-2）：五态文本派生自 taskStore 权威投影
+// A3 队列状态轻量指示（00 行为规范 A3-2）：四态文本派生自 taskStore 权威投影
 //（queueState ← getQueueOverview 回包 + QUEUE_EVENT；tasks ← loadOverview/tasks_changed），
 // 随 QUEUE_EVENT 增量自动更新（App.vue 全局订阅），无本地计时/估算；桌面与网页同组件同源。
-type QueueStripLine =
-  | { kind: 'recovering'; text: string; warn: boolean }
-  | { kind: 'countdown'; text: string; warn: boolean; percent: number }
-  | { kind: 'running'; text: string; warn: boolean }
-  | { kind: 'halt'; text: string; warn: boolean }
-  | { kind: 'paused'; text: string; warn: boolean };
-const queueStatusLine = computed<QueueStripLine | null>(() => {
-  if (queueRecovering.value) return { kind: 'recovering', text: '队列状态恢复中…', warn: false };
-  if (!queueEnabled.value) return null;
-  const sid = store.activeSession?.id;
-  if (!sid || taskStore.queueState.sessionId !== sid) return null;
-  const paused = taskStore.tasks.filter((t) => t.paused).length;
-  const st = taskStore.queueState;
-  if (st.status === 'countdown') {
-    const total = st.intervalSeconds ?? 1;
-    return {
-      kind: 'countdown',
-      // 文案「队列 N 条」消歧（M-C）：tasks.length 含 paused 任务，原「N 条待执行」与暂停态并存时读作歧义。
-      text: `队列倒计时 ${st.countdownRemaining}s · 队列 ${taskStore.tasks.length} 条`,
-      warn: false,
-      percent: Math.max(0, Math.min(100, ((total - st.countdownRemaining) / total) * 100)),
-    };
-  }
-  if (st.status === 'running') return { kind: 'running', text: '队列任务执行中', warn: false };
-  if (st.standbyReason === 'halt_failed') {
-    return { kind: 'halt', text: `队列已熔断（回合失败）${paused ? ` · ${paused} 条已暂停` : ''}`, warn: true };
-  }
-  if (st.standbyReason === 'halt_interrupted') {
-    return { kind: 'halt', text: `队列已熔断（已中断）${paused ? ` · ${paused} 条已暂停` : ''}`, warn: true };
-  }
-  if (paused > 0) return { kind: 'paused', text: `${paused} 条任务已暂停`, warn: true };
-  // standby 无暂停/熔断 → 不渲染（右栏面板已覆盖常规待命态）
-  return null;
-});
+// U4：派生逻辑单源委托 utils/queue-status-strip（裁决 D4 纯函数模块，Node 侧可直测）；
+// running 态显式早退 null——不再渲染冗余执行中横条（TurnTimer 与右栏面板承载运行态）。
+const queueStatusLine = computed<QueueStripLine | null>(() => deriveQueueStatusStrip({
+  queueEnabled: queueEnabled.value,
+  queueRecovering: queueRecovering.value,
+  sessionMatches: !!store.activeSession?.id && taskStore.queueState.sessionId === store.activeSession.id,
+  status: taskStore.queueState.status,
+  standbyReason: taskStore.queueState.standbyReason,
+  countdownRemaining: taskStore.queueState.countdownRemaining,
+  intervalSeconds: taskStore.queueState.intervalSeconds,
+  totalTasks: taskStore.tasks.length,
+  pausedTasks: taskStore.tasks.filter((t) => t.paused).length,
+}));
 // IM 桥接会话桌面端只读：绑定中的会话由 IM 客户端（微信/飞书）驱动，本地收起
 // 输入区与工具栏、仅展示提示；解绑/退出登录后 SESSION_LIST 重拉即自动恢复。
 const bridgeLocked = computed(() => store.activeSession?.bridgePlatform != null);
@@ -258,6 +240,19 @@ const draftText = computed<string>({
 const draftAttachments = computed<AttachmentSummary[]>(() =>
   activeSessionId.value ? draftStore.getAttachments(activeSessionId.value) : [],
 );
+
+// U2（2026-11-30）：底栏最右 34×34 单一动作槽的主操作 4 态（shared/composer-ui 单源）——
+// 空闲 send-disabled/send-ready；发送中队列开+草稿非空 → enqueue（入队发送钮）；
+// 其余发送中（发送清空草稿的瞬间即此态）→ abort（AbortHoldButton 原地接管同一槽位）。
+// 恒由真实 sending/queueEnabled/草稿派生，无本地抢先 flag（U2-TC13：提交失败未清草稿
+// 时输入不变 → 稳定保持 enqueue，不误跳）。
+const primaryAction = computed(() => resolveComposerPrimaryAction({
+  sending: sending.value,
+  queueEnabled: queueEnabled.value,
+  hasDraftText: draftText.value.trim().length > 0,
+  hasDraftAttachments: draftAttachments.value.length > 0,
+}));
+const showAbortControl = computed(() => primaryAction.value === 'abort');
 
 // 拖放高亮：文件拖入聊天区时，给 .chat-composer 加一条临时 accent 描边（非常驻边框）。
 const dragActive = ref(false);
@@ -711,15 +706,18 @@ function handleNewSession() {
             </div>
             <template v-else>
               <!-- P4b（方案 C 内卡底栏）：SessionToolbar 注入 ChatInput footer-left 插槽——
-                   底栏左组（附件/权限/上下文）+ 右组（模型思考联合胶囊 + sending 中断钮），
-                   紧邻 ChatInput 34px 圆形发送钮左侧；sending && !queueEnabled 时发送钮隐藏、
-                   中断钮接管同一圆形按钮位；sending && queueEnabled 时两者并排（排队可提交）。 -->
+                   底栏左组（附件/权限/上下文）+ 右组（模型思考联合胶囊），紧邻 34px 单一动作槽左侧。
+                   U2（2026-11-30）：底栏最右恒为单一 34×34 动作槽——hide-send=showAbortControl
+                   （primaryAction === 'abort'）时发送钮隐藏、footer-right 的 AbortHoldButton 原地
+                   接管同一槽位（零并排双钮、零水平跳动）；队列开且草稿非空（enqueue-mode=
+                   primaryAction === 'enqueue'）时槽位切回可点入队发送钮，提交清草稿后立即复原中断钮。 -->
               <ChatInput
                 ref="chatInputRef"
                 :model-value="draftText"
                 :has-attachments="draftAttachments.length > 0"
                 :disabled="chatInputDisabled"
-                :hide-send="sending && !queueEnabled"
+                :hide-send="showAbortControl"
+                :enqueue-mode="primaryAction === 'enqueue'"
                 :commands="activeCommandSnapshot?.commands"
                 :command-status="activeCommandSnapshot?.status"
                 :command-error="activeCommandSnapshot?.error"
@@ -727,7 +725,12 @@ function handleNewSession() {
                 @send="handleSend"
               >
                 <template #footer-left>
-                  <SessionToolbar :sending="sending" @abort="abort" @compress="handleCompress" @add-attachment="onPickAttachments" />
+                  <!-- U3b：模型切换即时轻提示复用既有 showNotice（clearTimeout 连切重置 +
+                       切会话 watch 置 null 清理均既有，零新状态；轻提示不落库）。 -->
+                  <SessionToolbar :sending="sending" @compress="handleCompress" @add-attachment="onPickAttachments" @model-switched="showNotice" />
+                </template>
+                <template #footer-right>
+                  <AbortHoldButton :sending="showAbortControl" :session-key="activeSessionId" @abort="abort" />
                 </template>
               </ChatInput>
             </template>

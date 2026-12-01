@@ -1836,7 +1836,6 @@ async function reDetectCli(): Promise<void> {
         </div>
         <div class="cli-diag__body">
           <section class="cli-diag__section">
-            <div class="cli-diag__label">Claude Code CLI</div>
             <div v-if="store.detectingCli" class="cli-diag__val cli-diag__val--muted">正在检测 Claude Code CLI...</div>
             <div v-else-if="store.cliStatus?.installed" class="cli-diag__val cli-diag__val--ok">
               Claude Code CLI 已安装 — {{ store.cliStatus.version }} (<code class="cli-diag__mono" :title="store.cliStatus?.path ?? undefined">{{ store.cliStatus.path }}</code>)

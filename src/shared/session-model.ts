@@ -157,3 +157,63 @@ export function decideAgentModelOverride(
   if (input.subagent_type === 'fork') return null;
   return input.model === currentModel ? null : currentModel;
 }
+
+// 会话连接基线追踪与漂移提示（UI 打磨批 U3，计划 2026-11-30-ui-polish-8items）：
+// 「会话上一回合实际生效连接」三元组基线收口为主进程内存状态机（不落 SQLite，
+// 重启后老会话首发言视为重建基线不误报）。语义：
+//  1. 首回合（该会话无既有基线，含应用重启后首次发言）→ 仅静默写入基线，零提示；
+//  2. 三元组全等（providerId/providerName/modelId）→ 零输出；
+//  3. 任一字段不同 → 基线刷新为本回合连接，并产出精简文案
+//     `已由<旧供应商> / <旧模型> 改变为 <新供应商> / <新模型>`；
+//  4. 会话删除 → clearSession 清基线；应用重启 → clearAll 全清。
+export interface ConnectionEndpointSnapshot {
+  providerId: string | null;
+  providerName: string | null;
+  modelId: string | null;
+}
+
+/**
+ * 格式化会话中途连接切换系统消息（U3）：严格输出「已由<旧供应商> / <旧模型> 改变为
+ * <新供应商> / <新模型>」；任一侧为库外/缺省链（null/undefined/纯空白）时给明确可读
+ * 占位，绝不出现 null/undefined 字面量。
+ */
+export function formatConnectionDriftMessage(
+  prev: Pick<ConnectionEndpointSnapshot, 'providerName' | 'modelId'>,
+  current: Pick<ConnectionEndpointSnapshot, 'providerName' | 'modelId'>,
+): string {
+  const fmt = (v: Pick<ConnectionEndpointSnapshot, 'providerName' | 'modelId'>): string => {
+    const provider = (v.providerName ?? '').trim() || '默认配置';
+    const model = (v.modelId ?? '').trim() || '默认模型';
+    return `${provider} / ${model}`;
+  };
+  return `已由${fmt(prev)} 改变为 ${fmt(current)}`;
+}
+
+export interface ConnectionDriftTracker {
+  /** 记录本回合连接并与该会话基线比对：null=零漂移；非 null=精简切换文案（基线已同步刷新）。 */
+  recordAndCheck(sessionId: string, current: ConnectionEndpointSnapshot): string | null;
+  clearSession(sessionId: string): void;
+  clearAll(): void;
+}
+
+export function createConnectionDriftTracker(): ConnectionDriftTracker {
+  const lastBySession = new Map<string, ConnectionEndpointSnapshot>();
+  return {
+    recordAndCheck(sessionId: string, current: ConnectionEndpointSnapshot): string | null {
+      const prev = lastBySession.get(sessionId);
+      // 基线随本次调用先记后比（hb10-PRV-03 同值重试不双发；A→B→C 逐轮递进）。
+      lastBySession.set(sessionId, current);
+      // U3：首回合（含应用重启后对既有会话的首次发言）仅静默建基线，不产出提示。
+      if (!prev) return null;
+      // 三元组判等（hb12-PRV-03：providerId 区分同名供应商）。
+      if (prev.providerName === current.providerName && prev.modelId === current.modelId && prev.providerId === current.providerId) return null;
+      return formatConnectionDriftMessage(prev, current);
+    },
+    clearSession(sessionId: string): void {
+      lastBySession.delete(sessionId);
+    },
+    clearAll(): void {
+      lastBySession.clear();
+    },
+  };
+}

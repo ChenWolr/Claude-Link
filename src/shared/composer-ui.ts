@@ -63,3 +63,102 @@ export function getAbortHintText(holding: boolean, progress: number): string {
   const clamped = Math.max(0, Math.min(100, Number.isFinite(progress) ? progress : 0));
   return `充能中断中… ${Math.round(clamped)}%`;
 }
+
+export interface WorkspaceTriggerDisplay {
+  /** 触发按钮直接展示的文本：未选兜底「工作目录」（U1），已选为目录末段名。 */
+  label: string;
+  /** 是否为未选警示态（bar-pill--warn 驱动源；空/纯空白/null/undefined 为真）。 */
+  isUnset: boolean;
+}
+
+/**
+ * 工作目录触发按钮的显示二元组（U1，裁决 D1 单源）：
+ * - 先 `.trim()`：空串/纯空白/null/undefined 一律归「未选」→ { label: '工作目录', isUnset: true }；
+ * - 已选：反斜杠归一为 `/` 后取末段（filter(Boolean) 保尾斜杠不截出空串）；
+ *   根目录 `'/'` 归一后 parts 为空，回落原串 `'/'` 且 isUnset: false。
+ */
+export function resolveWorkspaceTriggerDisplay(
+  workingDir: string | null | undefined,
+): WorkspaceTriggerDisplay {
+  const trimmed = (workingDir ?? '').trim();
+  if (!trimmed) return { label: '工作目录', isUnset: true };
+  const normalized = trimmed.replace(/\\/g, '/');
+  const parts = normalized.split('/').filter(Boolean);
+  return { label: parts[parts.length - 1] || trimmed, isUnset: false };
+}
+
+/** 底部输入栏最右侧单一 34×34px 动作槽的主操作 4 态（U2，裁决 D2：单值输出杜绝双钮并存）。 */
+export type ComposerPrimaryAction = 'send-disabled' | 'send-ready' | 'abort' | 'enqueue';
+
+export interface ComposerPrimaryActionInput {
+  /** 是否处于回合运行中（sending）。 */
+  sending: boolean;
+  /** 队列模式是否开启（发送中仍可提交新任务入队）。 */
+  queueEnabled: boolean;
+  /** 当前草稿是否有非空白文本（trim 后判空）。 */
+  hasDraftText: boolean;
+  /** 当前草稿是否有附件。 */
+  hasDraftAttachments: boolean;
+}
+
+/**
+ * 单一主按钮槽位状态判定（U2）：
+ * - 空闲（!sending）：有草稿（文本或附件）→ send-ready（可点发送），否则 send-disabled（禁用）；
+ * - 发送中且队列开且草稿非空（sending && queueEnabled && hasDraft）→ enqueue（入队发送钮）；
+ * - 其余发送中（队列关任意草稿 / 队列开草稿空）→ abort（原地中断钮——发送清空草稿后
+ *   单槽位立即复原中断，绝不并排出现第二个主按钮）。
+ */
+export function resolveComposerPrimaryAction(
+  input: ComposerPrimaryActionInput,
+): ComposerPrimaryAction {
+  const hasDraft = input.hasDraftText || input.hasDraftAttachments;
+  if (!input.sending) return hasDraft ? 'send-ready' : 'send-disabled';
+  if (input.queueEnabled && hasDraft) return 'enqueue';
+  return 'abort';
+}
+
+/**
+ * 是否显示中断钮（U2；3 参便捷形态，委托 4 态单源实现，语义恒等于
+ * resolveComposerPrimaryAction(...) === 'abort'）。hasDraft 只看一个布尔（文本或附件
+ * 已由调用方归并）。
+ */
+export function shouldShowAbortControl(
+  sending: boolean,
+  queueEnabled: boolean,
+  hasDraft: boolean,
+): boolean {
+  return resolveComposerPrimaryAction({
+    sending,
+    queueEnabled,
+    hasDraftText: hasDraft,
+    hasDraftAttachments: false,
+  }) === 'abort';
+}
+
+// ── U3b（2026-11-30，裁决 D7）：切换模型成功后的即时轻提示文案（纯函数，不落库）──
+
+export interface ModelSwitchedToastInput {
+  prevProviderId: string | null | undefined;
+  prevModelId: string | null | undefined;
+  nextProviderId: string | null | undefined;
+  nextProviderName: string | null | undefined;
+  nextModelId: string | null | undefined;
+}
+
+/**
+ * 生成工具栏切换模型成功后的即时轻提示文案（U3b）：
+ * - 供应商 ID 与模型 ID 均未变 → 返回 null（重复点击当前模型不弹提示）；
+ * - 变更成功且目标供应商/模型有效 → 返回「模型已切换 为 <供应商> / <模型>」；
+ * - 绝不返回含 null/undefined 的脏字符串。
+ */
+export function formatModelSwitchedToast(input: ModelSwitchedToastInput): string | null {
+  const prevPid = (input.prevProviderId ?? '').trim();
+  const prevMid = (input.prevModelId ?? '').trim();
+  const nextPid = (input.nextProviderId ?? '').trim();
+  const nextMid = (input.nextModelId ?? '').trim();
+  if (!nextMid) return null;
+  if (prevPid === nextPid && prevMid === nextMid) return null;
+  const providerLabel = (input.nextProviderName ?? '').trim() || nextPid;
+  if (!providerLabel) return null;
+  return `模型已切换 为 ${providerLabel} / ${nextMid}`;
+}

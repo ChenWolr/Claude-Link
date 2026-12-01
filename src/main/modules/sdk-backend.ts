@@ -26,7 +26,7 @@ import { getConfig, getProviderModelSources, onConfigSaved } from './config-mana
 import { mergeSkillOverridesIntoSettings } from './sdk-skill-overrides';
 import { mergeMcpServersIntoSettings } from './mcp/sdk-mcp';
 import { resolveAliasToActualModel, resolveDefaultModel, sensitiveEnvKeys } from '../../shared/settings-parser';
-import { resolveSessionModel, applySessionOverrideEnv, decideAgentModelOverride } from '../../shared/session-model';
+import { resolveSessionModel, applySessionOverrideEnv, decideAgentModelOverride, createConnectionDriftTracker } from '../../shared/session-model';
 import { classifyUpstreamError, isNonRetryableUpstreamError, upstreamFatalMessage, type UpstreamErrorClassification } from '../../shared/upstream-errors';
 import { mapAskUserQuestionCancel } from '../../shared/interaction-cancel';
 import { getProjectOriginFingerprint } from './command-source-watcher';
@@ -625,7 +625,7 @@ export function markSessionDeleted(sessionId: string): void {
   clearSessionTranslations(sessionId); // P5（2026-11-19）：翻译状态/段缓存随会话删除清理（单一收口，abort 在飞 + 三表清）
   sessionProvenanceSeeds.delete(sessionId); // review-v1 §5.1：provenance 种子同生命周期清理
   sessionLastTurnOverride.delete(sessionId); // 连接加固 Task 6：回合快照随会话清理
-  sessionLastEffective.delete(sessionId); // 连接加固 Task 6：漂移检测状态随会话清理
+  connectionDriftTracker.clearSession(sessionId); // 连接加固 Task 6 / U3：漂移基线随会话清理
   // 原生 Slash Commands：会话删除时取消正在进行的命令探测并清理快照，避免 stale 命令堆积与 A/B 串扰。
   // cancelCommandProbeInternal 用 0 超时 fire-and-forget（abort 同步触发，probe 异步自行退出）。
   void cancelCommandProbeInternal(sessionId, 0);
@@ -904,7 +904,7 @@ function resolveFromCmdShim(cmdPath: string): string | undefined {
 const resolveExecutableCache = new Map<string, string | undefined>();
 
 // hb10 P2-16：整串绝对路径解析——exe 直接命中；win 下 .cmd/.bat shim 不能直接 spawn，
-// 经 resolveFromCmdShim 解出真 exe。含空格 cliPath（C:\Program Files\...）此前被按空白切首段截断必败。
+// 经 resolveFromCmdShim 解出真 exe。含空格 cliPath（如 Program Files 下含空格路径）此前被按空白切首段截断必败。
 function resolveAbsolutePathCandidate(full: string): string | undefined {
   if (!path.isAbsolute(full) || !existsSync(full)) return undefined;
   if (isLikelyExecutable(full)) return full;
@@ -1003,21 +1003,21 @@ function resolveSessionOverride(opts: SpawnOptions): ResolvedSessionOverride | n
   };
 }
 
-// 会话生效连接的漂移可见性（连接加固 Task 6）：每回合起点解析出的「实际连接」若与
-// 上一回合不同（会话所选被删/全局 lastUsed 变更/库首回退等），落库一条 system 消息。
-// 切换本身是设计内行为（工具栏切换「下一条消息起生效」），但**静默回退**必须留痕，
-// 否则用户看到的是模型行为突变 + 上游报错却无从知晓原因。首回合也落一条「初始化」提示
-//（hb10-PRV-03）；仅在变化时写一条；会话删除时清理。
-// hb10-PRV-03：连接切换系统消息构造（首回合 prev='初始化' 也走此通道）。
-function notifyDriftMessage(
+// 会话生效连接的漂移可见性（连接加固 Task 6 → UI 打磨批 U3 收窄）：每回合起点解析出的
+// 「实际连接」经 connectionDriftTracker（src/shared/session-model.ts 状态机）与上一回合基线
+// 比对——首回合（含应用重启后既有会话首次发言）仅静默建基线零提示；三元组全等零输出；
+// 仅中途变化（用户主动切换，或会话所选被删/全局 lastUsed 变更/库首回退等静默回退）落库一条
+// 精简 system 消息「已由A / B 改变为 C / D」。切换本身是设计内行为（工具栏切换「下一条消息起
+// 生效」），静默回退仍须留痕，否则用户看到的是模型行为突变 + 上游报错却无从知晓原因。
+// 会话删除经 markSessionDeleted 清基线；重启后基线随内存 Map 自然重建。
+function notifyEffectiveConnectionDrift(
   sessionId: string,
   _mainWindow: BrowserWindow,
-  prev: { providerName: string | null; modelId: string | null },
-  current: { providerName: string | null; modelId: string | null },
+  override: ResolvedSessionOverride | null,
 ): void {
-  const fmt = (v: { providerName: string | null; modelId: string | null }): string =>
-    `${v.providerName ?? '（库外/老字段链）'} / ${v.modelId ?? '别名链'}`;
-  const content = `本回合起连接已切换：${fmt(prev)} → ${fmt(current)}。若非你主动切换，请检查供应商库（会话所选的供应商/模型可能已被删除或修改）。`;
+  const current = { providerName: override?.providerName ?? null, modelId: override?.modelId ?? null, providerId: override?.providerId ?? null };
+  const content = connectionDriftTracker.recordAndCheck(sessionId, current);
+  if (!content) return;
   try {
     const persisted = messageRepo.createMessage({
       sessionId,
@@ -1034,23 +1034,6 @@ function notifyDriftMessage(
   } catch (err) {
     logger.warn(`[${sessionId}] 连接切换提示落库失败：${err instanceof Error ? err.message : String(err)}`);
   }
-}
-
-function notifyEffectiveConnectionDrift(
-  sessionId: string,
-  mainWindow: BrowserWindow,
-  override: ResolvedSessionOverride | null,
-): void {
-  const current = { providerName: override?.providerName ?? null, modelId: override?.modelId ?? null, providerId: override?.providerId ?? null };
-  const prev = sessionLastEffective.get(sessionId);
-  sessionLastEffective.set(sessionId, current);
-  // hb10-PRV-03：首回合（无 prev）也落一条提示（prev 视为「初始化」），显示与实际一致。
-  if (!prev) {
-    notifyDriftMessage(sessionId, mainWindow, { providerName: null, modelId: '初始化' }, current);
-    return;
-  }
-  if (prev.providerName === current.providerName && prev.modelId === current.modelId && prev.providerId === current.providerId) return;
-  notifyDriftMessage(sessionId, mainWindow, prev, current);
 }
 
 // hb10-CTX-01：生产 query 与 post-turn 探针共用的窗口 override 计算（单源）——
@@ -1939,9 +1922,10 @@ const postTurnProbeState = new Map<string, PostTurnProbeState>();
 // post-turn 探针复用它，保证「探针环境 === 产生该上下文的回合环境」（用户在回合中
 // 切换供应商时，探针不再漂到新连接上）。null 是有意义值（库空走老链），用 has() 区分。
 const sessionLastTurnOverride = new Map<string, ResolvedSessionOverride | null>();
-// 会话上一回合的生效连接（漂移检测用）：跨回合变化时落库一条 system 提示。
-// hb12-PRV-03：增 providerId——仅按 providerName 比对区分不了同名供应商。
-const sessionLastEffective = new Map<string, { providerName: string | null; modelId: string | null; providerId: string | null }>();
+// 会话上一回合的生效连接（漂移检测用，U3）：基线状态机收口到 src/shared/session-model.ts
+// 的 createConnectionDriftTracker（首回合静默建基线、三元组判等、基线逐轮递进）。
+// hb12-PRV-03：基线三元组含 providerId——仅按 providerName 比对区分不了同名供应商。
+const connectionDriftTracker = createConnectionDriftTracker();
 
 // 从 stream-json 输出提取 /context 报告原文：assistant 事件的 message.content[].text
 // 拼接（F1 嵌套位置），result.result 作兜底源。

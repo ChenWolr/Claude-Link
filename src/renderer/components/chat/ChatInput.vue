@@ -17,9 +17,13 @@ const props = defineProps<{
   commands?: SdkCommand[];
   commandStatus?: CommandSnapshotStatus;
   commandError?: string;
-  // P4b（方案 C 内卡底栏）：sending && !queueEnabled 时隐藏发送钮——SessionToolbar 长按
-  // 中断钮接管同一圆形按钮位；sending && queueEnabled 时两者并排（排队消息可正常提交）。
+  // P4b（方案 C 内卡底栏）：sending 槽位信号为真时隐藏发送钮——由父组件经 #footer-right
+  // 插槽挂入的中断钮（U2 起 = AbortHoldButton）原地接管同一 34×34 槽位；两钮严格互斥。
+  // U2：hideSend 改由 ChatPage 的 showAbortControl（primaryAction === 'abort'）驱动。
   hideSend?: boolean;
+  // U2（2026-11-30）：队列运行中草稿非空（primaryAction === 'enqueue'）时为 true——
+  // 发送钮 title 切「加入队列（Enter）」提示（点击/Enter 提交入队，语义随主进程路由）。
+  enqueueMode?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -394,16 +398,19 @@ onUnmounted(() => {
       />
     </div>
     <!-- P4b（方案 C 内卡底栏 c-bar 1:1）：footer 双插槽——footer-left 由 ChatPage 注入
-         SessionToolbar（左组 附件/权限/上下文 + 右组 模型思考联合胶囊 + sending 中断钮），
-         发送钮居底栏最右。sending && !queueEnabled（hideSend）时发送钮隐藏、SessionToolbar
-         长按中断钮接管同一圆形按钮位；sending && queueEnabled 时两者并排（排队可正常提交）。 -->
+         SessionToolbar（左组 附件/权限/上下文 + 右组 模型思考联合胶囊），footer-right 由
+         ChatPage 注入 AbortHoldButton（U2 起 sending 中断钮），发送钮居底栏最右。
+         U2（2026-11-30）：footer-right 锁定为恒定 34×34px 单一动作槽——hideSend
+         （= showAbortControl）时发送钮隐藏、中断钮原地接管同一槽位（严格互斥，零并排、
+         零水平跳动）；队列开且草稿非空（enqueueMode）时槽位切回可点入队发送钮。 -->
     <div class="chat-input__footer">
       <div class="chat-input__footer-left"><slot name="footer-left" /></div>
       <div class="chat-input__footer-right"><slot name="footer-right" />
         <!-- E1（slate-ui-completion）：发送钮——P4b 方案 C 改 34×34px 圆形向上箭头（原型
              c-send 1:1）；「发送」语义由 aria-label/title 承载（圆形钮不放文本节点）；
              testid/:disabled 表达式/@click 逐字保留（CDP 8 处依赖 testid；regression-tests.ts
-             disabled 正则钉同源）。v-show 隐藏不卸载（保 DOM 结构稳定，中断钮同位接管）。 -->
+             disabled 正则钉同源）。v-show 隐藏不卸载（保 DOM 结构稳定，中断钮同位接管）。
+             U2：title 按 enqueueMode 切「加入队列/发送」（Enter 提交语义提示）。 -->
         <button
           type="button"
           data-testid="chat-send-button"
@@ -411,7 +418,7 @@ onUnmounted(() => {
           v-show="!hideSend"
           :disabled="disabled || (!modelValue.trim() && !hasAttachments)"
           aria-label="发送"
-          title="发送（Enter）；Shift+Enter 换行"
+          :title="enqueueMode ? '加入队列（Enter）；Shift+Enter 换行' : '发送（Enter）；Shift+Enter 换行'"
           @click="submit"
         >
           <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -546,7 +553,8 @@ onUnmounted(() => {
 }
 
 /* P4b（方案 C 内卡底栏 c-bar 1:1）：footer 左右两栏——左栏注入 SessionToolbar（flex:1
-   吃满，右组胶囊 margin-left:auto 推到最右），右栏为发送钮；栏间 6px 联合间隙（c-grp gap）。 */
+   吃满，右组胶囊 margin-left:auto 推到最右），右栏为 34×34 单一动作槽（U2：发送钮/
+   AbortHoldButton 中断钮原地互斥接管）；栏间 6px 联合间隙（c-grp gap）。 */
 .chat-input__footer {
   display: flex;
   align-items: center;
@@ -561,10 +569,16 @@ onUnmounted(() => {
   align-items: center;
 }
 
+/* U2（2026-11-30）：footer-right 锁定为恒定 34×34px 单一动作槽——发送钮（v-show）与
+   中断钮（AbortHoldButton，v-if）原地互斥接管同一槽位；定宽定高 + flex-shrink:0 +
+   去 gap，任何状态切换槽宽恒 34px，左侧模型/思考胶囊零水平跳动（U2-TC5 几何前提）。 */
 .chat-input__footer-right {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
   flex-shrink: 0;
 }
 
@@ -587,6 +601,16 @@ textarea {
      autoResize() 驱动，max-height 在此兜底封顶。 */
   max-height: calc(0.875rem * 1.5 * 8 + 22px);
   overflow-y: auto;
+}
+
+/* U11（对齐 ZCode / Antigravity）：整张输入浮岛的聚焦反馈由外层 .chat-composer:focus-within
+   唯一承载，内层 textarea 显式覆写全局 main.css 的 textarea:focus-visible，杜绝双套彩色聚焦框；
+   不改全局 main.css，设置页与弹窗普通表单的键盘焦点环不受影响。 */
+textarea:focus,
+textarea:focus-visible {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 /* E1：发送钮 ink 化——底/字走 A2 ink 语义对（墨石近黑/白，11 套旧板经 variables.css
