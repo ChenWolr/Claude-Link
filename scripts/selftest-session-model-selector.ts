@@ -155,7 +155,11 @@ console.log('\n=== 6) 渲染层：级联选择器（A2 视觉 1:1）+ 会话选�
   const ss = readRel('src/renderer/stores/session-store.ts');
   const api = readRel('src/preload/api.ts');
 
-  check('SessionToolbar 挂载 ProviderModelSelector（替换旧 ModelSelector；生成中不再禁用）', st.includes('<ProviderModelSelector />') && !st.includes('ProviderModelSelector :disabled') && !st.includes("from './ModelSelector.vue'"));
+  // W6 收口最小同步（U3b 2026-11-30）：使用点接线升级为 @model-switched 透传，旧字面
+  // '<ProviderModelSelector />' 不再存在——改按开标签自闭合存在 + 零 :disabled 双断言，
+  // 保留旧 ModelSelector 负断言（语义不减）。
+  check('SessionToolbar 挂载 ProviderModelSelector（替换旧 ModelSelector；生成中不再禁用）',
+    /<ProviderModelSelector\b[^>]*\/>/.test(st) && !/<ProviderModelSelector\b[^>]*:disabled/.test(st) && !st.includes("from './ModelSelector.vue'"));
   check('旧 ModelSelector.vue 已删除', readRel('src/renderer/components/chat/ModelSelector.vue') === '');
 
   // a2 关键尺寸/结构契约（rem 化，随 fontScale 缩放）。

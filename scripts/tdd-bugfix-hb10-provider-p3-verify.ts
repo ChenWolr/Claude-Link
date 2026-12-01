@@ -25,6 +25,7 @@ const manager = read('src/renderer/components/providers/ProviderManager.vue');
 const modelList = read('src/renderer/components/providers/ProviderModelList.vue'); // 二轮补救：PRV-05
 const modelPicker = read('src/renderer/components/providers/ProviderModelPicker.vue'); // 二轮补救：PRV-05
 const configManager = read('src/main/modules/config-manager.ts'); // 三轮补救：hb10-PRV-04
+const sessionModel = read('src/shared/session-model.ts'); // U3 最小同步：漂移基线状态机收口至此
 
 let pass = 0;
 let fail = 0;
@@ -44,13 +45,14 @@ check('① PRV-02：toggleOpen 三态（loading/error 不跳设置页）', () =>
   assert.ok(loadIdx < libIdx, '三态守卫必须先于库空跳转');
 });
 
-// ② PRV-03 + V01。
-check('② PRV-03/V01：回退 watch immediate + 文案库外标注 + drift 首回合提示', () => {
+// ② PRV-03 + V01。（U3 最小同步：首回合「初始化」提示废除→负断言；接线改钉 tracker。）
+check('② PRV-03/V01：回退 watch immediate + 文案库外标注 + drift 首回合静默（U3 收窄）', () => {
   assert.match(selector, /\{ immediate: true \},/, '回退 watch 缺 immediate');
   assert.match(selector, /库外配置（老字段链）/, '回退文案未标注库外链');
-  const driftIdx = backend.indexOf('function notifyDriftMessage(');
-  assert.ok(driftIdx > -1, '缺 notifyDriftMessage 共享函数');
-  assert.match(backend, /notifyDriftMessage\(sessionId, mainWindow, \{ providerName: null, modelId: '初始化' \}, current\);/, '首回合缺「初始化」提示');
+  assert.ok(!backend.includes("modelId: '初始化'"), '首回合「初始化」提示残留（U3 应为负断言）');
+  assert.ok(!backend.includes('function notifyDriftMessage('), '旧 notifyDriftMessage 共享函数残留（已并入 recordAndCheck + 落库）');
+  assert.match(backend, /connectionDriftTracker\.recordAndCheck\(sessionId, current\)/, '漂移未经 connectionDriftTracker.recordAndCheck 消费');
+  assert.match(backend, /connectionDriftTracker\.clearSession\(sessionId\)/, 'markSessionDeleted 缺漂移基线清理');
 });
 
 // ③ PRV-07。
@@ -71,6 +73,8 @@ check('④ PRV-V04：restoreDeleted 成功分支补「已恢复到列表末尾�
 });
 
 // ⑤ hb12-PRV-03（二轮补救）：drift current 增 providerId（resolveSessionModel 结果透传）。
+// （U3 最小同步：基线 Map sessionLastEffective 收口为 session-model.ts 状态机——providerId
+// 传递意图改钉 ConnectionEndpointSnapshot 三元组类型与 tracker 模块级实例。）
 check('⑤ PRV-03：notifyEffectiveConnectionDrift current 增 providerId 并透传', () => {
   assert.match(backend, /providerId: resolved\.provider\.id,/, 'resolveSessionOverride 缺透传 providerId');
   assert.match(
@@ -78,10 +82,11 @@ check('⑤ PRV-03：notifyEffectiveConnectionDrift current 增 providerId 并透
     /const current = \{ providerName: override\?\.providerName \?\? null, modelId: override\?\.modelId \?\? null, providerId: override\?\.providerId \?\? null \};/,
     'current 缺 providerId',
   );
+  assert.match(backend, /const connectionDriftTracker = createConnectionDriftTracker\(\);/, '缺 connectionDriftTracker 模块级实例');
   assert.match(
-    backend,
-    /const sessionLastEffective = new Map<string, \{ providerName: string \| null; modelId: string \| null; providerId: string \| null \}>\(\);/,
-    'sessionLastEffective 缺 providerId 字段',
+    sessionModel,
+    /export interface ConnectionEndpointSnapshot \{\s*providerId: string \| null;\s*providerName: string \| null;\s*modelId: string \| null;\s*\}/,
+    'ConnectionEndpointSnapshot 基线三元组缺 providerId 字段',
   );
 });
 
@@ -139,9 +144,10 @@ check('⑩ PRV-02：ProviderModelList 用法补 :key="current.id"（与 Picker �
 });
 
 // ⑪ hb12-PRV-03（三轮补救 hb13-v B5）：漂移比对真正消费 providerId（管道已通但未参与比对）。
+// （U3 最小同步：判等随状态机移入 session-model.ts，断言改读该源，表达式原样保持。）
 check('⑪ PRV-03：漂移早退比对纳入 providerId（同名供应商可区分）', () => {
   assert.match(
-    backend,
+    sessionModel,
     /prev\.providerName === current\.providerName && prev\.modelId === current\.modelId && prev\.providerId === current\.providerId/,
     '漂移早退比对未消费 providerId（同名供应商切换被抑制）',
   );

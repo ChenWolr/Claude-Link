@@ -17,8 +17,10 @@
 //     收敛为项目单分支单表达式 computed + 新增 renderGroups 双视图切换，c4e0ede）、R1-16（循环源
 //     renderGroups / 复选框 session-card__check）。逐检查点处置留痕见各断言体旁注。
 //   (c) 申报跳过（SKIP(slate-debt)，不计失败）—— 钉面结构全史零命中或前提被现行落盘契约反转：
-//     R2-01~R2-12 整组（现行置顶形态=__pin-mark svg 常驻 row1（次序钉=tdd-b-layout-sidebar-verify B2-1b 在岗）
-//     + 置顶/删除钮在 __ops 组 hover/focus-within 显现（同卷 B2-3/B2-4b/B2-6a 在岗））；R1-08/R1-10（「项目组
+//     R2-01~R2-12 整组（现行置顶形态（U8 2026-11-30 后）=标题左侧 16px __lead 单槽唯一 pinbtn：未置顶
+//     hover/focus-within 显形、已置顶 --pinned 高亮常显（紧急态静息让位状态点，sidebar-pin-slot.ts 5 态单源；
+//     c4e0ede 时代的 __pin-mark svg 常驻已绝迹）；次序钉=tdd-b-layout-sidebar-verify B2-1b 在岗 + 删除钮
+//     仍在 __ops 组 hover/focus-within 显现（同卷 B2-3/B2-4b/B2-6a 在岗））；R1-08/R1-10（「项目组
 //     内置顶优先/不跨组提取」前提被 UI13-P3 落盘契约反转：src/renderer/utils/group-sessions.ts 置顶提取段，
 //     登记卷 scripts/tdd-group-sessions-verify.ts「置顶跨组提取…」「置顶组内按 pinnedAt DESC…」例在岗钉同契约）。
 //     已落盘但登记卷未覆盖的碎片（侧栏 togglePin 接线恰 1 处 / pinbtn title/aria 逐字 / 暂态 !session.transient
@@ -159,7 +161,11 @@ check('R1-04 点「项目」进入项目分组视图（@click 接线 + viewGroup
   assert.ok(script.includes('const viewGroups = computed<SessionGroup[]>(() => groupSessionsByProject(store.displayedSessions));'),
     'viewGroups 未消费 groupSessionsByProject(displayedSessions)（现行=项目单分支单表达式 computed，UI13-P3）');
   assert.ok(template.includes('<template v-for="group in renderGroups" :key="group.key">'), '单模板循环源未切 renderGroups（UI13-P3）');
-  assert.equal(countOccurrences(template, 'v-for="session in group.sessions"'), 1, '会话行 v-for 应恰 1 处（单模板）');
+  // R3-H1（2026-12-01，round-002 R2-P1b）：U5 节后单模板循环源迁 groupSlice(group).visible
+  //   （AppSidebar.vue:593），锚同步至现形态；旧形态 group.sessions 零残留负断言加固
+  //   （同 tdd-b-layout B1-2b 同款写法——恢复旧源或双分支即红）。
+  assert.equal(countOccurrences(template, 'v-for="session in groupSlice(group).visible"'), 1, '会话行 v-for 应恰 1 处（单模板，现行源=groupSlice(group).visible，U5）');
+  assert.equal(countOccurrences(template, 'v-for="session in group.sessions"'), 0, '旧形态 v-for="session in group.sessions" 应零残留（U5 后单模板已迁 groupSlice(group).visible）');
 });
 
 // 〔R2-H 修锚至现形态（类别 b，2026-11-25）：全部臂现行=renderGroups 三元 false 分支，日期组显式归一为
@@ -337,39 +343,40 @@ console.log('\n=== R2 置顶按钮移至会话卡前方 · 12 例（R2-H 口径 
 //   hover/:focus-within 显隐 + --pinned 恒显块 + r1/r2 行容器」形态在**任何 src 提交中都从未存在**
 //   （git log -S 'session-link__r1' -- src/ 全史零提交，2026-11-25 亲自复核；session-link__pinbtn 仅 eecc1ba
 //   旧平铺卡形态存在过，c4e0ede（UI13）整体移除）→ 头注口径 (c) 整组 SKIP(slate-debt)，断言体不删改归
-//   独立任务重写。现行落盘置顶形态与覆盖岗：
-//   - 置顶标识 __pin-mark svg 常驻 row1（v-if="session.pinnedAt != null"），次序=状态点→pin-mark→名称
-//     （tdd-b-layout-sidebar-verify B2-1b 在岗）；
-//   - 置顶钮 session-card__pinbtn 在 row1 右端 __ops 组（.session-card__pinbtn 在岗），组 hover/focus-within
-//     显现（同卷 B2-4b/B2-4c 在岗），批量态整组 v-if="!batchMode" 隐藏、暂态 v-if="!session.transient" 隐藏；
+//   独立任务重写。现行落盘置顶形态与覆盖岗（round-002 M7 按 U8 后形态更新注释，断言体/SKIP 语义不动）：
+//   - 置顶钮 session-card__pinbtn 在标题左侧 16px __lead 单槽唯一（U8 2026-11-30 后，AppSidebar.vue 在岗；
+//     c4e0ede 时代的 __pin-mark svg 常驻已绝迹），未置顶 hover/focus-within 显形（同卷 B2-4b/B2-4c 在岗）、
+//     已置顶 --pinned 高亮常显（紧急态静息让位状态点）；批量/暂态守卫 v-if="!batchMode && !session.transient"
+//     在 pinbtn 本体（5 态决策单源=src/renderer/utils/sidebar-pin-slot.ts resolveSidebarLeadSlot；
+//     次序钉=tdd-b-layout-sidebar-verify B2-1b 在岗）；
 //   - 已落盘但登记卷未覆盖的碎片（侧栏 togglePin 接线恰 1 处 / pinbtn title/aria 逐字 / 上述两守卫 / 批量
 //     checkbox 首位）留独立任务按当时落盘形态归岗。
 //   同组先例：scripts/cdp-layout-e2e.mjs R1/R2 场景组整组 SKIP 留痕（其 main() 注记）。〕
 
 skipSlate('R2-01 位置钉：置顶钮在 r1（状态灯后、标题前），r2 仅 chip→⏳→时间→删除（r1/r2 切片 + indexOf 次序 + 负向）',
-  'r1/r2 行容器全史零命中（git log -S \'session-link__r1\' 零提交）；现行置顶标识=__pin-mark 常驻 row1 且次序钉在岗（B2-1b），r2 现行=项目徽章→时间（B2-1c）');
+  'r1/r2 行容器全史零命中（git log -S \'session-link__r1\' 零提交）；现行置顶标识=__lead 槽 pinbtn --pinned 高亮常显（U8 后）且次序钉在岗（B2-1b），r2 现行=项目徽章→时间（B2-1c）');
 skipSlate('R2-02 原静态图钉标识零残留（同位不双 pin）：__pinned 双形态零命中 + pinbtn 恰 1 处 + CSS 块零残留',
-  '迁位 pinbtn 形态从未落盘；「静态 __pinned 零残留」负向钉已由 B2-1b 负向分支承载，「v-if 字面零残留」前提被现行 __pin-mark v-if 落盘形态取代');
+  '迁位 pinbtn 形态从未落盘；「静态 __pinned 零残留」负向钉已由 B2-1b 负向分支承载，「v-if 字面零残留」前提先后被两代落盘形态取代（c4e0ede __pin-mark v-if → U8 后 __lead 单槽 pinbtn v-if，__pin-mark 已绝迹）');
 skipSlate('R2-03 已置顶恒显 accent：--pinned CSS 块四声明齐备 + 声明序在基础块之后 + 选择器不依赖 hover 前缀 + 零硬编码 hex',
-  '--pinned 恒显块从未落盘（现行置顶态 accent 视觉=__pin-mark CSS 常驻，B2-1b 旁注在岗；无 hover 钮形态可钉）');
+  '--pinned 恒显块从未落盘（现行置顶态 accent 视觉=__lead 槽 pinbtn --pinned CSS 常显（U8 后），B2-1b 旁注在岗；无 hover 钮形态可钉）');
 skipSlate('R2-04 置顶/取消置顶点击走 store.togglePin（乐观重排）：接线恰 1 处 + --pinned 双态类绑定恰 1 处',
-  '接线半已落盘（@click.stop="store.togglePin(session.id)" 在 __ops 组内恰 1 处）；--pinned 双态类绑定未落盘（现行置顶态由 __pin-mark v-if 承载）；接线计数归岗留独立任务');
+  '接线半已落盘（@click.stop="store.togglePin(session.id)" 在 __lead 槽 pinbtn 内恰 1 处，U8 迁位后在岗）；--pinned 双态类绑定未落盘（现行置顶态由 __lead 槽 pinbtn --pinned 类绑定承载（U8 后））；接线计数归岗留独立任务');
 skipSlate('R2-05 未置顶钮 hover/:focus-within 显现：后代选择器规则组在场 + 与 delete 显现组 200 字符相邻（易红点零改动）',
   '前置位 pinbtn 专属 hover 显现组从未落盘；现行 ops 组整组 hover/focus-within 显现=B2-4b/B2-4c 在岗');
 skipSlate('R2-06 键盘可达：pinbtn :focus-visible 焦点环在场 + 隐藏态 width:0/opacity:0（非 display:none）+ :focus-within 分支并存',
   'pinbtn :focus-visible/隐藏三件套面从未落盘；现行键盘可达面=ops 组 :focus-within 分支 + 组内钮 type="button"（B2-4c 在岗）');
 skipSlate('R2-07 暂态会话不渲染置顶钮：v-if 守卫字面 !batchMode && !session.transient 在 r1 且恰 1 处',
-  'r1 容器与合取守卫字面从未落盘；现行语义以分解形态落盘（__ops 整组 v-if="!batchMode" + pinbtn v-if="!session.transient"），归岗留独立任务');
+  'r1 容器与合取守卫字面从未落盘；现行语义落盘于 __lead 槽 pinbtn 本体合取守卫 v-if="!batchMode && !session.transient"（U8 后，5 态决策单源 sidebar-pin-slot.ts），归岗留独立任务');
 skipSlate('R2-08 title/aria 双属性逐字（owner §0-4：title=短文案、aria-label=文案+会话名；用例卷 R2-08「title 也含名」为出卷口误，不据此改 title）',
-  'r1 迁位形态从未落盘；title/aria 逐字已按 owner §0-4 口径落盘于 __ops 组 pinbtn（AppSidebar.vue :title/:aria-label），归岗留独立任务');
+  'r1 迁位形态从未落盘；title/aria 逐字已按 owner §0-4 口径落盘于 __lead 槽 pinbtn（U8 迁位后在岗，AppSidebar.vue :title/:aria-label），归岗留独立任务');
 skipSlate('R2-09 批量模式置顶钮隐藏、r1 首位为复选框：!batchMode 守卫在 r1 置顶钮 + checkbox 先于置顶钮',
   '「r1 首位复选框+迁位置顶钮」从未落盘；现行=批量 checkbox 为 row1 首位（v-if="batchMode"）、批量态 __ops 整组隐藏（B2-3 在岗），归岗留独立任务');
 skipSlate('R2-10 时间列↔删除钮 hover 互换机制保持（时间隐藏/删除显现/批量 time 恢复三组规则字面在场）',
   '时间列↔删除钮 hover 互换从未落盘；现行=时间 row2 常驻、删除钮在 __ops 组 hover 显现（B2-4b 在岗）');
 skipSlate('R2-11 置顶点击走既有 store 动作（接线恰 1 处且在 r1，不旁路 store.togglePin 乐观 patch/失败回滚）',
-  'r1 接线从未落盘；现行接线 @click.stop="store.togglePin(session.id)" 在 __ops 组内恰 1 处，归岗留独立任务');
+  'r1 接线从未落盘；现行接线 @click.stop="store.togglePin(session.id)" 在 __lead 槽 pinbtn 内恰 1 处（U8 迁位后在岗），归岗留独立任务');
 skipSlate('R2-12 连点置顶终态一致（形态断言：--pinned 双态由 session.pinnedAt 单一权威源驱动 + 两连点回落未置顶 + 无本地累加态）',
-  '--pinned 双态类绑定从未落盘；现行置顶态单一权威源=session.pinnedAt → __pin-mark v-if（B2-1b 在岗），连点终态语义随 R2-04 接线归岗留独立任务');
+  '--pinned 双态类绑定从未落盘；现行置顶态单一权威源=session.pinnedAt → __lead 槽 pinbtn --pinned 类绑定（U8 后；B2-1b 在岗），连点终态语义随 R2-04 接线归岗留独立任务');
 
 console.log(`\n[R1/R2 恢复卷 · R2-H 同步后] 通过 ${pass} / 失败 ${fail} / 申报跳过(slate-debt) ${skipped}`);
 process.exit(fail === 0 ? 0 : 1);

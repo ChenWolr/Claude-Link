@@ -2,17 +2,18 @@
 // 五点 UI v2 · 点 p2「侧栏会话行悬停操作零静息占位」契约脚本（P2-T1~T10 逐条转写）。
 // 视觉与交互 1:1 唯一基准：docs/prototypes/ui-five-points-2026-11-29/option-a-zcode-native-v2.html
 //   （原型 L193-224：.session-card 三级 --row-bg / .session-card__ops 绝对定位右浮层 + 渐变遮罩
-//    + hover / focus-within 显隐；本点补长按中断态 .session-card__ops--holding 第三路显隐）。
+//    + hover / focus-within 显隐；旧补的 --holding 第三路显隐已随 U9（2026-11-30）侧栏中断钮
+//    移除，显隐收敛为 hover / focus-within 两路）。
 // 断言面（源码结构钉 + 纯函数行为直测，同仓 tdd-sidebar-card-pin-verify 出卷口径）：
 //   P2-T1 静息态操作区脱离文档流（position:absolute + opacity:0 + pointer-events:none，零占位）
 //   P2-T2 悬停浮层显隐走 opacity/pointer-events（零 display 切换 → 标题/行宽零抖动）
 //   P2-T3 浮层遮挡背景：linear-gradient(90deg, transparent→var(--row-bg)) 渐变遮罩（非纯透明）
 //   P2-T4 超长标题静息态延展至行尾（基座 padding 不残留按钮预留位，标题 flex:1 省略）
-//   P2-T5 暂态会话不渲染置顶按钮（v-if="!session.transient" 守卫）
+//   P2-T5 暂态会话不渲染置顶按钮（U8 合并守卫 v-if="!batchMode && !session.transient"）
 //   P2-T6 批量模式整组不渲染浮层（v-if="!batchMode" 守卫）
 //   P2-T7 浮层删除钮仍接 confirmDelete 单删确认（不可撤销文案保留）
 //   P2-T8 :focus-within 三路显隐之一（键盘焦点浮层可见）
-//   P2-T9 长按中断态 .session-card__ops--holding 三路显隐之一（模板绑定按行过滤）
+//   P2-T9 (U9 2026-11-30 同步) 零 --holding 第三路负断言 + ops 容器零 holding 绑定、侧栏零中断钮
 //   P2-T10 浮层置顶钮接 store.togglePin + 搜索过滤态置顶优先排序（纯函数直测 + store/repo 链钉）
 // 运行：npx tsx scripts/tdd-ui-v2-p2-sidebar-hover-ops-verify.ts
 // （登记：由 P9 点统一收口 scripts/selftest-static-list.txt 与 tsconfig.tdd.json，本点不碰注册表。）
@@ -114,7 +115,8 @@ function session(
 
 // ── .session-card__ops 样式块与显隐规则组定位 ──
 const opsBlock = ruleBlock(style, '.session-card__ops {');
-// 显隐规则组：hover / focus-within / --holding 三路合一（原型 L215-216 形态 + 本点 --holding 扩展）。
+// 显隐规则组：hover / focus-within 两路合一（原型 L215-216 形态；U9 2026-11-30 起旧 --holding
+// 第三路已随侧栏中断钮移除）。
 const showIdx = style.indexOf('.session-card:hover .session-card__ops');
 assert.ok(showIdx > -1, '缺 .session-card:hover .session-card__ops 显隐规则');
 const showGroup = sliceBalanced(style, showIdx);
@@ -191,14 +193,15 @@ check('T4-2 标题单行省略 + 占满有效内容区（flex:1 + min-width:0 + 
 
 console.log('\n=== P2-T5 · 暂态会话不渲染置顶按钮（边界值） ===');
 
-check('T5-1 置顶钮 v-if="!session.transient" 守卫保留（暂态未落库禁置顶）', () => {
+check('T5-1 置顶钮守卫保留（U8 合并形态：v-if="!batchMode && !session.transient"，暂态未落库禁置顶 + 批量隐藏）', () => {
   const btnStart = sidebar.indexOf('class="session-card__pinbtn"');
   assert.ok(btnStart > -1, '缺置顶钮');
   const btnSlice = sidebar.slice(btnStart, sidebar.indexOf('</button>', btnStart));
   // 守卫在钮开标签上（切片自 class 起向后看 title/接线之前即含 v-if 不可靠，改为向前回溯开标签）
   const tagStart = sidebar.lastIndexOf('<button', btnStart);
   const openTag = sidebar.slice(tagStart, btnStart);
-  assert.ok(openTag.includes('v-if="!session.transient"'), '置顶钮缺暂态守卫 v-if="!session.transient"（重构误删暂态禁置顶）');
+  assert.ok(openTag.includes('!session.transient') && openTag.includes('!batchMode'),
+    '置顶钮缺复合守卫 !batchMode && !session.transient（重构误删暂态禁置顶/批量隐藏）');
   assert.ok(btnSlice.includes('@click.stop="store.togglePin(session.id)"'), '置顶钮置顶接线丢失');
 });
 
@@ -234,22 +237,20 @@ check('T8-1 :focus-within 为显隐三路之一（仅绑 :hover 遗漏键盘路�
   assert.match(groupBlock, /opacity:\s*1;\s*pointer-events:\s*auto;/, '显隐组缺 opacity+pointer-events 双声明');
 });
 
-console.log('\n=== P2-T9 · 长按中断态浮层稳定可见（并发与状态） ===');
+console.log('\n=== P2-T9 · 显隐仅 hover / focus-within 两路（U9 2026-11-30 同步，并发与状态） ===');
 
-check('T9-1 .session-card__ops--holding 为显隐三路之一（长按期指针微抖不闪断）', () => {
+check('T9-1 (U9 负断言) 显隐规则组无 --holding 第三路（长按中断态已随侧栏中断钮移除）+ 两路同组保留', () => {
   const groupStart = style.indexOf('.session-card:hover .session-card__ops');
   const groupBlock = sliceBalanced(style, groupStart);
-  assert.ok(groupBlock.includes('.session-card__ops--holding'), '显隐规则组缺 --holding 长按中断态分支（长按浮层闪断）');
+  assert.ok(!groupBlock.includes('--holding'), '显隐规则组仍含 --holding 第三路（U9 后应绝迹）');
+  assert.ok(groupBlock.includes('.session-card:focus-within .session-card__ops'), 'hover / focus-within 两路应同组保留');
 });
-check('T9-2 模板 ops 容器绑定 --holding 类且按行过滤（interruptHolding && holdTargetId === session.id）', () => {
+check('T9-2 (U9 负断言) ops 容器零 --holding 类绑定、侧栏零中断钮（防回潮）', () => {
   const opsStart = sidebar.indexOf('class="session-card__ops"');
   assert.ok(opsStart > -1, '缺 ops 容器');
   const tagSlice = sidebar.slice(opsStart, sidebar.indexOf('>', opsStart));
-  assert.match(
-    tagSlice,
-    /'session-card__ops--holding':\s*interruptHolding && holdTargetId === session\.id/,
-    'ops 容器缺 --holding 类绑定或未按行过滤（B 卡同显按压态浮层）',
-  );
+  assert.ok(!tagSlice.includes('--holding'), 'ops 容器仍绑定 --holding 类（U9 后应绝迹）');
+  assert.ok(!sidebar.includes('session-card__interrupt'), '侧栏仍残留中断钮');
 });
 
 console.log('\n=== P2-T10 · 搜索过滤态浮层置顶保持优先排序（并发与状态） ===');

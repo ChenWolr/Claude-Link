@@ -302,30 +302,44 @@ check('结构钉①：queue-strip 载体存在（data-testid/role/v-if 绑定 qu
   const composerIdx = chatPageSrc.indexOf('class="chat-composer"');
   assert(stripIdx > -1 && composerIdx > stripIdx, '指示条须插在 .chat-composer 之前（输入区上方唯一队列可见面）');
 });
-check('结构钉②：queueStatusLine 五态 kind 齐备（recovering/countdown/running/halt/paused）', () => {
+check('结构钉②：queueStatusLine 四态 kind 齐备（recovering/countdown/halt/paused；U4 起 running 不再渲染）', () => {
+  // U4 同步（2026-11-30）：派生逻辑单源委托 utils/queue-status-strip（裁决 D4），kind 断言随迁；
+  // running 态改为显式早退 null（移除冗余执行中横条且防穿透 paused/halt 分支）。
+  const stripSrc = read('src/renderer/utils/queue-status-strip.ts');
+  assert(stripSrc.length > 0, '缺 src/renderer/utils/queue-status-strip.ts（四态派生单源）');
+  assert(stripSrc.includes('export function deriveQueueStatusStrip'), '缺 deriveQueueStatusStrip 导出');
+  for (const kind of ['recovering', 'countdown', 'halt', 'paused']) {
+    assert(stripSrc.includes(`kind: '${kind}'`), `四态缺 kind '${kind}'`);
+  }
+  assert(!stripSrc.includes("kind: 'running'"), 'QueueStripLine 不得含 running 成员（U4 移除）');
   const idx = chatPageSrc.indexOf('const queueStatusLine = computed');
   assert(idx > -1, 'ChatPage 缺 queueStatusLine computed');
-  const lineEnd = chatPageSrc.indexOf('\n});', idx);
+  const lineEnd = chatPageSrc.indexOf('\n}));', idx);
   const body = chatPageSrc.slice(idx, lineEnd);
-  for (const kind of ['recovering', 'countdown', 'running', 'halt', 'paused']) {
-    assert(body.includes(`'${kind}'`), `五态缺 kind '${kind}'`);
-  }
-  assert(body.includes("status === 'countdown'"), 'countdown 态须判 queueState.status');
-  assert(body.includes("status === 'running'"), 'running 态须判 queueState.status');
-  assert(body.includes("standbyReason === 'halt_failed'"), '熔断态须判 standbyReason=halt_failed');
-  assert(body.includes("standbyReason === 'halt_interrupted'"), '熔断态须判 standbyReason=halt_interrupted');
+  assert(body.includes('deriveQueueStatusStrip('), 'queueStatusLine 须委托 deriveQueueStatusStrip');
+  assert(stripSrc.includes("if (input.status === 'running') return null;"), 'running 态须显式早退 return null（防穿透 paused/halt 分支）');
+  assert(stripSrc.includes("status === 'countdown'"), 'countdown 态须判 queueState.status');
+  assert(stripSrc.includes("standbyReason === 'halt_failed'"), '熔断态须判 standbyReason=halt_failed');
+  assert(stripSrc.includes("standbyReason === 'halt_interrupted'"), '熔断态须判 standbyReason=halt_interrupted');
   assert(body.includes('.filter((t) => t.paused)'), '暂停计数须由 tasks.filter(paused) 派生');
+  assert(!chatPageSrc.includes('队列任务执行中'), 'U4 负断言：ChatPage.vue 不得再含「队列任务执行中」字面量');
 });
-check('结构钉③：五态文案字面（恢复中/倒计时+秒数+条数/执行中/熔断双因/暂停 N 条）', () => {
-  for (const text of ['队列状态恢复中…', '队列倒计时', '· 队列 ${taskStore.tasks.length} 条', '队列任务执行中', '队列已熔断（回合失败）', '队列已熔断（已中断）', '条任务已暂停']) {
-    assert(chatPageSrc.includes(text), `缺文案「${text}」`);
+check('结构钉③：四态文案字面（恢复中/倒计时+秒数+条数/熔断双因/暂停 N 条；U4 起无执行中文案）', () => {
+  const stripSrc = read('src/renderer/utils/queue-status-strip.ts');
+  for (const text of ['队列状态恢复中…', '队列倒计时', '· 队列 ${input.totalTasks} 条', '队列已熔断（回合失败）', '队列已熔断（已中断）', '条任务已暂停']) {
+    assert(stripSrc.includes(text), `缺文案「${text}」`);
   }
+  // U4 负断言只钉 ChatPage.vue（strip 模块按计划正本允许注释提及旧文案以说明移除背景）。
+  assert(!chatPageSrc.includes('队列任务执行中'), 'ChatPage.vue 不得再含「队列任务执行中」字面量（含注释）');
 });
-check('结构钉④：standby 无暂停/熔断不渲染（末分支 return null）', () => {
-  const idx = chatPageSrc.indexOf('const queueStatusLine = computed');
-  const lineEnd = chatPageSrc.indexOf('\n});', idx);
-  const body = chatPageSrc.slice(idx, lineEnd);
-  assert(body.trimEnd().endsWith('return null;'), 'computed 末分支须 return null（standby 无暂停不渲染，右栏面板已覆盖）');
+check('结构钉④：standby 无暂停/熔断不渲染（derive 末分支 return null）', () => {
+  const stripSrc = read('src/renderer/utils/queue-status-strip.ts');
+  const fnIdx = stripSrc.indexOf('export function deriveQueueStatusStrip');
+  const fnBody = stripSrc.slice(fnIdx);
+  const lastNull = fnBody.trimEnd().lastIndexOf('return null;');
+  assert(lastNull > -1, 'derive 缺 return null');
+  const tail = fnBody.slice(lastNull).trimEnd();
+  assert(tail === 'return null;\n}', 'derive 末分支须 return null（standby 无暂停/熔断不渲染，右栏面板已覆盖）');
 });
 check('结构钉⑤：样式 token 纪律——queue-strip 样式切片全 var()/color-mix，无裸 hex', () => {
   const styleIdx = chatPageSrc.lastIndexOf('<style scoped>');

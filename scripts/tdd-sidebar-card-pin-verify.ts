@@ -3,24 +3,30 @@
 // 2026-11-27 P1（方案 C 批次）最小口径同步：会话项回归 v0.4.16 单行轻盈——移除 row1/row2 双行
 //   结构与 session-card__proj 项目徽章（完整标题/项目路径/相对时间改原生 :title=sessionRowTitle）；
 //   置顶、1s 长按中断、@click.stop、holdTargetId 过滤与 __pinned__ 全部断言零改动保留。
+// 2026-11-30 U9（ui-polish-8items）二次同步：侧栏中断钮整链移除（中断收口至会话内部）——
+//   T3-A6/E/F/G/K/M 侧栏中断段同步为负断言（零 session-card__interrupt / canInterrupt /
+//   onInterruptPointerDown / onInterruptKeydown / ops--holding，ops 仅删除钮）；
+//   composable 本体钉（T3-F1/M2）与 preload abortChat 通道钉（T3-G2）零改动保留。
 // 对应 docs/plans/2026-11-14-ui13-batch/03-test-cases.md「P3 侧栏会话卡片化」T3-A~L 十二条：
 //   T3-A 卡片结构契约（结构钉：状态标识/标题/单行序/右上操作组，按钮 title/aria 语义）
 //   T3-B 项目视图置顶跨组浮顶直测（纯函数 groupSessionsByProject）
 //   T3-C 日期视图置顶浮顶回归钉（纯函数 groupSessionsByDate）
-//   T3-D 置顶标识可见（pin-mark 类钉，收敛后单模板一处）
-//   T3-E 中断钮门控（displayStatus ∈ {running, retrying} 且批量模式整组隐藏）
-//   T3-F 长按 1 秒触发（use-hold-action 1000ms 常量 + down/up/leave 取消形态 + 委托式接线）
-//   T3-G 中断链路与聊天区一致（活动 useChat().abort / 后台 abortChat IPC 同通道）
+//   T3-D 置顶标识可见（U8 起形态：左侧 lead 单槽唯一置顶钮，pin-mark 类绝迹）
+//   T3-E 中断钮门控（U9 2026-11-30 同步负断言：侧栏中断钮整链移除——零 canInterrupt /
+//         零 session-card__interrupt；ops 批量守卫保留）
+//   T3-F 长按 1 秒触发（U9 同步负断言：composable 本体 1000ms 常量与五件套保留——会话内
+//         AbortHoldButton 仍消费；侧栏接线零残留）
+//   T3-G 中断链路（U9 同步负断言：侧栏不再持有中断链路——中断收口至会话内部；preload
+//         abortChat 通道钉保留）
 //   T3-H 保留清单逐项存在性钉（搜索/批量/⏳/四态/选中/active/hover 显隐/分组头）
 //   T3-I 主题 token 钉（.session-card 新样式段零硬编码十六进制色值）
 //   T3-J 零影响钉（MessageBubble/MessageList/TaskQueuePanel/TaskItem 零交叉污染）
-//   T3-K 中断收口语义（活动乐观复位 / 后台不乐观改态两分支判据）
+//   T3-K 中断收口语义（U9 同步负断言：侧栏零 interruptSession / abortChat / 乐观改态字面）
 //   T3-L 置顶乐观更新与重拉竞态（patchSessionInLists 乐观 → IPC → loadSessions 权威重拉 → 回滚）
-//   T3-M (P2-B/P3 串扰) 中断钮 @click.stop 阻冒泡（短按误开会话）+ use-hold-action 注释口径修正
-//         + holding 类/fill 宽度按 holdTargetId 过滤（防按住 A 卡时 B 卡同显按压态/进度）
-//   T3-F6 (R2-P2-2 round-002) 中断钮写槽收口：@focusin 移除（焦点不再参与写槽）+
-//         onInterruptPointerDown/onInterruptKeydown 守卫函数真实行为矩阵（跨会话不误中断/
-//         持按中途不劫持/非左键·非空格回车·repeat 不写槽）
+//   T3-M (P2-B/P3 串扰 → U9 2026-11-30 同步) 中断钮已移除，负断言防回潮；卡片 @click 与
+//         use-hold-action 注释口径钉保留
+//   T3-F6 (R2-P2-2 round-002 → U9 同步) 写槽守卫（onInterruptPointerDown/onInterruptKeydown）
+//         随中断钮一并移除，负断言防回潮
 // 运行：npx tsx scripts/tdd-sidebar-card-pin-verify.ts（登记 scripts/selftest-static-list.txt）
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
@@ -131,25 +137,29 @@ check('T3-A4 单行轻盈：项目徽章 session-card__proj 移除，完整标�
 check('T3-A5 右上操作组容器 session-card__ops 挂卡片内（单处）', () => {
   assert.equal(countOccurrences(sidebar, 'class="session-card__ops"'), 1);
 });
-check('T3-A6 按钮语义齐备：置顶会话/取消置顶（随态 title）、删除会话、中断（长按 1 秒中断）', () => {
+check('T3-A6 按钮语义齐备：置顶会话/取消置顶（随态 title）、删除会话（U9 2026-11-30 起侧栏零中断钮，负断言防回潮）', () => {
   assert.ok(sidebar.includes("session.pinnedAt != null ? '取消置顶' : '置顶会话'"), '置顶钮缺随态 title');
   assert.ok(sidebar.includes('title="删除会话"'), '删除钮缺 title');
-  assert.ok(sidebar.includes('title="长按 1 秒中断"'), '中断钮缺 title');
-  assert.ok(/aria-label="[^"]*中断会话/.test(sidebar), '中断钮缺 aria-label 中断语义');
+  assert.ok(!sidebar.includes('长按 1 秒中断'), '侧栏残留中断钮 title（U9 后应绝迹）');
+  assert.ok(!/aria-label="[^"]*中断会话/.test(sidebar), '侧栏残留中断钮 aria-label（U9 后应绝迹）');
 });
-check('T3-A7 单行结构（P1 同步）：无 row1/row2 双行容器；行内序 = 状态点 → 置顶标识 → 标题 → ⏳ → 操作组', () => {
+check('T3-A7 单行结构（P1 同步；U8 改锚 pinbtn）：无 row1/row2 双行容器；行内序 = 状态点 → lead 槽置顶钮 → 标题 → ⏳ → 时间 → 操作组', () => {
   assert.ok(!sidebar.includes('session-card__row1'), 'P1 后仍残留 row1 容器');
   assert.ok(!sidebar.includes('session-card__row2'), 'P1 后仍残留 row2 容器');
   const statusIdx = sidebar.indexOf('class="session-card__status"');
-  const pinIdx = sidebar.indexOf('class="session-card__pin-mark"');
+  const pinIdx = sidebar.indexOf('class="session-card__pinbtn"');
   const nameIdx = sidebar.indexOf('class="session-card__name"');
   const pendingIdx = sidebar.indexOf('class="session-card__pending"');
+  const timeIdx = sidebar.indexOf('class="session-card__time"');
   const opsIdx = sidebar.indexOf('class="session-card__ops"');
-  const seq: [string, number][] = [['status', statusIdx], ['pin-mark', pinIdx], ['name', nameIdx], ['pending', pendingIdx], ['ops', opsIdx]];
+  const seq: [string, number][] = [['status', statusIdx], ['pinbtn', pinIdx], ['name', nameIdx], ['pending', pendingIdx], ['time', timeIdx], ['ops', opsIdx]];
   for (const [label, idx] of seq) assert.ok(idx > -1, `缺 ${label} 节点`);
   for (let i = 1; i < seq.length; i += 1) {
     assert.ok(seq[i - 1]![1] < seq[i]![1], `${seq[i - 1]![0]} 应先于 ${seq[i]![0]}（单行从左到右序）`);
   }
+  // U8：置顶钮位于 .session-card__lead 槽内（先槽后钮）
+  const leadIdx = sidebar.indexOf('class="session-card__lead"');
+  assert.ok(leadIdx > -1 && leadIdx < pinIdx, '置顶钮不在 .session-card__lead 槽内（U8 左侧单槽形态漂移）');
 });
 
 console.log('\n=== T3-B · 项目视图置顶跨组浮顶直测 ===');
@@ -231,154 +241,98 @@ check('T3-C2 空置顶 → 无置顶组（既有行为不被卡片化重构破�
   assert.deepEqual(groups.map((g) => g.key), ['today']);
 });
 
-console.log('\n=== T3-D · 置顶标识可见 ===');
+console.log('\n=== T3-D · 置顶标识可见（U8 起形态：左侧 lead 单槽唯一置顶钮） ===');
 
-check('T3-D1 pin 标识元素 session-card__pin-mark 存在且 pinnedAt != null 门控（收敛后单模板恰 1 处）', () => {
-  assert.equal(countOccurrences(sidebar, 'class="session-card__pin-mark"'), 1,
-    `实际 ${countOccurrences(sidebar, 'class="session-card__pin-mark"')} 处`);
-  assert.equal(countOccurrences(sidebar, 'class="session-card__pin-mark" v-if="session.pinnedAt != null"'), 1);
+check('T3-D1 U8 左侧单槽：pin-mark 绝迹（负断言全文件 0 处）+ .session-card__lead 恰 1 处含唯一 .session-card__pinbtn', () => {
+  assert.equal(countOccurrences(sidebar, 'session-card__pin-mark'), 0,
+    `实际 ${countOccurrences(sidebar, 'session-card__pin-mark')} 处（旧静态标识应绝迹）`);
+  assert.equal(countOccurrences(sidebar, 'class="session-card__lead"'), 1,
+    `lead 槽 ${countOccurrences(sidebar, 'class="session-card__lead"')} 处（应恰 1 处）`);
+  assert.equal(countOccurrences(sidebar, 'class="session-card__pinbtn"'), 1,
+    `置顶钮 ${countOccurrences(sidebar, 'class="session-card__pinbtn"')} 处（应恰 1 处于槽内）`);
+  assert.ok(sidebar.indexOf('class="session-card__lead"') < sidebar.indexOf('class="session-card__pinbtn"'),
+    '置顶钮不在 lead 槽内（先槽后钮）');
+  assert.ok(sidebar.includes("v-if=\"!batchMode || displayStatus(session.id) !== 'idle'\""),
+    'lead 槽缺恒挂载守卫（非批量恒 16px 占位防标题抖动）');
 });
-check('T3-D2 pin 标识常驻（非 hover 显隐）且 accent 填充样式', () => {
-  assert.match(sidebar, /\.session-card__pin-mark\s*\{[^}]*fill:\s*var\(--color-accent\)/);
+check('T3-D2 U8 已置顶高亮规则：--pinned accent 着色 + SVG 22% 柔填 + 非紧急常显（常显=置顶态恒可视）', () => {
+  assert.match(sidebar, /\.session-card__pinbtn--pinned\s*\{[^}]*color:\s*var\(--color-accent\)/);
+  assert.match(sidebar, /\.session-card__pinbtn--pinned svg\s*\{[^}]*color-mix\(in srgb, var\(--color-accent\) 22%, transparent\)/);
+  const m = /\.session-card--pinned:not\(\.session-card--urgent\) \.session-card__pinbtn\s*\{([^}]*)\}/.exec(sidebar);
+  assert.ok(m, '缺已置顶非紧急常显规则');
+  assert.ok(m[1]!.includes('opacity: 1') && m[1]!.includes('pointer-events: auto'), '常显规则缺 opacity:1/pointer-events:auto');
 });
 check('T3-D3 两视图一致：renderGroups 单模板归一（v-for="group in renderGroups" 恰 1 处）', () => {
   assert.equal(countOccurrences(template, 'v-for="group in renderGroups"'), 1);
   assert.match(sidebar, /groupByProject\.value \? viewGroups\.value : dateGroups\.value/);
 });
 
-console.log('\n=== T3-E · 中断钮门控 ===');
+console.log('\n=== T3-E · 中断钮门控（U9 2026-11-30 同步：侧栏中断钮整链移除，负断言防回潮） ===');
 
-check('T3-E1 中断钮 v-if=canInterrupt(session.id)（四态门控结构钉）', () => {
-  assert.ok(sidebar.includes('v-if="canInterrupt(session.id)"'), '中断钮缺 canInterrupt 门控');
+check('T3-E1 (U9 负断言) 中断钮绝迹：零 canInterrupt / 零 session-card__interrupt（全文件 0 处）', () => {
+  assert.equal(countOccurrences(sidebar, 'canInterrupt'), 0,
+    `仍残留 canInterrupt ${countOccurrences(sidebar, 'canInterrupt')} 处`);
+  assert.equal(countOccurrences(sidebar, 'session-card__interrupt'), 0,
+    `仍残留 session-card__interrupt ${countOccurrences(sidebar, 'session-card__interrupt')} 处`);
 });
-check('T3-E2 canInterrupt 判定恰为 displayStatus ∈ {running, retrying}', () => {
-  const fnIdx = sidebar.indexOf('function canInterrupt(');
-  assert.ok(fnIdx > -1, '缺 canInterrupt 函数');
-  const body = sliceBalanced(sidebar, fnIdx);
-  assert.match(body, /=== 'running'/);
-  assert.match(body, /=== 'retrying'/);
-  assert.ok(!/completed/.test(body) && !/idle/.test(body), '门控不得包含 completed/idle');
+check('T3-E2 (U9 负断言) 侧栏不再判定可中断：无 canInterrupt 函数（displayStatus ∈ {running, retrying} 门控随钮消失）', () => {
+  assert.ok(!sidebar.includes('function canInterrupt('), '仍残留 canInterrupt 函数');
 });
-check('T3-E3 批量模式整组隐藏：ops 容器 v-if="!batchMode"（中断钮批量不可达）', () => {
+check('T3-E3 批量模式整组隐藏保留：ops 容器 v-if="!batchMode"（U9 后删除钮批量不可达语义不变）', () => {
   assert.ok(sidebar.includes('v-if="!batchMode"') &&
     sidebar.indexOf('class="session-card__ops"') > sidebar.indexOf('v-if="!batchMode"'),
     'ops 容器缺批量模式隐藏门控');
 });
 
-console.log('\n=== T3-F · 长按 1 秒触发 ===');
+console.log('\n=== T3-F · 长按 1 秒触发（U9 2026-11-30 同步：composable 本体保留，侧栏接线零残留） ===');
 
-check('T3-F1 use-hold-action 1000ms 默认常量 + down/up/leave 三态取消形态', () => {
+check('T3-F1 use-hold-action 1000ms 默认常量 + down/up/leave 三态取消形态（composable 本体零触碰——会话内 AbortHoldButton 仍消费）', () => {
   assert.ok(holdComposable.includes('options.durationMs ?? 1000'), '缺 1000ms 默认常量');
   for (const k of ['onPointerDown', 'onPointerUp', 'onPointerLeave', 'onPointerCancel', 'resetHold']) {
     assert.ok(holdComposable.includes(k), `use-hold-action 缺 ${k}`);
   }
 });
-check('T3-F2 侧栏接线 useHoldAction（委托式：interruptHold + holdTargetId 单槽）', () => {
-  assert.match(sidebar, /useHoldAction\(/);
-  assert.match(sidebar, /const holdTargetId = ref<string \| null>\(null\)/);
-  assert.match(sidebar, /interruptHold/);
+check('T3-F2 (U9 负断言) 侧栏接线零残留：零 useHoldAction / holdTargetId / interruptHold', () => {
+  for (const id of ['useHoldAction', 'holdTargetId', 'interruptHold']) {
+    assert.equal(countOccurrences(sidebar, id), 0, `仍残留 ${id} ${countOccurrences(sidebar, id)} 处`);
+  }
 });
-check('T3-F3 指针五件套接线且 pointerdown 先经 onInterruptPointerDown 守卫写槽再启动（.prevent 抑制 mousedown 等默认行为，click 仍派发——阻冒泡见 T3-M1）', () => {
-  assert.match(sidebar, /@pointerdown\.prevent="onInterruptPointerDown\(session\.id, \$event\); interruptHold\.onPointerDown\(\$event\)"/);
-  assert.match(sidebar, /@pointermove="interruptHold\.onPointerMove\(\$event\)"/);
-  assert.match(sidebar, /@pointerup="interruptHold\.onPointerUp\(\$event\)"/);
-  assert.match(sidebar, /@pointerleave="interruptHold\.onPointerLeave\(\)"/);
-  assert.match(sidebar, /@pointercancel="interruptHold\.onPointerCancel\(\)"/);
+check('T3-F3 (U9 负断言) 指针五件套接线随中断钮移除（零中断钮 pointer 绑定）', () => {
+  assert.ok(!/@pointerdown\.prevent="onInterruptPointerDown/.test(sidebar), '仍残留中断钮 pointerdown 接线');
+  assert.ok(!sidebar.includes('interruptHold.onPointerMove'), '仍残留 pointermove 接线');
+  assert.ok(!sidebar.includes('interruptHold.onPointerUp'), '仍残留 pointerup 接线');
 });
-check('T3-F4 键盘两件 + blur 接入（可达性，对齐 SessionToolbar 形态；keydown 先经 onInterruptKeydown 守卫写槽再委托）', () => {
-  assert.match(sidebar, /@keydown="onInterruptKeydown\(session\.id, \$event\); interruptHold\.onKeydown\(\$event\)"/);
-  assert.match(sidebar, /@keyup="interruptHold\.onKeyup\(\$event\)"/);
-  assert.match(sidebar, /@blur="interruptHold\.onBlur\(\)"/);
+check('T3-F4 (U9 负断言) 键盘两件 + blur 接入随中断钮移除', () => {
+  assert.ok(!sidebar.includes('interruptHold.onKeydown'), '仍残留 keydown 接线');
+  assert.ok(!sidebar.includes('interruptHold.onKeyup'), '仍残留 keyup 接线');
+  assert.ok(!sidebar.includes('interruptHold.onBlur'), '仍残留 blur 接线');
 });
-check('T3-F5 进度可视：holdProgress 绑定填充宽度 + holding 态类', () => {
-  assert.match(sidebar, /interruptHoldProgress/);
-  assert.match(sidebar, /session-card__interrupt-fill/);
-  assert.match(sidebar, /interruptHolding/);
+check('T3-F5 (U9 负断言) 进度可视链随中断钮移除（零 interruptHoldProgress / interruptHolding / interrupt-fill）', () => {
+  for (const id of ['interruptHoldProgress', 'interruptHolding', 'session-card__interrupt-fill']) {
+    assert.equal(countOccurrences(sidebar, id), 0, `仍残留 ${id}`);
+  }
 });
 
-check('T3-F6 (R2-P2-2) 中断钮写槽收口：@focusin 移除 + onInterruptPointerDown/onInterruptKeydown 守卫真实行为（跨会话不误中断）', () => {
-  // 结构钉①：焦点不再参与写槽——@focusin 绑定必须移除（旧形态：键盘聚焦 A 后持按中途焦点
-  // 移动劫持槽位 / 指针按 B 后键盘持有误中断 B，R2-P2-2 两场景的公共根因）。
-  const btnStart = sidebar.indexOf('class="session-card__interrupt"');
-  assert.ok(btnStart > -1, '缺中断钮');
-  const btnSlice = sidebar.slice(btnStart, sidebar.indexOf('</button>', btnStart));
-  assert.ok(!btnSlice.includes('@focusin'), '中断钮仍绑定 @focusin 写槽（焦点参与写槽 = 跨会话劫持根因，R2-P2-2）');
-  // 结构钉②：守卫函数在场且模板绑定顺序 = 先守卫写槽再委托 useHoldAction（启动计时）。
-  const pdIdx = sidebar.indexOf('function onInterruptPointerDown(');
-  const kdIdx = sidebar.indexOf('function onInterruptKeydown(');
-  assert.ok(pdIdx > -1, '缺 onInterruptPointerDown 守卫函数');
-  assert.ok(kdIdx > -1, '缺 onInterruptKeydown 守卫函数');
-  // 行为矩阵（真实执行守卫函数体；TS 注解按指令签名确定性剥离，签名漂移即红）：
-  // ① 指针按下 B 写槽（此前 A 残留也被改写为 B——写槽以按下为准，焦点无关）；
-  // ② 持按中途（holding=true）另一卡 keydown 不劫持已写槽位（R2-P2-2 场景②：满 1s 误中断 A）；
-  // ③ 非左键（button!==0）不写槽；
-  // ④ 非空格/回车（key!==' '/'Enter'）不写槽；
-  // ⑤ repeat（长按连发）不写槽；
-  // ⑥ 键盘路径首按（未持按）Space 写槽 = 键盘长按目标精确落位（R2-P2-2 场景①：键盘持有不再误中断 B）。
-  const pdBody = sliceBalanced(sidebar, pdIdx);
-  const kdBody = sliceBalanced(sidebar, kdIdx);
-  const stripTs = (s: string): string => s
-    .replace(/: string\b/g, '')
-    .replace(/: PointerEvent\b/g, '')
-    .replace(/: KeyboardEvent\b/g, '')
-    .replace(/: void\b/g, '');
-  const fns = new Function('holdTargetId', 'interruptHolding', `${stripTs(pdBody)}\n${stripTs(kdBody)}\nreturn { onInterruptPointerDown, onInterruptKeydown };`) as (
-    holdTargetId: { value: string | null },
-    interruptHolding: { value: boolean },
-  ) => {
-    onInterruptPointerDown: (sessionId: string, e: { button: number }) => void;
-    onInterruptKeydown: (sessionId: string, e: { repeat: boolean; key: string }) => void;
-  };
-  const holdTargetId = { value: null as string | null };
-  const interruptHolding = { value: false };
-  const { onInterruptPointerDown, onInterruptKeydown } = fns(holdTargetId, interruptHolding);
-  // ① 指针按下 B（左键）→ 槽位写 B（旧槽位 A 残留被按下改写）
-  holdTargetId.value = 's-A';
-  onInterruptPointerDown('s-B', { button: 0 });
-  assert.equal(holdTargetId.value, 's-B', '指针按下 B 未把槽位写为 B（指针写槽链断裂）');
-  // ② 持按中途（holding=true）keydown/focusin（已移除）不得劫持 B 槽位
-  interruptHolding.value = true;
-  onInterruptKeydown('s-A', { repeat: false, key: ' ' });
-  onInterruptPointerDown('s-A', { button: 0 });
-  assert.equal(holdTargetId.value, 's-B', '持按中途另一卡事件劫持已写槽位（R2-P2-2 场景②复现）');
-  // ③⑤ 条件不满足不写槽（holding 复位后逐项验证）
-  interruptHolding.value = false;
-  onInterruptPointerDown('s-C', { button: 2 });
-  assert.equal(holdTargetId.value, 's-B', '非左键 pointerdown 仍写槽');
-  onInterruptKeydown('s-D', { repeat: false, key: 'a' });
-  assert.equal(holdTargetId.value, 's-B', '非空格/回车 keydown 仍写槽');
-  onInterruptKeydown('s-D', { repeat: true, key: ' ' });
-  assert.equal(holdTargetId.value, 's-B', 'repeat keydown 仍写槽（长按连发劫持）');
-  // ⑥ 键盘首按写槽（未持按 + Space + !repeat）
-  onInterruptKeydown('s-A', { repeat: false, key: ' ' });
-  assert.equal(holdTargetId.value, 's-A', '键盘 Space 首按未写槽（键盘长按目标错位，R2-P2-2 场景①复现）');
-  onInterruptKeydown('s-E', { repeat: false, key: 'Enter' });
-  assert.equal(holdTargetId.value, 's-E', '键盘 Enter 首按未写槽');
+check('T3-F6 (R2-P2-2 → U9 同步负断言) 写槽守卫随中断钮一并移除：零 onInterruptPointerDown / onInterruptKeydown / @focusin', () => {
+  assert.ok(!sidebar.includes('onInterruptPointerDown'), '仍残留指针写槽守卫');
+  assert.ok(!sidebar.includes('onInterruptKeydown'), '仍残留键盘写槽守卫');
+  assert.ok(!/@focusin/.test(sidebar), '仍残留 @focusin 绑定（中断钮移除后不应有焦点写槽）');
 });
 
-console.log('\n=== T3-G · 中断链路与聊天区一致 ===');
+console.log('\n=== T3-G · 中断链路（U9 2026-11-30 同步：侧栏零中断链路，通道钉保留） ===');
 
-check('T3-G1 活动会话走 useChat().abort（与 SessionToolbar 同一 abort 链路）', () => {
-  assert.match(sidebar, /useChat\(\)/);
-  const fnIdx = sidebar.indexOf('async function interruptSession(');
-  assert.ok(fnIdx > -1, '缺 interruptSession');
-  const body = sliceBalanced(sidebar, fnIdx);
-  assert.match(body, /store\.activeSession\?\.id/);
-  assert.match(body, /await abortActive\(\)/);
+check('T3-G1 (U9 负断言) 侧栏不再消费 useChat / 中断会话函数（中断收口至会话内部 AbortHoldButton + Esc）', () => {
+  assert.ok(!sidebar.includes('useChat'), '侧栏仍消费 useChat（U9 后应绝迹）');
+  assert.ok(!sidebar.includes('interruptSession'), '侧栏仍残留 interruptSession');
 });
-check('T3-G2 后台会话走 window.claudeLink.abortChat（同一 CHAT_ABORT 通道，不另造轻量中止）', () => {
-  const fnIdx = sidebar.indexOf('async function interruptSession(');
-  const body = sliceBalanced(sidebar, fnIdx);
-  assert.match(body, /window\.claudeLink\.abortChat\(session\.id\)/);
+check('T3-G2 preload abortChat IPC 通道钉保留（会话内中断共用底座）+ 侧栏直调随中断钮移除', () => {
+  assert.ok(!sidebar.includes('window.claudeLink.abortChat'), '侧栏仍直调 abortChat（U9 后应绝迹）');
   // 与聊天区同一 IPC 通道（preload abortChat → CHAT_ABORT）
   const preload = read('../src/preload/api.ts');
   assert.match(preload, /abortChat: \(sessionId\) => ipcRenderer\.invoke\(IPC_CHANNELS\.CHAT_ABORT, sessionId\)/);
 });
-check('T3-G3 长按完成回调复查 canInterrupt（防回合自然结束后的幽灵 abort）', () => {
-  const cbIdx = sidebar.indexOf('useHoldAction(');
-  assert.ok(cbIdx > -1, '缺 useHoldAction 接线');
-  const body = sidebar.slice(cbIdx, cbIdx + 400);
-  assert.match(body, /canInterrupt\(target\)/);
+check('T3-G3 (U9 负断言) 长按完成回调随中断钮移除：零 useHoldAction( 侧栏接线', () => {
+  assert.ok(!sidebar.includes('useHoldAction('), '侧栏仍接线 useHoldAction');
 });
 
 console.log('\n=== T3-H · 保留清单逐项存在性钉 ===');
@@ -488,29 +442,19 @@ check('T3-J3 总验收门声明：npm run selftest:static 全量静态回归由�
   assert.ok(true);
 });
 
-console.log('\n=== T3-K · 中断收口语义 ===');
+console.log('\n=== T3-K · 中断收口语义（U9 2026-11-30 同步为负断言） ===');
 
-check('T3-K1 活动会话分支：activeSession?.id 判据 → abortActive()（乐观复位在 useChat.abort 内部）', () => {
-  const fnIdx = sidebar.indexOf('async function interruptSession(');
-  const body = sliceBalanced(sidebar, fnIdx);
-  const activeIdx = body.indexOf('store.activeSession?.id');
-  const abortIdx = body.indexOf('await abortActive()');
-  const elseIdx = body.indexOf('else await');
-  assert.ok(activeIdx > -1 && abortIdx > activeIdx, '活动分支判据/调用缺失');
-  assert.ok(elseIdx > abortIdx, '活动分支应先于后台分支');
+check('T3-K1 (U9 负断言) 活动分支随中断链路移除：零 interruptSession / 零 abortActive', () => {
+  assert.ok(!sidebar.includes('interruptSession'), '侧栏仍残留 interruptSession');
+  assert.ok(!sidebar.includes('abortActive'), '侧栏仍残留 abortActive');
 });
-check('T3-K2 后台会话分支不乐观改态：abortChat IPC 直调 + 负向钉（侧栏无 markStopped/clearStream 等乐观复位字面）', () => {
-  const fnIdx = sidebar.indexOf('async function interruptSession(');
-  const body = sliceBalanced(sidebar, fnIdx);
-  assert.match(body, /window\.claudeLink\.abortChat\(session\.id\)/);
+check('T3-K2 负向钉保留：侧栏无 markStopped/clearStream 等乐观复位字面（乐观复位只属 useChat().abort 内部）', () => {
   for (const forbidden of ['markStopped', 'clearStream', 'clearThinking', 'clearToolStream', 'finalizeAssistantStream']) {
     assert.ok(!sidebar.includes(forbidden), `侧栏不得乐观改态（出现 ${forbidden}——乐观复位只属 useChat().abort 内部）`);
   }
 });
-check('T3-K3 后台终态收口路径存在（abort 失败静默 + 终态事件兜底注释语义）', () => {
-  const fnIdx = sidebar.indexOf('async function interruptSession(');
-  const body = sliceBalanced(sidebar, fnIdx);
-  assert.match(body, /\.catch\(\(\) => \{/);
+check('T3-K3 (U9 负断言) 后台直调分支移除：零 abortChat 侧栏直调（后台中断亦收口会话内部）', () => {
+  assert.ok(!sidebar.includes('window.claudeLink.abortChat'), '侧栏仍直调 abortChat');
 });
 
 console.log('\n=== T3-L · 置顶乐观更新与重拉竞态 ===');
@@ -536,44 +480,27 @@ check('T3-L3 重拉返回旧快照也不丢置顶：跨组提取 pinnedAt DESC �
   assert.deepEqual(groups[0].sessions.map((s) => s.id), ['pin']);
 });
 
-console.log('\n=== T3-M · (P2-B/P3 串扰) 中断钮 click 阻冒泡 + hold 态目标过滤 ===');
+console.log('\n=== T3-M · (P2-B/P3 串扰 → U9 2026-11-30 同步) 中断钮负断言 + 卡片点击/注释口径钉保留 ===');
 
-check('T3-M1 中断钮绑定含 @click.stop（短按 click 冒泡到卡片 @click → 误 openSession；scoped 中断钮元素切片）', () => {
-  const start = sidebar.indexOf('class="session-card__interrupt"');
-  assert.ok(start > -1, '缺中断钮元素');
-  const btnSlice = sidebar.slice(start, sidebar.indexOf('</button>', start));
-  assert.ok(btnSlice.includes('@click.stop'), '中断钮缺 @click.stop（评审 P2-B：Chromium 实测 @pointerdown.prevent 不阻止 click 派发与冒泡）');
-  // 修法方向钉：卡片自身 @click 必须仍在——阻冒泡修在钮侧，不是拆卡片点击能力。
+check('T3-M1 (U9 负断言) 中断钮绝迹（click 阻冒泡串扰随之消失）+ 卡片自身 @click 必须仍在（删除钮阻冒泡依赖卡片点击能力）', () => {
+  assert.ok(!sidebar.includes('session-card__interrupt'), '侧栏仍残留中断钮');
   assert.ok(
     sidebar.includes('@click="batchMode ? toggleSelected(session.id) : openSession(session)"'),
-    '卡片 @click 被移除（正确修法是钮侧阻冒泡，不是拆卡片点击）',
+    '卡片 @click 被移除（正确形态是钮侧阻冒泡，卡片点击能力必须在位）',
   );
 });
-check('T3-M2 use-hold-action 注释口径修正：不再声称「.prevent 吃掉原生 click」，明示 click 仍派发 + 调用方 @click.stop 指引', () => {
+check('T3-M2 use-hold-action 注释口径修正：不再声称「.prevent 吃掉原生 click」，明示 click 仍派发 + 调用方 @click.stop 指引（composable 本体零触碰保留）', () => {
   assert.ok(!holdComposable.includes('吃掉原生 click'), '注释仍误称「.prevent 吃掉原生 click」（评审 P2-B 根因认知错误）');
   assert.ok(!holdComposable.includes('单击不再触发按钮默认行为'), '注释仍误称「单击不再触发按钮默认行为」');
   assert.ok(holdComposable.includes('click 仍会派发'), '注释缺准确表述「click 仍会派发」');
   assert.ok(holdComposable.includes('调用方需自行 @click.stop'), '注释缺「调用方需自行 @click.stop 阻冒泡」指引');
 });
-check('T3-M3 (P3 串扰) holding 态类按目标过滤：interruptHolding && holdTargetId === session.id', () => {
-  const start = sidebar.indexOf('class="session-card__interrupt"');
-  assert.ok(start > -1, '缺中断钮元素');
-  const btnSlice = sidebar.slice(start, sidebar.indexOf('</button>', start));
-  assert.match(
-    btnSlice,
-    /'session-card__interrupt--holding':\s*interruptHolding && holdTargetId === session\.id/,
-    'holding 类未按目标过滤（单槽 hold 状态为全部卡片共享，按住 A 卡中断钮时 B 卡同显按压态）',
-  );
+check('T3-M3 (U9 负断言) holding 态类随中断钮移除：零 interrupt--holding / 零 ops--holding（B 卡同显按压态不再可能）', () => {
+  assert.ok(!sidebar.includes('interrupt--holding'), '侧栏仍残留中断钮 holding 类');
+  assert.ok(!sidebar.includes('session-card__ops--holding'), 'ops 容器仍残留 holding 类绑定');
 });
-check('T3-M4 (P3 串扰) fill 宽度绑定按目标过滤：非目标卡恒 0%', () => {
-  const start = sidebar.indexOf('class="session-card__interrupt"');
-  assert.ok(start > -1, '缺中断钮元素');
-  const btnSlice = sidebar.slice(start, sidebar.indexOf('</button>', start));
-  assert.match(
-    btnSlice,
-    /width:\s*interruptHolding && holdTargetId === session\.id \? `\$\{interruptHoldProgress\}%` : '0%'/,
-    'fill 宽度未按目标过滤（长按进度条泄漏到非目标卡）',
-  );
+check('T3-M4 (U9 负断言) fill 进度条随中断钮移除：零 interrupt-fill 字面（进度条泄漏到非目标卡不再可能）', () => {
+  assert.ok(!sidebar.includes('interrupt-fill'), '侧栏仍残留 fill 进度条');
 });
 
 console.log(`\n[UI13-P3 侧栏卡片化契约] 通过 ${pass} / 失败 ${fail}`);

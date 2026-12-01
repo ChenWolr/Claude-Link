@@ -359,6 +359,7 @@ async function runP2(ws) {
       const card = document.querySelectorAll('.sidebar .session-card')[0];
       const ops = card?.querySelector('.session-card__ops');
       const name = card?.querySelector('.session-card__name');
+      const time = card?.querySelector('.session-card__time');
       if (!card || !ops || !name) return null;
       const co = getComputedStyle(ops);
       const b = name.getBoundingClientRect();
@@ -366,6 +367,7 @@ async function runP2(ws) {
       return {
         opacity: co.opacity, pe: co.pointerEvents, disp: co.display,
         nameW: b.width, nameRight: b.right, cardRight: cb.right,
+        flowRight: time ? time.getBoundingClientRect().right : b.right,
         cardPadRight: getComputedStyle(card).paddingRight,
       };
     })()`);
@@ -373,8 +375,10 @@ async function runP2(ws) {
     if (s.opacity !== '0') throw new Error(`静息 ops opacity=${s.opacity} ≠ 0（静息可见回归）`);
     if (s.pe !== 'none') throw new Error(`静息 ops pointer-events=${s.pe} ≠ none`);
     if (s.disp === 'none') throw new Error('ops 走 display:none 显隐（几何抖动源回归）');
-    const slack = s.cardRight - parseFloat(s.cardPadRight || '0') - s.nameRight;
-    if (slack > 8) throw new Error(`静息标题右缘距卡内容右缘 ${slack.toFixed(0)}px（右侧按钮预留位回潮）`);
+    // U7（2026-11-30）：行尾恢复 .session-card__time 后，静息右缘贴边量测锚点改为行内
+    // 最右流内元素（time 在 flex 行最右；ops 为 absolute 不入流，time 缺席回退 name 右缘）。
+    const slack = s.cardRight - parseFloat(s.cardPadRight || '0') - s.flowRight;
+    if (slack > 8) throw new Error(`静息行内最右流内元素右缘距卡内容右缘 ${slack.toFixed(0)}px（右侧按钮预留位回潮）`);
   });
 
   let before = null;
@@ -468,12 +472,12 @@ async function runP3(ws) {
   const sid = await activeSessionId(ws);
   await sessionStoreSet(ws, `st.runningSessions = [${JSON.stringify(sid)}]; return 'ok';`, 'sending 态播种');
   await waitFor('中断钮出现（sending 态）', async () => evalExpr(ws,
-    `!!document.querySelector('.session-toolbar .ctl__btn--abort')`), 5000, 200);
+    `!!document.querySelector('.chat-input__footer-right .ctl__btn--abort')`), 5000, 200);
 
   await check('P3-T4 sending 且未开队列：发送钮原位隐藏（v-show）+ 中断钮同位接管（双钮不并存）', async () => {
     const s = await evalExpr(ws, `(() => {
       const send = document.querySelector('[data-testid="chat-send-button"]');
-      const abort = document.querySelector('.session-toolbar .ctl__btn--abort');
+      const abort = document.querySelector('.chat-input__footer-right .ctl__btn--abort');
       return { sendHidden: !send || send.offsetParent === null, abortShown: !!abort && abort.offsetParent !== null };
     })()`);
     if (!s.sendHidden) throw new Error('sending 中发送钮仍可见（hide-send 链断）');
@@ -482,7 +486,7 @@ async function runP3(ws) {
 
   await check('P3-T6 中断钮 34×34px / radius 9px + 中央 12×12 停止方块 + 充能层初始 0%', async () => {
     const s = await evalExpr(ws, `(() => {
-      const a = document.querySelector('.session-toolbar .ctl__btn--abort');
+      const a = document.querySelector('.chat-input__footer-right .ctl__btn--abort');
       if (!a) return null;
       const r = a.getBoundingClientRect();
       const c = getComputedStyle(a);
@@ -504,17 +508,17 @@ async function runP3(ws) {
 
   await check('P3-T5/T6 长按充能：width 随按住增长扫满，≥45% 时反色类 ctl__btn--abort-mid 在场且字色翻转', async () => {
     const center = await evalExpr(ws, `(() => {
-      const a = document.querySelector('.session-toolbar .ctl__btn--abort');
+      const a = document.querySelector('.chat-input__footer-right .ctl__btn--abort');
       const b = a.getBoundingClientRect();
       return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) };
     })()`);
-    const color0 = await evalExpr(ws, `getComputedStyle(document.querySelector('.session-toolbar .ctl__btn--abort')).color`);
+    const color0 = await evalExpr(ws, `getComputedStyle(document.querySelector('.chat-input__footer-right .ctl__btn--abort')).color`);
     await cdpCall(ws, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: center.x, y: center.y, button: 'left', buttons: 1, clickCount: 1 });
     try {
       // 采样窗 ≤950ms（充能总时长 1000ms 单源）：等 width ≥45% 出现即查反色类与字色。
       const mid = await waitFor('充能达 45%（mid 类在场）', async () => {
         const s = await evalExpr(ws, `(() => {
-          const a = document.querySelector('.session-toolbar .ctl__btn--abort');
+          const a = document.querySelector('.chat-input__footer-right .ctl__btn--abort');
           const fill = a?.querySelector('.ctl__abort-fill');
           const w = fill ? parseFloat(fill.style.width) : NaN;
           return { w, mid: !!a.classList.contains('ctl__btn--abort-mid'), holding: a.classList.contains('ctl__btn--abort-holding'), color: getComputedStyle(a).color };
@@ -523,7 +527,7 @@ async function runP3(ws) {
         return null;
       }, 1400, 80);
       // —— 阶段2（f11 确定性判据 + F5 过渡落定）：反色字色渲染落定至高对比反色。字色翻转走
-      // 120ms color 过渡（SessionToolbar .ctl__btn--abort `transition: … color
+      // 120ms color 过渡（AbortHoldButton .ctl__btn--abort `transition: … color
       // var(--duration-fast)`，variables.css --duration-fast=120ms），mid 类首帧同步读色会采到
       // 过渡 t=0 帧（恰=color0）→ 假红「rgb(220,38,38) 恒定」（round-002 f2 首轮 53/2 申报的
       // 同一 flaky 面）；仅判 c !== color0 又会采到过渡中间帧（如 rgb(221,45,45) 即放行，F5 点
@@ -534,7 +538,7 @@ async function runP3(ws) {
       try {
         flipped = await waitFor('反色字色落定（≠起始色且亮度>200 高对比反色）', async () => {
           const s = await evalExpr(ws, `(() => {
-            const el = document.querySelector('.session-toolbar .ctl__btn--abort');
+            const el = document.querySelector('.chat-input__footer-right .ctl__btn--abort');
             const c = el ? getComputedStyle(el).color : null;
             const m = c ? c.match(/[\\d.]+/g) : null;
             if (!m || m.length < 3) return null;
@@ -557,7 +561,7 @@ async function runP3(ws) {
   await check('P3-T5b 松手回退：充能 width 归零、holding 类移除（平滑回退链终态）', async () => {
     await sleep(500);
     const s = await evalExpr(ws, `(() => {
-      const a = document.querySelector('.session-toolbar .ctl__btn--abort');
+      const a = document.querySelector('.chat-input__footer-right .ctl__btn--abort');
       const fill = a?.querySelector('.ctl__abort-fill');
       return { w: fill ? parseFloat(fill.style.width) : NaN, holding: a?.classList.contains('ctl__btn--abort-holding') };
     })()`);

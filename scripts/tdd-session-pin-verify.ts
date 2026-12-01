@@ -141,23 +141,32 @@ check('web-bridge WEB_CHANNEL_TABLE 含 setSessionPinned: IPC_CHANNELS.SESSION_S
 // session-link__ → session-card__；置顶钮 batchMode 守卫上移到 ops 容器（v-if="!batchMode"），
 // 钮自身守卫为 v-if="!session.transient"；pin 标识类名 __pinned → __pin-mark；ops 组显隐改为
 // hover/focus-within opacity（键盘可达）。改钉仅随契约结构走，语义不变。
+// U8（2026-11-30）改钉记录：仿 ZCode 左侧单槽重构——pin-mark 静态标识删除（全文件绝迹），
+// 置顶钮迁标题左侧唯一 16px .session-card__lead 槽（状态点与置顶钮同槽互斥），钮守卫合并为
+// v-if="!batchMode && !session.transient"；右侧 ops 组仅剩中断/删除两钮（零置顶钮）。
 console.log('=== 5) 侧栏卡片模板 + 会话管理页 ===');
 check('AppSidebar 置顶钮（session-card__pinbtn）收敛后单模板恰 1 处 class 使用',
   countOccurrences(sidebar, 'class="session-card__pinbtn"') === 1,
   `实际 ${countOccurrences(sidebar, 'class="session-card__pinbtn"')}`);
-check('置顶钮守卫：自身 !session.transient（暂态隐藏），批量隐藏由 ops 容器 v-if="!batchMode" 承担',
-  countOccurrences(sidebar, 'v-if="!session.transient"') === 1 &&
-  sidebar.indexOf('class="session-card__ops"') > sidebar.indexOf('v-if="!batchMode"'));
+check('置顶钮守卫：合并 v-if="!batchMode && !session.transient"（U8：批量 + 暂态双守卫在钮上）',
+  countOccurrences(sidebar, 'v-if="!batchMode && !session.transient"') === 1);
+check('U8 双置顶根绝：全文件零 session-card__pin-mark（旧静态标识绝迹）',
+  countOccurrences(sidebar, 'session-card__pin-mark') === 0,
+  `实际 ${countOccurrences(sidebar, 'session-card__pin-mark')}`);
+check('U8 左侧单槽：.session-card__lead 恰 1 处且含唯一 .session-card__pinbtn（先槽后钮、钮先于标题）',
+  countOccurrences(sidebar, 'class="session-card__lead"') === 1 &&
+  sidebar.indexOf('class="session-card__lead"') < sidebar.indexOf('class="session-card__pinbtn"') &&
+  sidebar.indexOf('class="session-card__pinbtn"') < sidebar.indexOf('class="session-card__name"'));
 check('置顶钮调 store.togglePin(session.id) 且 @click.stop（恰 1 处）',
   countOccurrences(sidebar, '@click.stop="store.togglePin(session.id)"') === 1);
 check('置顶钮 title 随态切换（取消置顶/置顶会话）',
   countOccurrences(sidebar, "session.pinnedAt != null ? '取消置顶' : '置顶会话'") === 1);
-check('置顶卡 pin 标识（session-card__pin-mark，v-if pinnedAt != null）单模板恰 1 处',
-  countOccurrences(sidebar, 'class="session-card__pin-mark"') === 1 &&
-  countOccurrences(sidebar, 'class="session-card__pin-mark" v-if="session.pinnedAt != null"') === 1,
-  `class=${countOccurrences(sidebar, 'class="session-card__pin-mark"')} v-if=${countOccurrences(sidebar, 'class="session-card__pin-mark" v-if="session.pinnedAt != null"')}`);
 check('ops 组按钮 :focus-visible 焦点环（icon-only 钮可键盘触达）',
   /\.session-card__ops button:focus-visible \{/.test(sidebar));
+check('U8 左侧置顶钮 :focus-visible 2px accent 焦点环（键盘可达，同 ops 纪律）',
+  /\.session-card__pinbtn:focus-visible \{[^}]*outline: 2px solid var\(--color-accent\)/.test(sidebar));
+check('U8 已置顶非紧急常显（--pinned:not(--urgent) → opacity:1 + pointer-events:auto）',
+  /\.session-card--pinned:not\(\.session-card--urgent\) \.session-card__pinbtn \{[^}]*opacity: 1;[^}]*pointer-events: auto/.test(sidebar));
 check('ops 组 hover/focus-within 显隐（键盘可达；取代旧行内 pinbtn/delete 互斥显隐）',
   /\.session-card:hover \.session-card__ops[\s\S]{0,120}\.session-card:focus-within \.session-card__ops/.test(sidebar));
 check('分组头复用 sidebar__group，单模板 v-for="group in renderGroups"（双视图归一）',

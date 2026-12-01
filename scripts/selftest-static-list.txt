@@ -325,3 +325,17 @@ scripts/tdd-ui-v2-p7-mcp-zcode-verify.ts
 scripts/tdd-ui-v2-p8-other-tabs-verify.ts
 scripts/tdd-config-h1-h7-verify.ts
 scripts/tdd-config-core-g1-g5-verify.ts
+scripts/tdd-ui-polish-u1-workdir-verify.ts
+scripts/tdd-ui-polish-u2-single-send-slot-verify.ts
+scripts/tdd-ui-polish-u3-connection-drift-verify.ts
+scripts/tdd-ui-polish-u3b-model-switch-toast-verify.ts
+scripts/tdd-ui-polish-u4-queue-running-banner-verify.ts
+scripts/tdd-ui-polish-u5-project-pagination-verify.ts
+scripts/tdd-ui-polish-u6-project-avatar-remove-verify.ts
+scripts/tdd-ui-polish-u7-session-time-verify.ts
+scripts/tdd-ui-polish-u8-single-pin-slot-verify.ts
+scripts/tdd-ui-polish-u9-sidebar-abort-remove-verify.ts
+scripts/tdd-ui-polish-u10-cli-dialog-title-verify.ts
+scripts/tdd-ui-polish-u11-input-focus-divider-verify.ts
+scripts/tdd-tokens-inkstone-verify.ts
+scripts/tdd-r1r2-restore-verify.ts

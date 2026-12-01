@@ -2,7 +2,7 @@
 // 覆盖：连接三元组 env 收口纯函数 / 上游错误分类与快败文案 / 看门狗重试暂停 /
 // settings 投影卫生 / 连接测试接线契约。运行：npx tsx scripts/selftest-connection-integrity.ts（不启动 Electron）。
 
-import { applySessionOverrideEnv } from '../src/shared/session-model';
+import { applySessionOverrideEnv, createConnectionDriftTracker, formatConnectionDriftMessage } from '../src/shared/session-model';
 import { shouldPauseStallWatchdog, RETRY_PAUSE_GRACE_MS } from '../src/shared/stall-watchdog';
 import {
   classifyUpstreamError,
@@ -138,12 +138,22 @@ console.log('\n=== 5) 回合快照 / 探针取消 / 漂移可见 ===');
   check('回合内连接快照 Map 存在并在 buildSdkOptions 写入', sb.includes('sessionLastTurnOverride') && sb.includes('entry.sessionModelOverride = override;'));
   check('探针优先复用回合快照', /runPostTurnContextProbe[\s\S]*?sessionLastTurnOverride\.has\(sessionId\)/.test(sb));
   check('新回合取消 post-turn 探针', /await cancelCommandProbe\(sessionId\);[\s\S]{0,200}?cancelPostTurnProbe\(sessionId\);/.test(sb));
-  check('会话删除收口清理两个新 Map', /markSessionDeleted[\s\S]*?sessionLastTurnOverride\.delete\(sessionId\)[\s\S]*?sessionLastEffective\.delete\(sessionId\)/.test(sb));
+  check('会话删除收口清理回合快照与漂移基线（tracker.clearSession）', /markSessionDeleted[\s\S]*?sessionLastTurnOverride\.delete\(sessionId\)[\s\S]*?connectionDriftTracker\.clearSession\(sessionId\)/.test(sb));
   check('漂移落库 system:connection_drift', sb.includes("processKind: 'system:connection_drift'"));
-  // hb10-PRV-03 最小同步：首回合（无 prev）也落「初始化」提示（显式与实际一致），
-  // 「仅变化时落库」语义收窄为「变化或首回合」——同值重复回合仍不落（prev 比对保留在主路径）。
-  // hb13-v B5 必要同步：漂移早退比对纳入 providerId（hb12-PRV-03 落地，同名供应商可区分）。
-  check('漂移仅在变化或首回合时落库（prev 比对，含 providerId）', /function notifyEffectiveConnectionDrift[\s\S]*?if \(!prev\) \{[\s\S]*?notifyDriftMessage[\s\S]*?providerName === current\.providerName && prev\.modelId === current\.modelId && prev\.providerId === current\.providerId\) return;/.test(sb));
+  // U3 最小同步（2026-11-30-ui-polish-8items）：首回合「初始化」提示废除——首回合（含重启后
+  // 既有会话首发言）仅静默建基线，仅中途变化落库精简文案；漂移经 connectionDriftTracker.recordAndCheck
+  // 单点消费（hb12-PRV-03 的 providerId 判等随状态机移入 session-model.ts）。
+  check('漂移经 connectionDriftTracker.recordAndCheck 消费且无「初始化」首回合发送', /function notifyEffectiveConnectionDrift[\s\S]*?connectionDriftTracker\.recordAndCheck\(sessionId, current\)/.test(sb) && !sb.includes("modelId: '初始化'"));
+  // U3 行为断言：基线状态机 + 精简格式化（纯 Node 直测，不启动 Electron）。
+  const driftTracker = createConnectionDriftTracker();
+  check('U3 状态机：首回合静默建基线', driftTracker.recordAndCheck('sb-u3', { providerId: 'p1', providerName: 'sub2api', modelId: 't-glm-5.3-flash' }) === null);
+  check('U3 状态机：三元组全等不报漂移', driftTracker.recordAndCheck('sb-u3', { providerId: 'p1', providerName: 'sub2api', modelId: 't-glm-5.3-flash' }) === null);
+  check('U3 状态机：仅中途变化产出精简文案（含 providerId 判等）', driftTracker.recordAndCheck('sb-u3', { providerId: 'p1', providerName: 'sub2api', modelId: 't-deepseek-flash' }) === '已由sub2api / t-glm-5.3-flash 改变为 sub2api / t-deepseek-flash');
+  check('U3 格式化：空字段占位可读且无 null/undefined 字面量', (() => {
+    const m1 = formatConnectionDriftMessage({ providerName: null, modelId: '' }, { providerName: 'sub2api', modelId: 'm2' });
+    const m2 = formatConnectionDriftMessage({ providerName: '  ', modelId: 'm1' }, { providerName: 'sub2api', modelId: 'm2' });
+    return m1 === '已由默认配置 / 默认模型 改变为 sub2api / m2' && m2 === '已由默认配置 / m1 改变为 sub2api / m2';
+  })());
 }
 
 console.log('\n=== 6) settings 投影卫生 ===');

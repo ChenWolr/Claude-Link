@@ -31,8 +31,9 @@
 //   B1-7 空列表态分组头不渲染且批量钮可用（empty v-if 二分 + 五桶空入空出 filter + 多选钮无 v-if/
 //        列表长度判定）；
 //   B1-8 搜索无结果态（未找到匹配的会话/暂无会话二分逐字，均挂在 empty 块内）；
-//   B1-9 项目分组相关代码恰在三文件（src/ 全树正向钉：四标识符恰 AppSidebar.vue + group-sessions.ts +
-//        sidebar-group-collapse.ts（方案 C 折叠纯函数层）；ConfigPage.vue 仍零命中）；
+//   B1-9 项目分组相关代码恰在四文件（src/ 全树正向钉：四标识符恰 AppSidebar.vue + group-sessions.ts +
+//        sidebar-group-collapse.ts（方案 C 折叠纯函数层）+ sidebar-project-pagination.ts（U5 分页纯函数层）；
+//        ConfigPage.vue 仍零命中）；
 //   B1-10 ConfigPage 零涉（模板切片无「分组」文案、全文件无 groupBy 绑定）。
 //
 // 覆盖（B2，类名家族一字不改：session-link + 全部 __ 子类 + 四态修饰类保全，仅新增 __r1/__r2/__chip）：
@@ -54,7 +55,7 @@
 //   B2-12 入场 stagger 前 8 项阶梯（nth-child(2..8) 35..245ms 逐项、无第 9 档、keyframes 保留）；
 //   B2-13 reduced-motion 降级保留（顺序钉：media 块位于 pulse 声明/两 keyframes 之后，块内显式关动画）；
 //   B2-14 超长会话名 ellipsis（__name 三件套 + min-width:0）；
-//   B2-15 暂态守卫迁移（置顶钮 v-if 含 !session.transient、R2 --pinned 双态类绑定 pinnedAt != null）；
+//   B2-15 暂态守卫迁移（U8 合并为置顶钮 v-if="!batchMode && !session.transient"、--pinned 双态类绑定 pinnedAt != null + 非紧急常显）；
 //   B2-16 项目徽章（16a chipLabel SKIP 既有；16b 卡片级徽章随方案 C 单卡化债务化——项目归属经分组头
 //        label/dir title + 卡片 title 提示承载；16c projectLabel 纯函数行为组不变）；
 //   B2-17 chip 互斥与无则不渲染（IM 判定键=bridgePlatform 裁决、只读文案钉、空值返回 null）；
@@ -254,9 +255,14 @@ check('B1-2a dateGroups computed 接线保留（groupSessionsByDate import + 消
   assert.ok(sidebar.includes("from '../../utils/group-sessions-by-date'"), '缺 groupSessionsByDate import');
   assert.match(sidebar, /const dateGroups = computed\(\(\) => groupSessionsByDate\(store\.displayedSessions\)\);/);
 });
-check('B1-2b 单模板结构钉（恢复双分支即红）：模板 v-for="session in group.sessions" 恰 1 处', () => {
-  assert.equal(countOccurrences(template, 'v-for="session in group.sessions"'), 1,
-    `会话行 v-for 应恰 1 处，实际 ${countOccurrences(template, 'v-for="session in group.sessions"')}`);
+// 〔U7 round-002 修锚至现形态（U5 分页契约同步）：U5 落盘项目分组分页（docs/plans/2026-11-30-ui-polish-8items-plan.md
+//   U5 节 L403）后会话行 v-for 源由 group.sessions 改为 groupSlice(group).visible（切片后可见行）；单模板恰
+//   1 处语义不变，并加固：旧形态 v-for="session in group.sessions" 零残留（恢复旧源或双分支即红）。〕
+check('B1-2b 单模板结构钉（恢复双分支即红）：模板 v-for="session in groupSlice(group).visible" 恰 1 处（旧形态 group.sessions 零残留）', () => {
+  assert.equal(countOccurrences(template, 'v-for="session in groupSlice(group).visible"'), 1,
+    `会话行 v-for 应恰 1 处，实际 ${countOccurrences(template, 'v-for="session in groupSlice(group).visible"')}`);
+  assert.equal(countOccurrences(template, 'v-for="session in group.sessions"'), 0,
+    `旧形态 v-for="session in group.sessions" 应零残留（单模板已迁 groupSlice(group).visible），实际 ${countOccurrences(template, 'v-for="session in group.sessions"')}`);
 });
 check('B1-2c 单模板结构钉：无分组条件分支包裹（v-if="!groupByProject" 与 <template v-else> 零残留）', () => {
   assert.ok(!template.includes('<template v-else>'), '项目分支 <template v-else> 仍在');
@@ -355,13 +361,13 @@ check('B1-8 空态块内二分文案齐备（未找到匹配的会话 / 暂无�
   assert.ok(emptyBlock.includes('未找到匹配的会话') && emptyBlock.includes('暂无会话'), '二分文案未同挂 empty 块');
 });
 
-console.log('\n=== B1-9 · 项目分组相关代码恰在三文件（R1 恢复正向钉；方案 C 落盘折叠纯函数层后扩圈） ===');
+console.log('\n=== B1-9 · 项目分组相关代码恰在四文件（R1 恢复正向钉；方案 C 折叠层 + U5 分页层后扩圈） ===');
 
-// 〔R3-2 修锚至现形态（对齐方案 C 现形态（round-0 演进））：方案 C 新增分组折叠纯函数层
-//   src/renderer/utils/sidebar-group-collapse.ts（isProjectGroupCollapsed 参数名 groupByProject 接线命中，
-//   AppSidebar.vue :105 直连消费）——分组相关代码面从「AppSidebar.vue + group-sessions.ts」两文件扩为三文件；
-//   ConfigPage.vue 零命中负向钉不变（接线不外溢配置页语义不变）。〕
-check('B1-9 src/ 全树正向钉（对齐方案 C 现形态（round-0 演进）：三文件）：groupSessionsByProject/viewGroups/\\bSessionGroup\\b/groupByProject 四标识符恰出现在 AppSidebar.vue + utils/group-sessions.ts + utils/sidebar-group-collapse.ts（ConfigPage.vue 仍零命中）', () => {
+// 〔U7 round-002 修锚至现形态（U5 分页契约同步）：U5 新增项目分组分页纯函数层
+//   src/renderer/utils/sidebar-project-pagination.ts（groupByProject 参数接线命中，AppSidebar.vue :116
+//   groupSlice 直连消费）——分组相关代码面从三文件扩为四文件；ConfigPage.vue 零命中负向钉不变
+//   （接线不外溢配置页语义不变）。前史：R3-2 曾由两文件扩为三文件（sidebar-group-collapse.ts）。〕
+check('B1-9 src/ 全树正向钉（对齐 U5 分页现形态：四文件）：groupSessionsByProject/viewGroups/\\bSessionGroup\\b/groupByProject 四标识符恰出现在 AppSidebar.vue + utils/group-sessions.ts + utils/sidebar-group-collapse.ts + utils/sidebar-project-pagination.ts（ConfigPage.vue 仍零命中）', () => {
   const exts = ['.ts', '.tsx', '.mts', '.vue'];
   const patterns: Array<[string, RegExp]> = [
     ['groupSessionsByProject 调用形态', /\bgroupSessionsByProject\s*\(/],
@@ -391,7 +397,8 @@ check('B1-9 src/ 全树正向钉（对齐方案 C 现形态（round-0 演进）�
     'src/renderer/components/layout/AppSidebar.vue',
     'src/renderer/utils/group-sessions.ts',
     'src/renderer/utils/sidebar-group-collapse.ts',
-  ], `四标识符应恰出现在 AppSidebar.vue + group-sessions.ts + sidebar-group-collapse.ts 三文件，实际命中：\n  ${hits.join('\n  ')}`);
+    'src/renderer/utils/sidebar-project-pagination.ts',
+  ], `四标识符应恰出现在 AppSidebar.vue + group-sessions.ts + sidebar-group-collapse.ts + sidebar-project-pagination.ts 四文件，实际命中：\n  ${hits.join('\n  ')}`);
   const cfg = read('src/renderer/pages/ConfigPage.vue');
   for (const [label, re] of patterns) {
     assert.ok(!re.test(cfg), `ConfigPage.vue 命中 ${label}（R1 接线不应外溢到配置页）`);
@@ -442,22 +449,32 @@ skipSlate('B2-1a 双行行容器在场：row1/row2 各恰 1 处、row1 先于 ro
   'row1/row2 双行容器随方案 C 单卡化有意移除（round-0 演进批次；git show HEAD 含 row1×2、工作区零命中）——容器钉债务化，次序语义由 B2-1b 单卡切片钉承接');
 // 〔R3-2 修锚至现形态（对齐方案 C 现形态（round-0 演进））：row1 行容器移除后，「状态灯→置顶标识→标题」
 //   次序语义迁单卡切片（AppSidebar.vue 现模板 :492/:499/:502 同序在岗）；置顶钮→pin-mark 常驻标识
-//   （UI13-P3，R2-H 既有修锚）语义不变。〕
-check('B2-1b 单卡内次序钉：状态灯 → 置顶标识(pin-mark) → 标题（负向：无静态 __pinned 标识 / 无时间列残留）', () => {
+//   （UI13-P3，R2-H 既有修锚）语义不变。〔U8（2026-11-30）再修锚：pin-mark 静态标识删除，置顶钮迁
+//   左侧 .session-card__lead 单槽，次序钉锚点同步 class="session-card__pinbtn"（槽内唯一置顶钮）。〕〕
+check('B2-1b 单卡内次序钉（U8 锚点=pinbtn）：状态灯 → lead 槽置顶钮 → 标题 → 时间列（U7 恢复，负向：无静态 __pinned 标识）', () => {
   const st = card.indexOf('class="session-card__status"');
-  const pin = card.indexOf('class="session-card__pin-mark"');
+  const pin = card.indexOf('class="session-card__pinbtn"');
   const name = card.indexOf('class="session-card__name"');
   assert.ok(st > -1 && pin > st && name > pin,
-    `单卡次序应为 状态灯→置顶标识→名称（status=${st}, pin-mark=${pin}, name=${name}）`);
+    `单卡次序应为 状态灯→置顶钮→名称（status=${st}, pinbtn=${pin}, name=${name}）`);
   assert.ok(!card.includes('session-link__pinned'), '单卡仍含静态 __pinned 标识（同位双 pin）');
-  assert.ok(!card.includes('session-card__time'), '时间列出现在卡内（方案 C 时间入 title 提示，单卡不含时间列）');
+  assert.ok(!card.includes('session-card__pin-mark'), '单卡仍残留旧 pin-mark 静态标识（U8 双置顶根绝红线）');
+  // 〔U7（2026-11-30）修锚：时间列回归单卡行内（方案 C 曾移入 title 提示）——改正断言存在
+  //   且位于 session-card__name 之后（name → pending → time → ops）。〕
+  const pending = card.indexOf('class="session-card__pending"');
+  const time = card.indexOf('class="session-card__time"');
+  const ops = card.indexOf('class="session-card__ops"');
+  assert.ok(time > -1, '时间列缺失（U7 要求恢复 .session-card__time）');
+  assert.ok(pending > -1 && time > pending, `时间列应在 pending 之后（pending=${pending}, time=${time}）`);
+  assert.ok(ops > -1 && time < ops, `时间列应在 ops 之前（time=${time}, ops=${ops}）`);
+  assert.ok(time > name, `时间列应在标题之后（name=${name}, time=${time}）`);
 });
-// 〔R3-2 债务化（对齐方案 C 现形态（round-0 演进））：被钉的 row2 元信息行（项目徽章 pill→更新时间）随方案 C
-//   单卡化有意移除——session-card__proj/session-card__time 对工作区 AppSidebar.vue grep 零命中；项目归属现经
+// 〔R3-2 债务化（对齐方案 C 现形态（round-0 演进））：被钉的 row2 元信息行（项目徽章 pill）随方案 C
+//   单卡化有意移除——session-card__proj 对工作区 AppSidebar.vue grep 零命中；项目归属现经
 //   分组头 label/dir title（B1-1c/B1-2d 现形态钉在岗）+ 卡片 title 提示（sessionRowTitle 含 workingDir）
-//   承载，时间入 title 提示。〕
+//   承载；更新时间已由 U7（2026-11-30）恢复为行内 .session-card__time（B2-1b 正断言在岗）。〕
 skipSlate('B2-1c row2 内次序钉：项目徽章 pill → 更新时间，标题不得掉进 row2',
-  'row2 元信息行随方案 C 单卡化有意移除（round-0 演进批次；__proj/__time 工作区零命中）——项目归属经分组头+卡片 title 承载、时间入 title 提示，row2 钉债务化');
+  'row2 元信息行随方案 C 单卡化有意移除（round-0 演进批次；__proj 工作区零命中）——项目归属经分组头+卡片 title 承载，row2 钉债务化；时间列已由 U7 恢复为行内节点（B2-1b 承接次序钉）');
 
 console.log('\n=== B2-2 · 状态灯四态语义与 aria 逐字迁移保全 ===');
 
@@ -527,12 +544,12 @@ console.log('\n=== B2-4 · hover 交换：操作组显现（现行形态=ops 组
 
 skipSlate('B2-4a hover 时时间列 display:none',
   'R4 改述（round-003 复审裁定）：时间列随方案 C 单卡化移除，更新时间经卡片 title 提示承载（B2-1b 负向钉覆盖「无时间列残留」）；本钉原语义（hover 时时间列 display:none）无现形态对应物，留痕（slate 债）');
-check('B2-4b hover 时操作钮显现（对齐方案 C 现形态（round-0 演进）：.session-card:hover .session-card__ops opacity 0→1，置顶钮在单卡 ops 组内）', () => {
+check('B2-4b hover 时操作钮显现（对齐方案 C 现形态（round-0 演进）：.session-card:hover .session-card__ops opacity 0→1，删除/中断钮在单卡 ops 组内；U8 起置顶钮在左侧 lead 槽由卡片级 hover/focus-within 显形）', () => {
   const idx = style.indexOf('.session-card:hover .session-card__ops');
   assert.ok(idx > -1, '缺 hover 显现 ops 组规则');
   const blk = style.slice(idx, style.indexOf('}', idx));
   assert.ok(blk.includes('opacity: 1'), 'ops 组 hover 未显现（opacity:1 缺失）');
-  assert.ok(card.includes('class="session-card__pinbtn"'), '置顶钮不在单卡 ops 组内');
+  assert.ok(card.includes('class="session-card__pinbtn"'), '置顶钮不在单卡内（U8：位于左侧 lead 槽）');
 });
 check('B2-4c hover 时删除钮显现（对齐方案 C 现形态（round-0 演进）：删除钮在单卡 ops 组内，随组 hover 显现）', () => {
   const idx = style.indexOf('.session-card:hover .session-card__ops');
@@ -559,11 +576,14 @@ skipSlate('B2-5b(时间隐藏半) :focus-within 并入时间隐藏规则组',
 console.log('\n=== B2-6 · 批量态：时间恢复、操作钮不渲染、checkbox 在场 ===');
 
 // 〔R2-H 修锚至现形态（类别 b）：现行守卫=两层拆分形态——批量守卫在 __ops 组（v-if="!batchMode"，中断/
-//   置顶/删除整组批量不可达防误杀）、暂态守卫在置顶钮（v-if="!session.transient"）；复合字面
-//   「!batchMode && !session.transient」从未落盘。「批量态不渲染操作钮、暂态无置顶钮」语义不变。〕
-check('B2-6a 操作钮 v-if 守卫（现形态：ops 组 !batchMode 整组守卫 + 置顶钮 !session.transient，各恰 1 处）', () => {
+//   删除整组批量不可达防误杀）、暂态守卫在置顶钮（v-if="!session.transient"）；复合字面
+//   「!batchMode && !session.transient」从未落盘。「批量态不渲染操作钮、暂态无置顶钮」语义不变。
+//   〔U8（2026-11-30）再修锚：置顶钮迁左侧 lead 槽，钮守卫合并为复合字面 v-if="!batchMode &&
+//   !session.transient"（恰 1 处）；ops 组整组守卫 v-if="!batchMode" 字面仍恰 1 处（lead 槽守卫
+//   为「!batchMode || …」或形、置顶钮守卫为「… && !session.transient」复合形，均不含该裸字面）。〕〕
+check('B2-6a 操作钮 v-if 守卫（U8 形态：ops 组 !batchMode 整组守卫恰 1 处 + 置顶钮复合守卫 !batchMode && !session.transient 恰 1 处）', () => {
   assert.equal(countOccurrences(template, 'v-if="!batchMode"'), 1, 'ops 组批量守卫形态漂移');
-  assert.equal(countOccurrences(template, 'v-if="!session.transient"'), 1, '置顶钮暂态守卫形态漂移');
+  assert.equal(countOccurrences(template, 'v-if="!batchMode && !session.transient"'), 1, '置顶钮批量+暂态复合守卫形态漂移');
 });
 check('B2-6b checkbox 挂载点=单卡首子位且 checked 接线保留（对齐方案 C 现形态（round-0 演进））', () => {
   const chkIdx = card.indexOf('class="session-card__check"');
@@ -679,25 +699,40 @@ console.log('\n=== B2-15 · 暂态会话无置顶钮（守卫迁移） ===');
 
 // 〔R2-H 修钉至现形态（类别 b）：暂态守卫现行=B2-6a 同款拆分形态（置顶钮 v-if="!session.transient"）；
 //   「已置顶恒显」现行载体=pin-mark 常驻标识 v-if="session.pinnedAt != null"（--pinned 双态类修饰形态
-//   未落盘）；旧 session-link 家族 __pinned 静态标识零残留负向钉保留（现形态下恒真，防旧类回潮）。〕
-check('B2-15 置顶钮守卫含 !session.transient（暂态不出现置顶钮）+ 置顶标识随 pinnedAt 双态在场（pin-mark v-if，对齐方案 C 现形态（round-0 演进）：单卡切片）+ 全文件静态 __pinned 零残留', () => {
-  assert.ok(template.includes('v-if="!session.transient"'), '暂态守卫丢失');
-  assert.ok(card.includes('class="session-card__pin-mark" v-if="session.pinnedAt != null"'),
-    '置顶标识随 pinnedAt 双态绑定丢失（已置顶恒显前提）');
+//   未落盘）；旧 session-link 家族 __pinned 静态标识零残留负向钉保留（现形态下恒真，防旧类回潮）。
+//   〔U8（2026-11-30）再修钉：暂态守卫并入复合字面（=B2-6a 同款）；pin-mark 载体删除，「已置顶恒显」
+//   载体=左侧 lead 槽内唯一 pinbtn + --pinned 双态类绑定 + 非紧急常显规则；__pinned 零残留负向钉保留。〕〕
+check('B2-15 置顶钮守卫含 !batchMode && !session.transient（暂态不出现置顶钮；U8 合并守卫）+ 已置顶恒显载体（lead 槽唯一 pinbtn + --pinned 绑定 + 非紧急常显）+ 全文件静态 __pinned 零残留', () => {
+  assert.ok(template.includes('v-if="!batchMode && !session.transient"'), '置顶钮批量+暂态复合守卫丢失');
+  assert.ok(card.includes("'session-card__pinbtn--pinned': session.pinnedAt != null"),
+    '置顶钮 --pinned 双态类绑定丢失（已置顶恒显前提）');
+  assert.ok(/\.session-card--pinned:not\(\.session-card--urgent\) \.session-card__pinbtn\s*\{[^}]*opacity: 1/.test(sidebar),
+    '已置顶非紧急常显规则丢失（已置顶恒显前提）');
+  assert.ok(!card.includes('session-card__pin-mark'), '单卡仍残留旧 pin-mark 静态标识（U8 双置顶根绝红线）');
   assert.equal(countOccurrences(sidebar, 'session-link__pinned'), 0,
     '静态 __pinned 标识仍有残留（同位双 pin）');
 });
 
-console.log('\n=== B2-19 · R2 置顶双态钉（现形态：pin-mark 常驻 accent 填充） ===');
+console.log('\n=== B2-19 · R2 置顶双态钉（U8 形态：lead 槽内 --pinned accent 着色常显） ===');
 // 〔R2-H 修钉至现形态（类别 b，2026-11-17）：--pinned 恒显块（width/opacity/pointer-events/accent 四声明
 //   + 声明序钉）从未落盘——现行「已置顶恒显」=pin-mark 常驻标识 CSS（12px accent fill，标题左侧），
-//   .session-card__pin-mark 规则块在岗。「置顶态 accent 语义恒可视」语义按现形态照钉。〕
+//   .session-card__pin-mark 规则块在岗。「置顶态 accent 语义恒可视」语义按现形态照钉。
+//   〔U8（2026-11-30）再修钉：pin-mark 规则块删除，accent 语义载体=.session-card__pinbtn--pinned
+//   规则块（color accent + SVG 22% 柔填）+ 非紧急常显规则（opacity:1/pointer-events:auto）。〕〕
 
-check('B2-19 置顶标识 CSS 现形态：.session-card__pin-mark 块在场且 fill=accent（置顶态恒可视）', () => {
-  const idx = style.indexOf('.session-card__pin-mark {');
-  assert.ok(idx > -1, '缺 .session-card__pin-mark 规则块');
+check('B2-19 置顶标识 CSS（U8 形态）：.session-card__pinbtn--pinned 块在场且 color=accent + SVG 22% 柔填（置顶态恒可视语义）', () => {
+  const idx = style.indexOf('.session-card__pinbtn--pinned {');
+  assert.ok(idx > -1, '缺 .session-card__pinbtn--pinned 规则块');
   const blk = style.slice(idx, style.indexOf('}', idx));
-  assert.ok(blk.includes('fill: var(--color-accent)'), 'pin-mark 缺 accent 填充（置顶态语义色）');
+  assert.ok(blk.includes('color: var(--color-accent)'), '置顶钮缺 accent 着色（置顶态语义色）');
+  const svgIdx = style.indexOf('.session-card__pinbtn--pinned svg {');
+  assert.ok(svgIdx > -1, '缺 --pinned svg 柔填规则块');
+  const svgBlk = style.slice(svgIdx, style.indexOf('}', svgIdx));
+  assert.ok(svgBlk.includes('color-mix(in srgb, var(--color-accent) 22%, transparent)'), 'SVG 柔填非 accent 22%');
+  const showIdx = style.indexOf('.session-card--pinned:not(.session-card--urgent) .session-card__pinbtn {');
+  assert.ok(showIdx > -1, '缺已置顶非紧急常显规则');
+  const showBlk = style.slice(showIdx, style.indexOf('}', showIdx));
+  assert.ok(showBlk.includes('opacity: 1') && showBlk.includes('pointer-events: auto'), '常显规则缺 opacity:1/pointer-events:auto');
 });
 
 console.log('\n=== B2-16 · 项目徽章（16b 债务化；16c 纯函数在岗） ===');

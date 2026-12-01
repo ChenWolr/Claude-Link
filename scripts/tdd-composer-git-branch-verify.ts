@@ -80,6 +80,8 @@ const webBridge = repo('src/renderer/web/web-bridge.ts');
 const chatPage = repo('src/renderer/pages/ChatPage.vue');
 const chatInput = repo('src/renderer/components/chat/ChatInput.vue');
 const toolbar = repo('src/renderer/components/chat/SessionToolbar.vue');
+// U2（2026-11-30）：中断钮迁至独立组件，底栏右端 34×34 单槽位由其与发送钮原地互斥接管。
+const abortHoldBtn = repo('src/renderer/components/chat/AbortHoldButton.vue');
 const selector = repo('src/renderer/components/chat/GitBranchSelector.vue');
 const workspaceBar = repo('src/renderer/components/chat/ComposerWorkspaceBar.vue');
 const sharedGit = repo('src/shared/git-branch.ts');
@@ -178,18 +180,21 @@ check('SessionToolbar 零工作目录下拉死代码（toggleWorkspaceMenu/loadR
   }
 });
 
-check('ComposerWorkspaceBar 工作目录能力零丢失（trigger/menu/最近列表/逐条删除/浏览选择/清除 + quick-add）', () => {
+check('ComposerWorkspaceBar 工作目录能力零丢失（trigger/menu/最近列表/逐条删除/浏览选择/清除；U1 起 + 按钮移除）', () => {
   // R2-P3-3：'addRecentWorkspace' 已从顶栏直调收口进 store（setActiveSessionWorkingDir 前置单点），
   // 顶栏源码不再直调——能力零丢失断言随收口同步移出该项。
-  for (const keep of ['data-testid="workspace-trigger"', 'menu__item--accent', 'menu__recent-list', 'menu__row-delete', '清除工作空间', 'data-testid="workspace-add-quick"', 'setActiveSessionWorkingDir'] as const) {
+  // U1（2026-11-30）：workspace-add-quick 快捷添加按钮与 quickAddWorkspace 移出 keep（已删实体，
+  // 归入下方负断言），目录选择统一收口下拉菜单。
+  for (const keep of ['data-testid="workspace-trigger"', 'menu__item--accent', 'menu__recent-list', 'menu__row-delete', '清除工作空间', 'setActiveSessionWorkingDir'] as const) {
     assert.ok(workspaceBar.includes(keep), 'ComposerWorkspaceBar 缺 ' + keep);
   }
 });
 
-check('ComposerWorkspaceBar 存在快捷添加目录 + 按钮（workspace-add-quick，走自绘目录选择器）', () => {
-  assert.ok(workspaceBar.includes('data-testid="workspace-add-quick"'), '顶栏缺 + 快捷添加按钮');
-  assert.ok(workspaceBar.includes("openFilePicker({ mode: 'directory'"), '快捷添加未走自绘 FilePickerDialog');
-  assert.ok(!workspaceBar.includes('showOpenDialog'), '快捷添加出现原生 dialog.showOpenDialog（网页版必挂死）');
+check('ComposerWorkspaceBar 快捷添加目录 + 按钮已移除（U1），菜单目录选择仍走自绘 FilePickerDialog', () => {
+  assert.ok(!workspaceBar.includes('workspace-add-quick'), '顶栏残留 + 快捷添加按钮（U1 未删净）');
+  assert.ok(!workspaceBar.includes('quickAddWorkspace'), '顶栏残留快捷添加死代码（U1 未删净）');
+  assert.ok(workspaceBar.includes("openFilePicker({ mode: 'directory'"), '菜单目录选择未走自绘 FilePickerDialog');
+  assert.ok(!workspaceBar.includes('showOpenDialog'), '出现原生 dialog.showOpenDialog（网页版必挂死）');
 });
 
 check('Composer 相关源码零 worktree 字样（GitBranchSelector/ComposerWorkspaceBar/ChatInput/SessionToolbar）', () => {
@@ -279,13 +284,22 @@ check('发送钮 34×34px 方角方块（border-radius: 9px，UI-v2 P3 对齐原
   assert.ok(/v-show="!hideSend"/.test(chatInput), '发送钮缺 hideSend 隐藏门（中断钮同位接管依赖）');
 });
 
-check('ChatPage SessionToolbar 注入 footer-left 插槽（紧邻发送钮左侧）+ hide-send 信号（sending && !queueEnabled）', () => {
+check('ChatPage SessionToolbar 注入 footer-left 插槽（紧邻发送槽左侧）+ hide-send 信号（showAbortControl，U2）+ footer-right 挂 AbortHoldButton', () => {
   const inputAt = chatPage.indexOf('<ChatInput');
   const footerSlotAt = chatPage.indexOf('<template #footer-left>');
   assert.ok(inputAt > -1 && footerSlotAt > inputAt, 'footer-left 插槽不在 ChatInput 开标签之后');
   const slotSeg = chatPage.slice(footerSlotAt, chatPage.indexOf('</template>', footerSlotAt));
   assert.ok(slotSeg.includes('<SessionToolbar'), 'SessionToolbar 未注入 footer-left 插槽（仍在 ChatInput 之外整行铺排）');
-  assert.ok(/:hide-send="sending && !queueEnabled"/.test(chatPage), 'ChatPage 未传 hide-send（sending && !queueEnabled 时发送钮须隐藏）');
+  // U2（2026-11-30）：hide-send 改由 showAbortControl（primaryAction === 'abort'，shared 4 态
+  // 单源派生）驱动——发送清空草稿后无论队列开关一律原地变中断钮，不再只看 !queueEnabled。
+  assert.ok(/:hide-send="showAbortControl"/.test(chatPage), 'ChatPage 未传 hide-send=showAbortControl（U2 单槽位互斥信号断链）');
+  assert.ok(/<template #footer-right>/.test(chatPage), 'ChatPage 缺 #footer-right 插槽（中断钮无处挂载）');
+  const frAt = chatPage.indexOf('<template #footer-right>');
+  const frSeg = chatPage.slice(frAt, chatPage.indexOf('</template>', frAt));
+  assert.ok(frSeg.includes('<AbortHoldButton'), '#footer-right 未挂载 AbortHoldButton（U2 中断钮迁移断链）');
+  // R3-H1（2026-12-01，round-002 R2-P1a）：M4 后挂载增 :session-key="activeSessionId"（ChatPage.vue:733），
+  //   契约锚同步至现形态（照 tdd-u2 同款），保留 :sending/@abort 绑定断言。
+  assert.ok(/<AbortHoldButton :sending="showAbortControl" :session-key="activeSessionId" @abort="abort" \/>/.test(frSeg), 'AbortHoldButton 绑定形态漂移（须 :sending="showAbortControl" :session-key="activeSessionId" @abort="abort"）');
 });
 
 check('SessionToolbar 底栏左右分组：附件 → 权限 → 上下文（左组）；模型+思考联合胶囊（右组，margin-left:auto）', () => {
@@ -301,10 +315,11 @@ check('SessionToolbar 底栏左右分组：附件 → 权限 → 上下文（左
   assert.ok(capsuleAt > -1 && capsuleAt < iModel, '缺模型+思考联合视觉胶囊容器（ctl--capsule）');
 });
 
-check('sending 中断钮紧邻右组胶囊之后（sending && !queueEnabled 发送钮隐藏时接管同一圆形按钮位）', () => {
-  const iAbort = toolbar.indexOf('ctl__btn--abort');
+check('U2 中断钮迁出 SessionToolbar：工具栏零 ctl__btn--abort 残留，AbortHoldButton.vue 承接全套中断钮', () => {
+  assert.equal(toolbar.indexOf('ctl__btn--abort'), -1, 'SessionToolbar 仍残留中断钮（U2 迁出未净）');
+  assert.ok(abortHoldBtn.includes('ctl__btn--abort'), 'AbortHoldButton.vue 未承接 .ctl__btn--abort（中断钮丢失）');
   const iTl = toolbar.indexOf('<ThinkingLevelSelector');
-  assert.ok(iAbort > iTl, '中断钮须在右组胶囊之后（发送钮位左侧）');
+  assert.ok(iTl > -1, 'SessionToolbar 缺思考选择器（U2 同步误伤右组胶囊）');
 });
 
 check('ChatInput textarea 视觉无外框但保留透明边 + 高度算式（autosize 契约零改动）', () => {

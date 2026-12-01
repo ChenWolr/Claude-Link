@@ -169,8 +169,9 @@ check('E1-07 cdp-layout-e2e.mjs 含 E1 场景组（runE1Scenarios 入口 + 发�
 //           且无 ▾ 字符；ThinkingLevelSelector 无 tl-caret 且无 ▾；ProviderModelSelector
 //           无 model-trigger__caret 且无 ⌃。
 //   · E2-03 模型触发钮 accent 突出语义保留：accent 描边 + accent 弱底（color-mix）+ accent-strong 文字。
-//   · E2-04 未选工作空间 warn 态：--warn 类绑定 / warn 50% 描边 + warn-strong 文字 /「未选择」
-//           兜底文案 / title 全文逐字；E2-09 warn:hover 叠加规则显式声明（hover 全值 warn 描边）。
+//   · E2-04 未选工作空间 warn 态：--warn 类绑定 / warn 50% 描边 + warn-strong 文字 /
+//           「工作目录」兜底（U1 单源 resolveWorkspaceTriggerDisplay，2026-11-30 UI polish）
+//           / title 全文逐字；E2-09 warn:hover 叠加规则显式声明（hover 全值 warn 描边）。
 //   · E2-05 各钮 title 全文逐字保留（title 是工具提示唯一全文出口）。
 //   · E2-07 尺寸结构钉（裁决：结构钉为主+目检）：.ctl__btn padding/max-width 与 .ctl gap
 //           保留——chip 内加图标只增宽不缩热区（高度由 padding 撑，≥ 改版前基线）；目检申报。
@@ -262,9 +263,9 @@ check('E2-03 model-trigger 保留 accent 描边 + accent 弱底 + accent-strong 
 });
 
 // ── E2-04 未选工作空间 warn 态（P4b 迁锚 ComposerWorkspaceBar：ctl__btn--warn → bar-pill--warn）──
-check('E2-04 ① 工作空间钮保留 --warn 类绑定（!activeSession?.workingDir 条件；迁锚 ComposerWorkspaceBar）', () => {
+check('E2-04 ① 工作空间钮保留 --warn 类绑定（未选态驱动；U1 起 workspaceDisplay.isUnset 单源；迁锚 ComposerWorkspaceBar）', () => {
   const tpl = buttonSliceByAnchor(cwb, 'data-testid="workspace-trigger"', '工作空间触发钮');
-  assert.ok(tpl.includes("'bar-pill--warn': !activeSession?.workingDir"), 'warn 类绑定丢失或条件被改');
+  assert.ok(tpl.includes("'bar-pill--warn': workspaceDisplay.isUnset"), 'warn 类绑定丢失或条件被改');
 });
 check('E2-04 ② warn 形态保留：50% 描边 + warn-strong 文字（裁决形态零改动）', () => {
   const block = cssBlock(cwb, '.bar-pill--warn', 'warn 样式');
@@ -278,13 +279,20 @@ check('E2-04 ③ warn+hover 叠加可辨：--warn:hover 显式走全值 warn 描
   const block = cssBlock(cwb, '.bar-pill--warn:hover', 'warn:hover 样式');
   assert.ok(block.includes('border-color: var(--color-warn)'), 'warn:hover 描边未走全值 warn');
 });
-check('E2-04 ④ 「未选择」兜底文案 + title 全文逐字保留（迁锚 ComposerWorkspaceBar）', () => {
+check('E2-04 ④ 「工作目录」兜底（U1 单源消费）+ title 全文逐字保留（迁锚 ComposerWorkspaceBar）', () => {
   const tpl = buttonSliceByAnchor(cwb, 'data-testid="workspace-trigger"', '工作空间触发钮');
   assert.ok(
     tpl.includes(`:title="activeSession?.workingDir ?? '未选择工作空间（运行前必须选择）'"`),
     '工作空间钮 title 全文被动',
   );
-  assert.ok(cwb.includes(`if (!dir) return '未选择';`), 'workspaceLabel「未选择」兜底丢失');
+  assert.ok(
+    cwb.includes('resolveWorkspaceTriggerDisplay'),
+    'ComposerWorkspaceBar 未消费 resolveWorkspaceTriggerDisplay（U1 文案单源收口丢失）',
+  );
+  assert.ok(
+    cwb.includes('resolveWorkspaceTriggerDisplay(activeSession.value?.workingDir)'),
+    'workspaceDisplay 未直喂 activeSession（空值兜底「工作目录」链路断）',
+  );
 });
 
 // ── E2-05 title 全文逐字 ──

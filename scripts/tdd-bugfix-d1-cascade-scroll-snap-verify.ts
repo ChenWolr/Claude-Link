@@ -96,8 +96,11 @@ console.log('=== 回归：视觉基准 1:1 与选择语义零改动 ===');
   check('行高基准不变（2.625rem）', comp.includes('height: 2.625rem;'));
   check('4 行视窗 max-height 不变', comp.includes('max-height: calc(2.625rem * 4);'));
   check(
+    // W6 收口最小同步（U3b 2026-11-30）：selectModel 头部新增切换前快照 3 行（U3b 轻提示
+    // 输入捕获），链路仍为「selectModel 开头 → setActiveSessionProviderModel(pid, modelId)」
+    // 直连——距离窗口 300→600，链路语义零放松（后续代码无更近出现点，不构成误配）。
     'selectModel → setActiveSessionProviderModel 链路不变',
-    /async function selectModel\(modelId: string\): Promise<void> \{[\s\S]{0,300}setActiveSessionProviderModel\(pid, modelId\)/.test(comp),
+    /async function selectModel\(modelId: string\): Promise<void> \{[\s\S]{0,600}setActiveSessionProviderModel\(pid, modelId\)/.test(comp),
   );
   check(
     'resolve 投影不变（会话 override 透传 shared 纯函数）',

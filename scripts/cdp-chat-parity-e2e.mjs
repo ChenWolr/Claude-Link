@@ -5313,7 +5313,10 @@ const B1_CARD_JS = (name, rootSel) => `(() => {
   if (!card) return null;
   const dot = card.querySelector('.session-card__status');
   const nameEl = card.querySelector('.session-card__name');
-  const pin = card.querySelector('.session-card__pin-mark');
+  // U8（2026-11-30）：pin-mark 静态标识删除——量测改 .session-card__lead 单槽（16×16）+ 槽内唯一
+  // 置顶钮 .session-card__pinbtn--pinned（已置顶态类绑定）。
+  const lead = card.querySelector('.session-card__lead');
+  const pin = card.querySelector('.session-card__pinbtn--pinned');
   const check = card.querySelector('.session-card__check');
   const cr = card.getBoundingClientRect();
   const cs = getComputedStyle(card);
@@ -5341,7 +5344,8 @@ const B1_CARD_JS = (name, rootSel) => `(() => {
   } else {
     out.dotVisible = false;
   }
-  if (pin) { const r = pin.getBoundingClientRect(); out.pin = { left: r.left, right: r.right }; }
+  if (lead) { const r = lead.getBoundingClientRect(); out.lead = { left: r.left, right: r.right, w: r.width, h: r.height }; }
+  if (pin) { const r = pin.getBoundingClientRect(); out.pin = { left: r.left, right: r.right, opacity: parseFloat(getComputedStyle(pin).opacity) }; }
   if (check) { const r = check.getBoundingClientRect(); out.check = { left: r.left, top: r.top, bottom: r.bottom }; }
   return out;
 })()`;
@@ -5488,12 +5492,13 @@ async function runB1Scenario() {
       if (m.dot.radius < 3.5) throw new Error(`border-top-left-radius ${m.dot.radius} < 3.5`);
     });
 
-    // ── B1-N2：状态点位于名称左侧、行的起始处 ──
-    await check('B1-N2 状态点位于名称左侧、行的起始处（left=内容区左缘、垂直居中、名称间距 8px）', async () => {
+    // ── B1-N2：状态点位于名称左侧、行起始处（U8 形态：点居中于 16px lead 单槽，槽后接名称）──
+    await check('B1-N2 状态点位于名称左侧、行的起始处（U8：点居中 16px lead 槽、垂直居中、槽-名称间距 7px）', async () => {
       const m = await b1Card(ws, N.running);
-      if (Math.abs(m.dot.left - m.contentLeft) > 0.5) throw new Error(`状态点 left ${m.dot.left.toFixed(1)} ≠ 卡片内容区左缘 ${m.contentLeft.toFixed(1)}`);
+      if (!m.lead) throw new Error('缺 .session-card__lead 单槽（U8 结构）');
+      if (Math.abs(m.dot.left - (m.contentLeft + 4.5)) > 0.5) throw new Error(`状态点 left ${m.dot.left.toFixed(1)} ≠ 内容区左缘+4.5（16px 槽内 7px 点居中） ${m.contentLeft.toFixed(1)}`);
       if (Math.abs(m.dotVCenter - m.nameVCenter) > 1.5) throw new Error(`状态点垂直中心 ${m.dotVCenter.toFixed(1)} 与名称行 ${m.nameVCenter.toFixed(1)} 偏差 > 1.5px`);
-      if (Math.abs(m.nameLeft - m.dot.right - 8) > 0.5) throw new Error(`名称 left ${m.nameLeft.toFixed(1)} ≠ 状态点 right ${m.dot.right.toFixed(1)} + 8`);
+      if (Math.abs(m.nameLeft - m.lead.right - 7) > 0.5) throw new Error(`名称 left ${m.nameLeft.toFixed(1)} ≠ lead 槽 right ${m.lead.right.toFixed(1)} + 7`);
     });
 
     // ── B1-N3~N6：四可见态颜色/呼吸/光环 ──
@@ -5537,7 +5542,7 @@ async function runB1Scenario() {
       const mr = await b1Card(ws, N.running);
       if (Math.abs(mi.nameLeft - mr.nameLeft) > 1) throw new Error(`idle ${mi.nameLeft.toFixed(1)} vs running ${mr.nameLeft.toFixed(1)} 偏差 > 1`);
     });
-    await check('B1-B1 五张状态卡名称左缘两两相等、名称左缘偏移 = 内容区左缘 + 15px', async () => {
+    await check('B1-B1 五张状态卡名称左缘两两相等、名称左缘偏移 = 内容区左缘 + 23px（U8：16px lead 槽 + 7px 间距）', async () => {
       const five = ['running', 'retrying', 'completed', 'interrupted', 'idle'].map((k) => N[k]);
       const ms = [];
       for (const nm of five) {
@@ -5551,39 +5556,43 @@ async function runB1Scenario() {
       }
       for (let i = 0; i < ms.length; i += 1) {
         const off = ms[i].nameLeft - ms[i].contentLeft;
-        if (Math.abs(off - 15) > 0.5) throw new Error(`${five[i]}：名称左缘偏移 ${off.toFixed(1)} ≠ 15px`);
+        if (Math.abs(off - 23) > 0.5) throw new Error(`${five[i]}：名称左缘偏移 ${off.toFixed(1)} ≠ 23px（16px lead 槽 + 7px 间距）`);
       }
     });
-    await check('B1-B2 名称可用宽度比 22px 方块基线多 15px（同卡对照实测，p0 基线口径；且确有截断）', async () => {
+    await check('B1-B2 名称可用宽度比 22px 槽基线多 6px（U8：lead 槽 16px 现态 vs 22px 基线同卡对照实测；且确有截断）', async () => {
       const m = await b1Card(ws, N.longname);
       if (m.nameScroll <= m.nameCw) throw new Error(`长名未截断（scrollWidth ${m.nameScroll} ≤ clientWidth ${m.nameCw}）`);
-      // 同卡对照：临时把状态点宽高改回 22px（基线形态）量名称 clientWidth，还原后重取——
-      // 增量应恰为 22−7=15（02-B2「改动前基线值 + 15px」的实测化，避免 flex 舍入的系统偏差）。
+      // 同卡对照：临时把 lead 槽宽高改回 22px（基线口径）量名称 clientWidth，还原后重取——
+      // U8 起状态点收纳于 16px flex:none 槽内（点自身伸缩零影响名称宽），指示物伸缩面=槽本身；
+      // 增量应恰为 22−16=6（保留「基线值 + N px」实测化口径，避免 flex 舍入的系统偏差）。
       const r = await evalExpr(ws, `(() => new Promise((res) => {
         const cards = [...document.querySelectorAll('.session-card')].filter((c) => (c.querySelector('.session-card__name')?.textContent || '').trim() === ${JSON.stringify(N.longname)});
         const card = cards[cards.length - 1];
-        const dot = card.querySelector('.session-card__status');
+        const lead = card.querySelector('.session-card__lead');
         const nameEl = card.querySelector('.session-card__name');
         const w0 = nameEl.clientWidth;
-        dot.style.width = '22px';
-        dot.style.height = '22px';
+        lead.style.width = '22px';
+        lead.style.height = '22px';
         requestAnimationFrame(() => requestAnimationFrame(() => {
           const w1 = nameEl.clientWidth;
-          dot.style.width = '';
-          dot.style.height = '';
+          lead.style.width = '';
+          lead.style.height = '';
           requestAnimationFrame(() => requestAnimationFrame(() => res({ w0, w1, delta: w0 - w1 })));
         }));
       }))()`);
-      if (Math.abs(r.delta - 15) > 0.5) throw new Error(`名称宽增量 ${r.delta}px ≠ 15（22px 基线 ${r.w1} vs 7px 现宽 ${r.w0}）`);
-      log(`     同卡对照：基线(22px 方块)=${r.w1}px → 现宽(7px 点)=${r.w0}px，增量 ${r.delta}px`);
+      if (Math.abs(r.delta - 6) > 0.5) throw new Error(`名称宽增量 ${r.delta}px ≠ 6（22px 槽基线 ${r.w1} vs 16px 现槽 ${r.w0}）`);
+      log(`     同卡对照：基线(22px 槽)=${r.w1}px → 现宽(16px 槽)=${r.w0}px，增量 ${r.delta}px`);
     });
 
-    // ── B1-B3：置顶卡 pin 图标紧跟状态点 ──
-    await check('B1-B3 置顶卡 pin 图标紧跟状态点之后（间距 8px、名称间距 8px）', async () => {
+    // ── B1-B3：置顶卡左侧单槽（U8：lead 恒 16×16；已置顶 running 静息优先状态圆点、槽内图钉互斥隐藏）──
+    await check('B1-B3 置顶卡左侧单槽（U8）：.session-card__lead 恒 16×16，已置顶 running 静息优先状态圆点、槽内图钉 opacity:0 互斥隐藏', async () => {
       const m = await b1Card(ws, N.pinned);
-      if (!m.pin) throw new Error('置顶卡 pin 图标未渲染');
-      if (Math.abs(m.pin.left - m.dot.right - 8) > 0.5) throw new Error(`pin left ${m.pin.left.toFixed(1)} ≠ 状态点 right ${m.dot.right.toFixed(1)} + 8`);
-      if (Math.abs(m.nameLeft - m.pin.right - 8) > 0.5) throw new Error(`名称 left ${m.nameLeft.toFixed(1)} ≠ pin right ${m.pin.right.toFixed(1)} + 8`);
+      if (!m.lead) throw new Error('置顶卡缺 .session-card__lead 单槽（U8 结构）');
+      if (Math.abs(m.lead.w - 16) > 0.5 || Math.abs(m.lead.h - 16) > 0.5) throw new Error(`lead 槽 ${m.lead.w.toFixed(1)}×${m.lead.h.toFixed(1)} ≠ 16×16`);
+      if (!m.dotVisible) throw new Error('已置顶 running 静息应优先状态圆点（圆点不可见，紧急态优先级破坏）');
+      if (!m.pin) throw new Error('置顶卡缺 .session-card__pinbtn--pinned（已置顶态类绑定丢失）');
+      if (Math.abs(m.pin.opacity) > 0.01) throw new Error(`已置顶 running 静息图钉应互斥隐藏（opacity=${m.pin.opacity}）`);
+      if (Math.abs(m.pin.left - (m.lead.left - 3)) > 0.5) throw new Error(`图钉热区应居中于单槽（pin left ${m.pin.left.toFixed(1)} ≠ lead left ${m.lead.left.toFixed(1)} - 3，inset:-3px 热区）`);
     });
 
     // ── B1-B4：批量模式复选框/状态点/名称同排 ──
@@ -5720,7 +5729,7 @@ async function runB1Scenario() {
         const m = await b1Card(ws, N.running);
         if (Math.abs(m.dot.w - 7) > 0.5 || Math.abs(m.dot.h - 7) > 0.5) throw new Error(`侧栏 ${px}px 下状态点 ${m.dot.w}×${m.dot.h} ≠ 7×7`);
         const off = m.nameLeft - m.contentLeft;
-        if (Math.abs(off - 15) > 0.5) throw new Error(`侧栏 ${px}px 下名称偏移 ${off.toFixed(1)} ≠ 15px`);
+        if (Math.abs(off - 23) > 0.5) throw new Error(`侧栏 ${px}px 下名称偏移 ${off.toFixed(1)} ≠ 23px（U8：16px lead 槽 + 7px 间距）`);
         log(`     侧栏 ${px}px：状态点 ${m.dot.w}×${m.dot.h}、偏移 ${off.toFixed(1)}px`);
       }
       await setWidth(240);

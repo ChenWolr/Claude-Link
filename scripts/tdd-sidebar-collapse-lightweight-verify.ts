@@ -8,8 +8,9 @@
 //        toggle 不可变与连点终态（P1-C2）
 //   [L2] AppSidebar.vue 源码结构钉：静默单行（无 row1/row2/proj、min-height 30px、transparent 无投影，
 //        P1-N1）/ 活跃柔蓝加粗与悬停柔底（P1-N2）/ idle 不渲染状态点（P1-N3）/ 方案 C 圆角微容器 /
-//        折叠头按钮 aria-expanded + data-group-key / 折叠列表不渲染不可见行 / rail（P1-B1）/ 1s 长按
-//        中断（P1-B2）/ 批量删除只删已勾选（P1-B5）/ 搜索防抖链路零折叠写点（P1-C1）/ 页签切换不重置
+//        折叠头按钮 aria-expanded + data-group-key / 折叠列表不渲染不可见行 / rail（P1-B1）/
+//        1s 长按中断（P1-B2 → U9 2026-11-30 起侧栏中断钮移除，K-4/K-7 同步负断言）/
+//        批量删除只删已勾选（P1-B5）/ 搜索防抖链路零折叠写点（P1-C1）/ 页签切换不重置
 //        折叠集合（P1-C2）/ 样式段零 #hex 零裸 rgb()
 //   [L3] 真实窗口冒烟（折叠重启持久化 / 48px rail / 长按时序 / 批量删除范围）由隔离 --user-data-dir
 //        CDP 验收独立执行，本脚本以结构钉代理（出卷口径同 tdd-sidebar-card-pin-verify T3-J3 留痕）。
@@ -17,9 +18,12 @@
 //        K 组后）/ S1 搜索态折叠头守卫（C1-2）/ S3 行键盘可达性（S3-1）。
 //   [L5] R1 round-1 修复轮钉（06-round1-fix-plan-loop round-001）：P2-6 批量折叠收缩 selectedIds
 //        （watch 回调抽取执行真实行为）/ P2-7 搜索置空掐灭挂起防抖（真计时器行为直测）/
-//        P3-2 → R2-P2-2（round-002）中断钮写槽收口：@focusin 移除（焦点不再参与写槽）、
-//        onInterruptPointerDown/onInterruptKeydown 守卫函数真实行为矩阵（跨会话不误中断）/
-//        C-3 升级为 groupInitial 取字行为直测（英文大写/中文单字）。
+//        P3-2 → R2-P2-2（round-002）中断钮写槽收口 → U9（2026-11-30 ui-polish-8items）中断钮
+//        整链移除，R2-P2-2a/b 同步负断言（零中断钮零守卫函数防回潮）/
+//        C-3 升级为 groupInitial 取字行为直测（英文大写/中文单字）；U6（2026-11-30
+//        ui-polish-8items）删除首字母方章后改负断言：零 sidebar__group__ico / 零 groupInitial；
+//        P2-1a 字面随 U5 重写同步：visibleIds 收口 collectVisibleSessionIds（折叠谓词仍作实参传入，
+//        门控在 sidebar-project-pagination.ts isCollapsed(g.key) 生效，语义等价）。
 // 运行：node node_modules/tsx/dist/cli.mjs scripts/tdd-sidebar-collapse-lightweight-verify.ts
 // （登记：由 P5 点统一收口 scripts/selftest-static-list.txt 与 tsconfig.tdd.json，本点不碰注册表。）
 import { strict as assert } from 'node:assert';
@@ -346,8 +350,8 @@ check('N1-1 静默单行基座：min-height 30px（28–32 区间）+ 零实体�
   assert.ok(base.includes('background: transparent;'), '静默态应无实体底色（transparent）');
   assert.ok(base.includes('box-shadow: none;'), '静默态应无卡片投影');
 });
-check('N1-2 双行卡结构移除：无 row1/row2/proj/time 模板节点（时间/项目信息改走原生 title）', () => {
-  for (const gone of ['session-card__row1', 'session-card__row2', 'session-card__proj', 'class="session-card__time"']) {
+check('N1-2 双行卡结构移除：无 row1/row2/proj 模板节点（项目信息走分组头；时间列已由 U7 恢复行内节点，不在退场清单）', () => {
+  for (const gone of ['session-card__row1', 'session-card__row2', 'session-card__proj']) {
     assert.ok(!sidebar.includes(gone), `P1 后仍残留 ${gone}`);
   }
 });
@@ -400,25 +404,12 @@ check('C-2 折叠头按钮：type=button + collapsible 类 + aria-expanded 取�
   assert.ok(sidebar.includes(':data-group-key="group.key"'), '缺 data-group-key');
   assert.ok(sidebar.includes('@click="onToggleProjectGroup(group.key)"'), '缺折叠切换接线');
 });
-check('C-3 首字母软底章 22×22 圆角 7px + 项目短名 title 完整路径 + groupInitial 取字（P3-6：英文大写/中文单字）', () => {
-  const ico = ruleBlock(sidebar, '.sidebar__group__ico {');
-  assert.ok(ico.includes('width: 22px;') && ico.includes('height: 22px;'), '软底章尺寸 ≠ 22×22');
-  assert.ok(ico.includes('border-radius: 7px;'), '软底章圆角 ≠ 7px');
+check('C-3 首字母方章彻底移除（U6：零 sidebar__group__ico / 零 groupInitial）+ 项目短名 title 完整路径', () => {
+  // U6（2026-11-30 ui-polish-8items）删除首字母方章与取字函数：项目头仅保留名称/计数/箭头。
+  assert.ok(!sidebar.includes('sidebar__group__ico'), '仍残留 sidebar__group__ico（模板或 CSS 未删净）');
+  assert.ok(!sidebar.includes('groupInitial'), '仍残留 groupInitial（函数或调用未删净）');
   assert.ok(template.includes(':title="group.dir ?? undefined"'), '项目头缺完整路径 title');
-  assert.ok(template.includes('{{ groupInitial(group.label) }}'), '软底章未走 groupInitial 取字');
-  assert.ok(!template.includes('group.label.slice(0, 2)'), '软底章仍按首两字符直切（中文出双字、英文保持小写）');
-  // groupInitial 真实行为直测（抽取执行）：英文首两字符大写（效果图 pod-ico CL/A2），中文取单字（效果图 未）。
-  const scriptSection = sidebar.slice(0, tplStart);
-  const fnIdx = scriptSection.indexOf('function groupInitial(label: string): string');
-  assert.ok(fnIdx > -1, '缺 groupInitial 取字函数（签名漂移）');
-  const fnSrc = sliceBalanced(scriptSection, fnIdx);
-  const groupInitial = new Function('label', fnSrc.slice(fnSrc.indexOf('{')));
-  assert.equal(groupInitial('claude-link'), 'CL', '英文未取首两字符并大写');
-  assert.equal(groupInitial('a2api'), 'A2', '英数混合短名未大写');
-  assert.equal(groupInitial('go'), 'GO', '不足两字符的英文短名应整体大写');
-  assert.equal(groupInitial('我的项目'), '我', '中文项目名未取单字');
-  assert.equal(groupInitial('未选择工作空间'), '未', '中文组名未取单字');
-  assert.equal(groupInitial(''), '', '空 label 应回空串（空章不渲染字符）');
+  assert.ok(!template.includes('group.label.slice(0, 2)'), '仍按首两字符直切取字（中文出双字、英文保持小写）');
 });
 check('C-4 折叠列表不渲染不可见行：items 容器 v-if="!isGroupCollapsed(group.key)"（键盘 Tab 天然跳过）', () => {
   assert.equal(countOccurrences(template, 'v-if="!isGroupCollapsed(group.key)"'), 1, '折叠门控应恰 1 处');
@@ -483,15 +474,11 @@ check('K-3 批量勾选删除保留（batchMode / selectedIds / 全选 / 批量�
   const body = sliceBalanced(sidebar, fnIdx);
   assert.ok(body.includes('store.deleteSessions([...selectedIds.value])'), '批量删除范围 ≠ 已勾选集合');
 });
-check('K-4 1s 长按中断保留（useHoldAction 单槽委托 + 1000ms 常量 + canInterrupt 仅 running|retrying）', () => {
+check('K-4 1s 长按中断（U9 2026-11-30 同步：composable 本体 1000ms 常量保留——会话内 AbortHoldButton 消费；侧栏接线零残留负断言）', () => {
   assert.ok(holdComposable.includes('options.durationMs ?? 1000'), '长按阈值 ≠ 1000ms');
-  assert.match(sidebar, /const holdTargetId = ref<string \| null>\(null\)/);
-  assert.ok(sidebar.includes('interruptHolding'), '缺 holding 行级过滤引用');
-  const fnIdx = sidebar.indexOf('function canInterrupt(');
-  const body = sliceBalanced(sidebar, fnIdx);
-  assert.match(body, /=== 'running'/);
-  assert.match(body, /=== 'retrying'/);
-  assert.ok(!/completed/.test(body) && !/idle/.test(body), 'canInterrupt 门控不得扩到 completed/idle');
+  for (const id of ['holdTargetId', 'interruptHolding', 'canInterrupt', 'interruptHold']) {
+    assert.equal(countOccurrences(sidebar, id), 0, `侧栏仍残留 ${id}（U9 后应绝迹）`);
+  }
 });
 check('K-5 居中细滚动条容器保留（margin-right -5px + padding 0 7px 8px 2px）', () => {
   const idx = sidebar.indexOf('.sidebar__sessions {');
@@ -513,21 +500,24 @@ check('K-6 onUnmounted 清理 debounceTimer 与全局 keydown 保留（最后卸
   assert.ok(last.includes("removeEventListener('keydown'"), 'keydown 反注册丢失');
   assert.match(last, /if\s*\(debounceTimer\)\s*\{\s*clearTimeout\(debounceTimer\);/);
 });
-check('K-7 中断钮与置顶/删除同排（ops 组 hover/focus-within 显隐 + @click.stop + 行级过滤）', () => {
-  assert.ok(sidebar.includes('v-if="canInterrupt(session.id)"'), '中断钮门控丢失');
+check('K-7 ops 组保留删除钮（U9 2026-11-30 同步：中断钮移除，ops 仅删除单钮；置顶钮在左侧 lead 单槽）', () => {
   assert.ok(countOccurrences(sidebar, 'class="session-card__pinbtn"') === 1, '置顶钮应恰 1 处');
   assert.ok(countOccurrences(sidebar, '@click.stop="store.togglePin(session.id)"') === 1, '置顶钮 @click.stop 丢失');
-  const start = sidebar.indexOf('class="session-card__interrupt"');
-  const btnSlice = sidebar.slice(start, sidebar.indexOf('</button>', start));
-  assert.ok(btnSlice.includes('@click.stop'), '中断钮缺 @click.stop');
-  assert.match(btnSlice, /'session-card__interrupt--holding':\s*interruptHolding && holdTargetId === session\.id/, 'holding 类未按行过滤');
+  const opsIdx = sidebar.indexOf('class="session-card__ops"');
+  assert.ok(opsIdx > -1, '缺 ops 容器');
+  const opsSlice = sidebar.slice(opsIdx, sidebar.indexOf('</div>', opsIdx));
+  assert.equal((opsSlice.match(/<button/g) ?? []).length, 1, 'ops 内应仅删除单钮（U9 后零中断钮零置顶钮）');
+  assert.ok(opsSlice.includes('class="session-card__delete"'), 'ops 唯一按钮非删除钮');
+  for (const gone of ['session-card__interrupt', 'canInterrupt']) {
+    assert.ok(!sidebar.includes(gone), `侧栏仍残留 ${gone}（U9 后应绝迹）`);
+  }
 });
 
 console.log('\n=== R1 round-2 · P2-1 批量全选可见行收敛（L2 结构钉） ===');
 
 check('P2-1a toggleSelectAll 按 visibleIds 灌/清（折叠组内不可见会话不再被全选）', () => {
   assert.ok(sidebar.includes('const visibleIds = computed('), '缺 visibleIds 可见集合计算');
-  assert.ok(sidebar.includes('isGroupCollapsed(g.key)'), 'visibleIds 未按折叠门控过滤');
+  assert.ok(sidebar.includes('collectVisibleSessionIds(renderGroups.value, isGroupCollapsed,'), 'visibleIds 未收口 collectVisibleSessionIds（折叠门控随谓词迁移）');
   const fnIdx = sidebar.indexOf('function toggleSelectAll(');
   assert.ok(fnIdx > -1, '缺 toggleSelectAll');
   const body = sliceBalanced(sidebar, fnIdx);
@@ -623,81 +613,20 @@ check('P2-7a 源码序：handleSearchClear 先掐防抖（if 守卫 + clearTimeo
   assert.ok(clearIdx < directIdx, '掐防抖应先于 store.searchSessions(\'\') 直写（竞态窗口）');
 });
 
-console.log('\n=== R1 round-1 修复轮钉 · P3-2 → R2-P2-2 中断钮写槽收口 ===');
+console.log('\n=== R1 round-1 修复轮钉 · P3-2 → R2-P2-2 中断钮写槽收口（U9 2026-11-30 同步为负断言） ===');
 
-// R2-P2-2（round-002 review）：@focusin 写槽引入两条跨会话误中断缺陷——①键盘聚焦 A 后指针按 B、
-// 再键盘持有（keydown 不写槽）误中断 B；②按住 B 期间焦点移到 A（@focusin 持按中途劫持槽位）
-// 误中断 A。收口处方：移除 @focusin（焦点不再参与写槽），槽位写入收敛到两个守卫函数——
-// onInterruptPointerDown（仅左键且未持按）/ onInterruptKeydown（仅 Space/Enter 且 !repeat 且未持按），
-// 模板绑定顺序 = 先守卫写槽再委托 useHoldAction 启动计时。keydown/keyup/blur 三件保持
-// card-pin T3-F4 可达性钉形态。
-check('R2-P2-2a 中断钮 @focusin 移除 + 写槽守卫接线（先守卫写槽再委托 useHoldAction）', () => {
-  const start = sidebar.indexOf('class="session-card__interrupt"');
-  assert.ok(start > -1, '缺中断钮');
-  const btnSlice = sidebar.slice(start, sidebar.indexOf('</button>', start));
-  assert.ok(
-    !btnSlice.includes('@focusin'),
-    '中断钮仍绑定 @focusin 写槽——持按中途焦点移动劫持槽位（R2-P2-2 场景②复现）',
-  );
-  assert.match(
-    btnSlice,
-    /@pointerdown\.prevent="onInterruptPointerDown\(session\.id, \$event\); interruptHold\.onPointerDown\(\$event\)"/,
-    'pointerdown 未先经 onInterruptPointerDown 守卫写槽再委托启动（槽位写入与计时启动顺序错位）',
-  );
-  assert.match(
-    btnSlice,
-    /@keydown="onInterruptKeydown\(session\.id, \$event\); interruptHold\.onKeydown\(\$event\)"/,
-    'keydown 未先经 onInterruptKeydown 守卫写槽再委托（键盘长按目标错位，R2-P2-2 场景①复现）',
-  );
-  assert.ok(sidebar.includes('function onInterruptPointerDown('), '缺 onInterruptPointerDown 守卫函数');
-  assert.ok(sidebar.includes('function onInterruptKeydown('), '缺 onInterruptKeydown 守卫函数');
+// U9（2026-11-30 ui-polish-8items）：侧栏中断钮整链移除（中断收口至会话内部 AbortHoldButton +
+// ChatPage Esc 急停）——R2-P2-2 写槽守卫与 @focusin 顾虑随钮消失，本段改负断言防回潮。
+check('R2-P2-2a (U9 负断言) 中断钮绝迹：零 session-card__interrupt / 零写槽守卫 / 零 @focusin', () => {
+  assert.ok(!sidebar.includes('session-card__interrupt'), '侧栏仍残留中断钮（U9 后应绝迹）');
+  assert.ok(!sidebar.includes('onInterruptPointerDown'), '仍残留指针写槽守卫');
+  assert.ok(!sidebar.includes('onInterruptKeydown'), '仍残留键盘写槽守卫');
+  assert.ok(!/@focusin/.test(sidebar), '仍残留 @focusin 绑定（中断钮移除后不应有焦点写槽）');
 });
 
-check('R2-P2-2b 真实行为矩阵：执行守卫函数体（跨会话不误中断/持按不劫持/条件不满足不写槽/键盘首按精确落位）', () => {
-  const pdIdx = sidebar.indexOf('function onInterruptPointerDown(');
-  const kdIdx = sidebar.indexOf('function onInterruptKeydown(');
-  assert.ok(pdIdx > -1 && kdIdx > -1, '守卫函数抽取失锚（签名漂移）');
-  const pdBody = sliceBalanced(sidebar, pdIdx);
-  const kdBody = sliceBalanced(sidebar, kdIdx);
-  assert.ok(pdBody && kdBody, '守卫函数体括号配平失败');
-  // TS 注解按指令签名确定性剥离（sessionId: string / e: PointerEvent|KeyboardEvent / 返回 void）——
-  // 签名漂移时剥离结果不可执行即红（出卷隔离：测试只认指令处方形态）。
-  const stripTs = (s: string): string => s
-    .replace(/: string\b/g, '')
-    .replace(/: PointerEvent\b/g, '')
-    .replace(/: KeyboardEvent\b/g, '')
-    .replace(/: void\b/g, '');
-  // 守卫函数体引用 setup 闭包变量（holdTargetId / interruptHolding）——经形参注入镜像 ref 语义。
-  const fns = new Function('holdTargetId', 'interruptHolding', `${stripTs(pdBody)}\n${stripTs(kdBody)}\nreturn { onInterruptPointerDown, onInterruptKeydown };`) as (
-    holdTargetId: { value: string | null },
-    interruptHolding: { value: boolean },
-  ) => {
-    onInterruptPointerDown: (sessionId: string, e: { button: number }) => void;
-    onInterruptKeydown: (sessionId: string, e: { repeat: boolean; key: string }) => void;
-  };
-  const holdTargetId = { value: null as string | null };
-  const interruptHolding = { value: false };
-  const { onInterruptPointerDown, onInterruptKeydown } = fns(holdTargetId, interruptHolding);
-  // 场景①（指针路径）：按下 B 写槽（此前 A 残留也被改写）→ 持按 B 期间键盘聚焦态残留的 keydown 不劫持
-  holdTargetId.value = 's-A';
-  onInterruptPointerDown('s-B', { button: 0 });
-  assert.equal(holdTargetId.value, 's-B', '指针按下 B 未把槽位写为 B（指针写槽链断裂）');
-  interruptHolding.value = true;
-  onInterruptKeydown('s-A', { repeat: false, key: ' ' });
-  assert.equal(holdTargetId.value, 's-B', '持按中途 keydown 劫持槽位（R2-P2-2 场景②复现：满 1s 误中断 A）');
-  // 键盘首按精确落位（场景①键盘路径）：未持按 Space/Enter 写槽
-  interruptHolding.value = false;
-  onInterruptKeydown('s-A', { repeat: false, key: ' ' });
-  assert.equal(holdTargetId.value, 's-A', '键盘 Space 首按未写槽（键盘持有误中断上一目标，R2-P2-2 场景①复现）');
-  onInterruptKeydown('s-E', { repeat: false, key: 'Enter' });
-  assert.equal(holdTargetId.value, 's-E', '键盘 Enter 首按未写槽');
-  // 条件不满足不写槽：非左键 / 非空格回车 / repeat
-  onInterruptPointerDown('s-C', { button: 2 });
-  assert.equal(holdTargetId.value, 's-E', '非左键 pointerdown 仍写槽');
-  onInterruptKeydown('s-D', { repeat: false, key: 'a' });
-  assert.equal(holdTargetId.value, 's-E', '非空格/回车 keydown 仍写槽');
-  onInterruptKeydown('s-D', { repeat: true, key: ' ' });
-  assert.equal(holdTargetId.value, 's-E', 'repeat keydown 仍写槽（长按连发劫持）');
+check('R2-P2-2b (U9 负断言) 守卫函数体随中断钮移除：零函数可抽取（防半删残留）', () => {
+  assert.ok(sidebar.indexOf('function onInterruptPointerDown(') === -1, '仍残留 onInterruptPointerDown 函数体');
+  assert.ok(sidebar.indexOf('function onInterruptKeydown(') === -1, '仍残留 onInterruptKeydown 函数体');
 });
 
 // P2-7b 真实行为直测（真计时器）：抽取 handleSearchClear 函数体执行——置空瞬间必须掐灭

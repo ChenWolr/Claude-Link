@@ -606,7 +606,11 @@ console.log('\n=== 30) 三问题修复：会话切换隔离 / 行间距 / 执行
   check('SessionToolbar 工作空间 button :disabled', /ctl__btn[\s\S]{0,120}:disabled="sending"/.test(st));
   // 批次三（2026-09-03 midrun-settings-unlock）：模型选择器生成中放开 sending 禁用
   // （下一条消息起生效），同批次二 #3 权限按钮先例，改为反向契约：不得再挂 :disabled="sending"。
-  check('SessionToolbar ProviderModelSelector 不再 :disabled（生成中可切，下一条生效）', st.includes('<ProviderModelSelector />') && !st.includes('ProviderModelSelector :disabled'));
+  // W6 收口最小同步（U3b 2026-11-30）：使用点接线升级为 @model-switched 透传（轻提示上抛），
+  // 旧字面 '<ProviderModelSelector />' 不再存在——改按开标签自闭合存在 + 使用点零 :disabled
+  // 双断言（语义不减：附带拦住「重新挂回 :disabled」的回归）。
+  check('SessionToolbar ProviderModelSelector 不再 :disabled（生成中可切，下一条生效）',
+    /<ProviderModelSelector\b[^>]*\/>/.test(st) && !/<ProviderModelSelector\b[^>]*:disabled/.test(st));
   // 权限控件已由 <select> 改为卡片式（commit d396477）。批次二 #3 后权限触发按钮放开
   // sending 禁用（运行中切档经 streaming 控制请求即时生效），此处改为反向契约：
   // 权限按钮块（perm-menu 之前）不得再挂 :disabled="sending"。

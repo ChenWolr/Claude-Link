@@ -27,7 +27,10 @@ function readRel(p: string): string {
 console.log('\n=== 1) 生成中解锁：模型与思考强度选择器不再随 sending 禁用 ===');
 {
   const st = readRel('src/renderer/components/chat/SessionToolbar.vue');
-  check('模型选择器不再绑定 :disabled="sending"', st.includes('<ProviderModelSelector />') && !st.includes('ProviderModelSelector :disabled'));
+  // W6 收口最小同步（U3b 2026-11-30）：使用点接线升级为 @model-switched 透传，旧字面
+  // '<ProviderModelSelector />' 不再存在——改按开标签自闭合存在 + 零 :disabled 双断言。
+  check('模型选择器不再绑定 :disabled="sending"',
+    /<ProviderModelSelector\b[^>]*\/>/.test(st) && !/<ProviderModelSelector\b[^>]*:disabled/.test(st));
   check('思考强度选择器不再绑定 :disabled="sending"', st.includes('<ThinkingLevelSelector />') && !st.includes('ThinkingLevelSelector :disabled'));
   // sending 禁用恰余 2 处：ContextButton / 添加文件（P4b 2026-11-27 UI plan 迁移裁决：工作空间
   // 按钮上移 ComposerWorkspaceBar 顶栏，SessionToolbar 双挂载收口——按迁移后实况计数 3 -> 2，

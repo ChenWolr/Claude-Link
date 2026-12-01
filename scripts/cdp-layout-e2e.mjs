@@ -474,12 +474,13 @@ async function main() {
   // ── R1/R2 场景组（2026-11-12 增；t1clp 起隔离跳过；R2-H 处置留痕 2026-11-17）：
   //    两组锚面经 R2-H 甄别属**功能未落盘**，留独立任务（slate/UI13 债）——c4e0ede（UI13 渲染批次）
   //    将侧栏会话卡 session-link* 系类整体改名 session-card*，且卡片动作重构为 __ops 组（中断钮新增、
-  //    pin 钮迁入、置顶标识改由 __pin-mark svg 常驻承载）；R1/R2 所钉的 .session-link__r1/.session-link__r2
+  //    pin 钮迁入）；置顶形态经 U8（2026-11-30）定型为现行：置顶钮=标题左侧 16px __lead 单槽唯一
+  //    pinbtn、ops 组零置顶钮、置顶标识=pinbtn --pinned 高亮常显；R1/R2 所钉的 .session-link__r1/.session-link__r2
   //    行容器与「置顶钮迁 r1」形态在**任何 src 提交中都从未存在**（git log -S 'session-link__r1' 全史零命中，
   //    本轮亲自复核；0106512 提交时即为死锚，本组 CDP 面从未真实跑绿）。按最小同步原则不裸删、不越岗
   //    重写他点场景面：整组跳过执行并留痕，按现行 __ops/row1/row2 结构重写断言归独立任务。
   log('⏭️ SKIP R1 场景组（分组页签恢复）——功能未落盘，留独立任务（slate/UI13 债）：__r1/__r2 行容器全史零命中（git log -S 零提交），现行=session-card row1/row2 结构');
-  log('⏭️ SKIP R2 场景组（置顶钮迁 r1）——功能未落盘，留独立任务（slate/UI13 债）：置顶钮迁 r1 形态从未落盘（现行置顶钮在 __ops 组、置顶标识=__pin-mark svg 常驻），探针面须按现行结构重写');
+  log('⏭️ SKIP R2 场景组（置顶钮迁 r1）——功能未落盘，留独立任务（slate/UI13 债）：置顶钮迁 r1 形态从未落盘（现行置顶钮=标题左侧 16px __lead 单槽唯一 pinbtn（U8 后）、置顶标识=--pinned 高亮常显），探针面须按现行结构重写');
 
   // ── t1clp 场景组（2026-11-17 增，八问题批次）：D1-5 折叠统一桌面运行时面 / A3-5 冷启动恢复门 /
   //    C1-13 双主题弹窗 token 探针 —— 均复用冷启动 runner 手法（隔离 --user-data-dir 用后即删）──
@@ -920,7 +921,7 @@ async function runE1Scenarios() {
 // ══ E2 场景组（slate-ui-completion-1108-1428 点 E2：工具栏 chips 一体化）════════════════
 // 消费者侧断言（静态钉归 tdd-ui-e-input-area-verify.ts E2 节）：
 //   · E2-CT-1 结构面（E2-01/02）：四触发钮带 data-testid、钮内图标 svg、文本无 caret 字符；
-//   · E2-CT-2 warn 态（E2-04 CDP 半）：无 workingDir 会话 → --warn 类 +「未选择」+ title 全文
+//   · E2-CT-2 warn 态（E2-04 CDP 半）：无 workingDir 会话 → --warn 类 +「工作目录」（U1）+ title 全文
 //     + 描边半透明（alpha<1，与普通 chip 实色描边可辨——不硬编码板色）；
 //   · E2-CT-3 尺寸采样（E2-07 证据包）：四触发钮 rect 记录 + 塌缩下限（裁决：结构钉为主+目检，
 //     本采样为证据留痕，热区观感目检申报）；
@@ -999,14 +1000,14 @@ async function runE2Scenarios() {
       if (r.model.text.includes('⌃')) throw new Error(`模型钮文本残留 ⌃：${r.model.text}`);
     });
 
-    await check('E2-CT-2 无 workingDir 会话：工作空间钮 warn 态（--warn + 未选择 + title 全文 + 描边半透明）', async () => {
+    await check('E2-CT-2 无 workingDir 会话：工作空间钮 warn 态（--warn + 工作目录 + title 全文 + 描边半透明）', async () => {
       const probe = await evalExpr(ws, `(() => {
         const b = document.querySelector('[data-testid="workspace-trigger"]');
         if (!b) return null;
         const perm = document.querySelector('[data-testid="permission-trigger"]');
         return {
           warn: b.classList.contains('bar-pill--warn'),
-          // P4b 迁移后钮内含 bar-pill-caret span（⌄）——文案语义剔 caret 后比对。
+          // U1 起钮内无 caret span；replace(⌄) 保留为无害兜底，文案语义直取 trim 全文。
           text: (b.textContent || '').replace(/⌄/g, '').trim(),
           title: b.getAttribute('title') ?? '',
           border: getComputedStyle(b).borderTopColor,
@@ -1015,7 +1016,7 @@ async function runE2Scenarios() {
       })()`);
       precondition(probe, '工作空间触发钮不存在');
       if (!probe.warn) { log('     会话已有 workingDir（非全新态），warn 断言跳过'); return; }
-      if (probe.text !== '未选择') throw new Error(`warn 钮文案=${probe.text} ≠ 未选择`);
+      if (probe.text !== '工作目录') throw new Error(`warn 钮文案=${probe.text} ≠ 工作目录`);
       if (probe.title !== '未选择工作空间（运行前必须选择）') throw new Error(`warn 钮 title=${probe.title} 全文失配`);
       // 半透明解析：Chromium 对 color-mix(…, transparent) 的 computed 形态有 rgba() 与
       // color(srgb … / a) 两种——统一抽 alpha 分量判定（50% mix ⇒ alpha=0.5<1；实色描边 alpha=1）。

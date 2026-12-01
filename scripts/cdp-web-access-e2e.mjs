@@ -808,9 +808,11 @@ function assertFreshInstances() {
 // 先例 = scripts/cdp-update-e2e.mjs 的 ISO_DIR 做法（仓库 AGENTS.md 认可）：自建 userData、按 PID 收口、
 // 用后 rmSync。隔离纪律（仓库 AGENTS.md）：真实配置只读不改，一切写入落 ISO 目录。
 const ISO_APP_CDP_PORT = 9223; // 套件不直连应用 CDP（只经 Chrome 9224→web 页面→WS 驱动），按惯例仍传给 electron 便于人工排查
-// CACHE_ROOT：env 覆盖惯例对齐 cdp-update-e2e.mjs；未设时缺省 = <系统临时目录>/claude-link-cache
-// （2026-11-28 脱敏（round-003 fix-r3-1）：去掉本机盘符探测分支）。
+// CACHE_ROOT 运行期缓存根：CLAUDE_LINK_CACHE_ROOT 环境变量优先，缺省落系统临时目录
+// claude-link-cache（对齐 cdp-update-e2e.mjs 惯例：常量 + existsSync 缺失时 mkdirSync recursive 兜底；
+// 入库源码零本机盘符路径，隔离与清理语义不变）。
 const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache');
+if (!fs.existsSync(CACHE_ROOT)) fs.mkdirSync(CACHE_ROOT, { recursive: true });
 const ISO_DIR = path.join(CACHE_ROOT, 'claude-link-web-e2e-iso');
 const ISO_APP_DIR = path.join(ISO_DIR, 'app'); // electron --user-data-dir：electron-store 配置随 userData 隔离（config-manager.ts name='claude-link-config'）
 const ISO_CHROME_DIR = path.join(ISO_DIR, 'chrome');
@@ -991,13 +993,19 @@ function launchIsoElectron() {
 }
 
 function findChromiumBinary() {
+  // R3（2026-12-01）：探测路径零盘符字面量——Program Files 根取系统级常量变量
+  // （process.env['ProgramFiles'] / ['ProgramFiles(x86)']，Windows 恒存在、跨机等价）；
+  // env 意外缺失/为空时 && 短路出 falsy、由 filter(Boolean) 跳过该项（不拼 '\chrome.exe' 残路），
+  // 不留任何盘符缺省；CLAUDE_LINK_E2E_CHROME 显式覆盖与 LOCALAPPDATA 探测保留。
+  const programFiles = process.env['ProgramFiles'];
+  const programFilesX86 = process.env['ProgramFiles(x86)'];
   const candidates = [
     process.env.CLAUDE_LINK_E2E_CHROME,
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    programFiles && path.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    programFilesX86 && path.join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
     path.join(process.env.LOCALAPPDATA ?? '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', // Chromium 系回落（CDP 兼容）
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    programFilesX86 && path.join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'), // Chromium 系回落（CDP 兼容）
+    programFiles && path.join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
   ].filter(Boolean);
   for (const c of candidates) { try { if (fs.existsSync(c)) return c; } catch { /* 尽力而为 */ } }
   return null;
@@ -2012,12 +2020,12 @@ async function main() {
         return JSON.stringify({
           firstCardActive: !!(firstCard && firstCard.classList.contains('active')),
           firstCardName: firstCard ? ((firstCard.querySelector('.session-card__name')?.innerText ?? '').trim()) : '',
-          pinMark: !!(firstCard && firstCard.querySelector('.session-card__pin-mark')),
+          pinMark: !!(firstCard && firstCard.querySelector('.session-card__pinbtn--pinned')),
         });
       })()`));
     const pinObj = JSON.parse(String(pinState));
     if (pinObj.firstCardActive !== true) throw new Error(`置顶组首卡非 active 卡（目标会话未浮到列表第一位，首卡名=${pinObj.firstCardName}）`);
-    if (pinObj.pinMark !== true) throw new Error('置顶组首卡缺 pin 标识（.session-card__pin-mark）');
+    if (pinObj.pinMark !== true) throw new Error('置顶组首卡缺置顶高亮钮（.session-card__pinbtn--pinned，U8 起置顶态标识载体）');
     await screenshot(ws, 'W-sidebar-actions-pinned');
     // 3) 取消置顶：同卡 pin 钮（title 已变「取消置顶」）→「置顶」组头退场 + pin 标识退场。
     const unpinClicked = await evalExpr(ws, `(() => {
@@ -2029,7 +2037,7 @@ async function main() {
     })()`);
     if (unpinClicked !== true) throw new Error('未点到取消置顶钮（title=取消置顶）');
     await waitFor('W-sidebar-actions：置顶组头退场', () => evalOk(ws, `[...document.querySelectorAll('.sidebar__group .sidebar__group__label')].every((l) => (l.textContent || '').trim() !== '置顶')`), 10);
-    await waitFor('W-sidebar-actions：pin 标识退场', () => evalOk(ws, `!(document.querySelector('.session-card.active')?.querySelector('.session-card__pin-mark'))`), 10);
+    await waitFor('W-sidebar-actions：pin 标识退场', () => evalOk(ws, `!(document.querySelector('.session-card.active')?.querySelector('.session-card__pinbtn--pinned'))`), 10);
     // 3.5) P3-10：卡回原日期组——「今天」组内含该卡名。【P9（ui-v2）同步】组头与卡片容器
     //      同父（见上方结构事实），组内卡 = 该组容器（.sidebar__group-block）内的 session-card；
     //      会话为本用例运行当日物化，取消置顶后应回到「今天」日期组（卡名取置顶态捕获的
@@ -2072,7 +2080,7 @@ async function main() {
     wqpSessionId = '';
     wqpSessionName = '';
     if (exceptions.length > exceptionsBeforeS) throw new Error('W-sidebar-actions 用例期间出现 exceptionThrown');
-    record('W-sidebar-actions', 'PASS', `卡片置顶（首分组头「置顶」+ 组内首卡=active 卡 ${pinObj.firstCardName} + pin-mark）→ 取消置顶（组头/pin-mark 退场，卡回「今天」日期组）→ 删除收尾（InteractionPrompt「删除」danger 双击提交，pinia sessions 无该 id、置顶组无残留）；删除会话=${wsaDeletedName}（用例自建物化卡）`);
+    record('W-sidebar-actions', 'PASS', `卡片置顶（首分组头「置顶」+ 组内首卡=active 卡 ${pinObj.firstCardName} + 置顶高亮钮 pinbtn--pinned）→ 取消置顶（组头/置顶高亮钮退场，卡回「今天」日期组）→ 删除收尾（InteractionPrompt「删除」danger 双击提交，pinia sessions 无该 id、置顶组无残留）；删除会话=${wsaDeletedName}（用例自建物化卡）`);
   } catch (e) { record('W-sidebar-actions', 'FAIL', e.message); }
   await screenshot(ws, 'W-sidebar-actions');
 
@@ -2854,15 +2862,18 @@ async function main() {
       .catch(() => log('  15s 未见 stream-group（容忍零流式回合），按权威快照 currentTaskId 收口'));
     // 2) running 中刷新（等刷新完成——P24 修复）→ 恢复。
     await reloadAndReconnect(ws, 'W-queue-restore-running');
-    // 3) 恢复后断言：队列状态指示 running（「队列任务执行中」，轮询收口替代旧 sleep(500)+单点读）
-    //    + 执行中任务卡可见 + 发送可用。
-    const stripRun = await waitFor('W-queue-restore-running：running 恢复态横条呈现（队列任务执行中）', async () => {
+    // 3) 恢复后断言（U4 同步）：running 态不再渲染冗余执行中横条——改为断言 queueStripState
+    //    不可见（U4 移除「队列任务执行中」条；恢复中态先现后消由本 waitFor 轮询自然收口）；
+    //    运行态完整恢复改由权威快照（ovRunAfter.status/currentTaskId）+ 中断钮可见 + 发送可用承载。
+    const stripRun = await waitFor('W-queue-restore-running：running 恢复态无冗余执行中横条（U4：queueStripState 不可见）', async () => {
       const s = await queueStripState(ws);
-      return s.present && s.text.includes('队列任务执行中') ? s : false;
+      return !s.present ? s : false;
     }, 15);
     const ovRunAfter = await queueOverview(ws, wqrrSid);
     if (ovRunAfter.state?.status !== 'running') throw new Error(`恢复后权威快照非 running（status=${ovRunAfter.state?.status}）`);
     if (ovRunAfter.state?.currentTaskId !== ovRun.state.currentTaskId) throw new Error('恢复后 currentTaskId 变化（执行中回合丢失/换代）');
+    // U4 同步：运行态完整恢复的第二证据——输入区中断按钮（.ctl__btn--abort）在位可见。
+    await waitFor('W-queue-restore-running：运行态中断按钮可见（.ctl__btn--abort）', () => evalOk(ws, `(() => { const n = document.querySelector('.ctl__btn--abort'); return !!n && n.offsetParent !== null; })()`), 10);
     await openQueuePanelTab(ws, 'W-queue-restore-running');
     // 「运行中任务卡」证据形态校准：task_started 后任务从 pending 列表移除、进 executed 历史
     //（executed-fold 区 outcome='running' 行；默认折叠——先点开折钮再查行）。
@@ -2897,7 +2908,7 @@ async function main() {
       throw new Error('第二条消息以 user 气泡出现在聊天流（直发插队形态，违背入队语义）');
     }
     if (exceptions.length > exceptionsBeforeQ2) throw new Error('W-queue-restore-running 用例期间出现 exceptionThrown');
-    record('W-queue-restore-running', 'PASS', `running 中刷新→sending 恢复→发送=入队：长任务 running(currentTaskId 稳定) → 刷新（等加载完成）→ 横条「队列任务执行中」+ 执行中任务卡可见 + 发送可用 → 第二条=入队（notice 已加入队列 + 任务卡 + tasks_changed 帧 sessionId 匹配 pending）+ 无直发抽验（聊天流无该消息 user 气泡——入队消息出队前不可见）`);
+    record('W-queue-restore-running', 'PASS', `running 中刷新→sending 恢复→发送=入队：长任务 running(currentTaskId 稳定) → 刷新（等加载完成）→ U4 无冗余执行中横条（queueStripState 不可见）+ 权威快照 running + 中断钮可见 + 执行中任务卡可见 + 发送可用 → 第二条=入队（notice 已加入队列 + 任务卡 + tasks_changed 帧 sessionId 匹配 pending）+ 无直发抽验（聊天流无该消息 user 气泡——入队消息出队前不可见）`);
     await screenshot(ws, 'W-queue-restore-running');
   } catch (e) { record('W-queue-restore-running', 'FAIL', e.message); await screenshot(ws, 'W-queue-restore-running-failed'); }
   // 善后：删 pending 任务 → 中断执行中回合 → 删会话。

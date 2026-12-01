@@ -21,7 +21,9 @@ function readIfExists(rel: string): string | null {
 }
 
 const composableSrc = readIfExists('../src/renderer/composables/use-hold-action.ts');
-const toolbarSrc = readIfExists('../src/renderer/components/chat/SessionToolbar.vue');
+// U2（2026-11-30）：中断钮（逻辑+模板+样式）已从 SessionToolbar.vue 原样迁入独立组件
+// AbortHoldButton.vue——C 组接入契约读取目标随迁（断言字面零放松）。
+const toolbarSrc = readIfExists('../src/renderer/components/chat/AbortHoldButton.vue');
 const chatPageSrc = readIfExists('../src/renderer/pages/ChatPage.vue');
 const appHeaderSrc = readIfExists('../src/renderer/components/layout/AppHeader.vue');
 const e2eRealSrc = readIfExists('../scripts/cdp-real-window-e2e.mjs');
@@ -395,7 +397,7 @@ await check('B14 Enter 首按 preventDefault 启动；holding 中 repeat 帧 pre
   h.resetHold();
 });
 
-console.log('\n=== C 组 · SessionToolbar.vue 接入契约 ===');
+console.log('\n=== C 组 · 中断钮组件（AbortHoldButton.vue，U2 迁入自 SessionToolbar）接入契约 ===');
 
 await check('C1 title 常驻「长按 1 秒中断」', () => {
   assert.ok(toolbarSrc!.includes('title="长按 1 秒中断"'), '中断按钮缺常驻 title');
