@@ -8,6 +8,8 @@ import { useRouter } from 'vue-router';
 import { formatModelTriggerDisplay, formatModelSwitchedToast } from '../../../shared/composer-ui';
 import { useSessionStore } from '../../stores/session-store';
 import { useProviderStore } from '../../stores/provider-store';
+// P7（五项增强 2026-12-01）：编辑态模型选择委托（读/写仅走内存 editConfig，不提前写 DB）。
+import { useComposerEditStore } from '../../stores/composer-edit-store';
 
 const props = withDefaults(defineProps<{ disabled?: boolean }>(), { disabled: false });
 
@@ -18,6 +20,12 @@ const emit = defineEmits<{ modelSwitched: [message: string] }>();
 const router = useRouter();
 const sessionStore = useSessionStore();
 const providerStore = useProviderStore();
+// P7（五项增强 2026-12-01）：编辑态模型选择委托——读/写仅走 composer-edit-store 内存
+// editConfig，绝不提前写 DB（§3.3-P7「编辑态工具栏配置隔离」；提交时由后端单事务落库）。
+const composerEditStore = useComposerEditStore();
+const editingEdit = computed(() =>
+  sessionStore.activeSession ? composerEditStore.activeEdit(sessionStore.activeSession.id) : undefined,
+);
 
 const wrapRef = ref<HTMLElement | null>(null);
 const open = ref(false);
@@ -37,18 +45,26 @@ onUnmounted(() => {
 });
 
 // 当前会话的解析结果（与主进程 spawn 注入同一 shared 纯函数）。
+// P7：编辑态解析素材切 editConfig（触发器显示与菜单勾选均反映编辑目标，不读 DB 存档）。
 const resolved = computed(() =>
   providerStore.resolve({
-    providerOverride: sessionStore.activeSession?.providerOverride ?? null,
-    modelOverride: sessionStore.activeSession?.modelOverride ?? null,
+    providerOverride: editingEdit.value
+      ? editingEdit.value.editConfig.providerOverride
+      : sessionStore.activeSession?.providerOverride ?? null,
+    modelOverride: editingEdit.value
+      ? editingEdit.value.editConfig.modelOverride
+      : sessionStore.activeSession?.modelOverride ?? null,
   }),
 );
 
 const hasLibrary = computed(() => providerStore.providers.length > 0);
 
 // D3：触发器语义——会话未钉任何 override（供应商/模型均空）即「跟随默认（最近使用）」；
-// 显示值恰与默认同值时不再与「已钉住」混淆。
-const followsDefault = computed(() => !(sessionStore.activeSession?.providerOverride || sessionStore.activeSession?.modelOverride));
+// 显示值恰与默认同值时不再与「已钉住」混淆。P7：编辑态按 editConfig 判定。
+const followsDefault = computed(() =>
+  editingEdit.value
+    ? !(editingEdit.value.editConfig.providerOverride || editingEdit.value.editConfig.modelOverride)
+    : !(sessionStore.activeSession?.providerOverride || sessionStore.activeSession?.modelOverride));
 
 // UI-v2 点 P3：触发按钮去供应商前缀——label 恒为模型全名（不拼供应商名/「/」分隔符），
 // 「默认」徽标与悬停 tooltip（完整供应商 / 模型 + 生效时机）由 shared/composer-ui 单源输出。
@@ -103,6 +119,15 @@ function selectProvider(pid: string): void {
 async function selectModel(modelId: string): Promise<void> {
   const pid = hoverProviderId.value;
   if (!pid) return;
+  // P7：编辑态写 editConfig（仅内存，不写 DB、不弹切换提示——提交时由后端落库生效）。
+  if (editingEdit.value) {
+    composerEditStore.patchEditConfig(editingEdit.value.sessionId, {
+      providerOverride: pid,
+      modelOverride: modelId,
+    });
+    close();
+    return;
+  }
   // U3b：切换前快照旧生效目标与新供应商名（close() 不动 resolved/hoverProvider，快照
   // 仍须先于 await——await 期间两 computed 均可能被并发写入改写）。
   const prevProviderId = resolved.value.provider?.id ?? null;

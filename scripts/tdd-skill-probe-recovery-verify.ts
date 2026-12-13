@@ -768,7 +768,8 @@ async function main(): Promise<void> {
   {
     const sub: string[] = [];
     const handlerCount = (ipcHandlers.match(/regInvokeHandler\(/g) ?? []).length;
-    if (handlerCount !== 99) sub.push(`regInvokeHandler 总数应为 99（P4b 新增 GIT_BRANCH_* 三 handler），实际 ${handlerCount}`);
+    // P5–P8（2026-12-01 五项增强）：99→104（+5 invoke）。
+    if (handlerCount !== 104) sub.push(`regInvokeHandler 总数应为 104（P5–P8 五 handler），实际 ${handlerCount}`);
     if (!ipcHandlers.includes('GIT_BRANCH_LIST') || !ipcHandlers.includes('GIT_BRANCH_SWITCH') || !ipcHandlers.includes('GIT_BRANCH_CREATE')) sub.push('ipc-handlers 缺 GIT_BRANCH_* 三通道（P4b）');
     // fix-r2 F2：GIT_BRANCH_LIST 对 workingDir=null 直走模块降级（模块契约 {ok:true,isRepo:false,reason:'no-dir'}），
     // 不再返回 ok:false 让组件对 null 白跑一趟 invoke；非 null 仍过 isGitBranchAllowedDir 白名单。
@@ -780,12 +781,13 @@ async function main(): Promise<void> {
     // fix-r2 F3：runGitRaw stderr 与 stdout 复用同款 decode helper（U+FFFD 占比>5% 重解 latin1）
     const changesPanelSrc = readRel('src/main/modules/changes-panel.ts');
     if (!changesPanelSrc.includes('decode(stderrBuf')) sub.push('changes-panel stderr 未复用 decode helper（fix-r2 F3）');
-    if (!preloadApi.includes('129 个方法')) sub.push('ClaudeLinkAPI 方法总数注释应为 129（P4b +3）');
+    if (!preloadApi.includes('134 个方法')) sub.push('ClaudeLinkAPI 方法总数注释应为 134（P5–P8 +5）');
+    if (preloadApi.includes('129 个方法')) sub.push('preload 头注释 129 旧计数残留（P5–P8 前过渡值）');
     if (!/listGitBranches|switchGitBranch|createGitBranch/.test(preloadApi)) sub.push('preload 缺 Git 分支 API（P4b）');
     // P3-1（fix-r1 round-001）：README invoke 总数同步（99 regInvokeHandler + 2 注册表 + 7 裸 handle = 108）。
     const readme = readRel('README.md');
-    if (!readme.includes('全进程共 108 个 invoke')) sub.push('README 未同步「全进程共 108 个 invoke」总计（P3-1）');
-    if (readme.includes('105 个 invoke')) sub.push('README 仍写「105 个 invoke」（P3-1）');
+    if (!readme.includes('全进程共 113 个 invoke')) sub.push('README 未同步「全进程共 113 个 invoke」总计（P5–P8 +5 后 104+2+7）；（P3-1 先例 108）');
+    if (readme.includes('105 个 invoke') || readme.includes('108 个 invoke')) sub.push('README 仍写旧 invoke 总计（P3-1 先例 108 → P5–P8 后 113）');
     // P2-8（fix-r1 round-001）：本点申报清单内源码零本机盘符绝对路径残留（只读扫描）。
     const pSkillsMainSrc = readRel('src/main/modules/project-skills.ts');
     const pSkillsSharedSrc = readRel('src/shared/project-skills.ts');

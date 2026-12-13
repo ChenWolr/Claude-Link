@@ -115,10 +115,10 @@ check('preload createApi() 实现三方法（invoke 对应通道）', () => {
   assert.ok(preloadApi.includes('ipcRenderer.invoke(IPC_CHANNELS.GIT_BRANCH_CREATE, workingDir, branchName)'));
 });
 
-check('api.ts 头注方法总数 126 -> 129（注释随成员同步）', () => {
+check('api.ts 头注方法总数 129 -> 134（P5–P8 五通道同步；P4b 先例 126→129）', () => {
   const header = /(\d+)\s*个方法/.exec(preloadApi);
   assert.ok(header, '头注缺「N 个方法」');
-  assert.equal(header![1], '129', '头注方法数=' + header![1] + '（应为 129）');
+  assert.equal(header![1], '134', '头注方法数=' + header![1] + '（应为 134，P5–P8 后）');
 });
 
 check('ipc-handlers 注册 3 处 regInvokeHandler(IPC_CHANNELS.GIT_BRANCH_*（总数 96 -> 99）', () => {
@@ -126,7 +126,7 @@ check('ipc-handlers 注册 3 处 regInvokeHandler(IPC_CHANNELS.GIT_BRANCH_*（�
   assert.ok(handlers.includes('regInvokeHandler(IPC_CHANNELS.GIT_BRANCH_SWITCH'));
   assert.ok(handlers.includes('regInvokeHandler(IPC_CHANNELS.GIT_BRANCH_CREATE'));
   const n = (handlers.match(/regInvokeHandler\(/g) ?? []).length;
-  assert.equal(n, 99, 'regInvokeHandler( 总数=' + n + '（应为 99）');
+  assert.equal(n, 104, 'regInvokeHandler( 总数=' + n + '（应为 104，P5–P8 后）');
 });
 
 check('WEB_CHANNEL_TABLE 三键映射（与 ClaudeLinkAPI 严格一一对应）', () => {
@@ -299,7 +299,9 @@ check('ChatPage SessionToolbar 注入 footer-left 插槽（紧邻发送槽左侧
   assert.ok(frSeg.includes('<AbortHoldButton'), '#footer-right 未挂载 AbortHoldButton（U2 中断钮迁移断链）');
   // R3-H1（2026-12-01，round-002 R2-P1a）：M4 后挂载增 :session-key="activeSessionId"（ChatPage.vue:733），
   //   契约锚同步至现形态（照 tdd-u2 同款），保留 :sending/@abort 绑定断言。
-  assert.ok(/<AbortHoldButton :sending="showAbortControl" :session-key="activeSessionId" @abort="abort" \/>/.test(frSeg), 'AbortHoldButton 绑定形态漂移（须 :sending="showAbortControl" :session-key="activeSessionId" @abort="abort"）');
+  // A4（2026-12-05）裁决 R1：挂载再增 :background-task-count="store.activeBackgroundTaskCount"
+  //   （主钮 hover/充能提示诚实告知连带中止的后台子任务数）——契约锚随之同步，其余绑定零变化。
+  assert.ok(/<AbortHoldButton :sending="showAbortControl" :session-key="activeSessionId" :background-task-count="store\.activeBackgroundTaskCount" @abort="abort" \/>/.test(frSeg), 'AbortHoldButton 绑定形态漂移（须 :sending="showAbortControl" :session-key="activeSessionId" :background-task-count="store.activeBackgroundTaskCount" @abort="abort"）');
 });
 
 check('SessionToolbar 底栏左右分组：附件 → 权限 → 上下文（左组）；模型+思考联合胶囊（右组，margin-left:auto）', () => {

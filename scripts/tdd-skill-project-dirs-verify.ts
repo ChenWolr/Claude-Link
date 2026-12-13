@@ -497,7 +497,10 @@ console.log('\n=== 组3 渲染层形态钉（ConfigPage.vue 单栏 + 旧契约�
   if (!/type TabId\s*=\s*SettingsTabId;/.test(src)) sub.push('TabId 未单源化 SettingsTabId（P4 形态）');
   if (!bridgeSrc.includes("'skill'")) sub.push("use-settings-nav-bridge SETTINGS_TAB_IDS 缺 'skill'（P4 单源白名单）");
   if (!src.includes('data-testid="skill-manage-section"')) sub.push('缺 data-testid="skill-manage-section"（⑮）');
-  if (!/PERSISTED_FIELDS\s*=\s*\[[\s\S]{0,800}?'skillOverrides'/.test(src)) sub.push("PERSISTED_FIELDS 缺 'skillOverrides'（⑮）");
+  // round-004 G1 单源上移（J4 最小同步）：页面挂单源——等强度改钉「页面挂单源 + shared 清单含字段」。
+  const pfArrPD = (readRel('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  if (!src.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;') || !pfArrPD.includes("'skillOverrides',")) sub.push("PERSISTED_FIELDS 缺 'skillOverrides'（⑮）");
   if (!src.includes("!== 'off'")) sub.push("缺 !== 'off' 启用语义（⑮）");
   // P6（2026-11-29 ui-v2）改钉：统计三卡退场，互斥门控改钉加载占位臂/空态臂链序（isActiveScopePending）。
   if (!src.includes('v-if="isActiveScopePending"')) sub.push('缺加载占位臂门控字面（㉑，isActiveScopePending）');

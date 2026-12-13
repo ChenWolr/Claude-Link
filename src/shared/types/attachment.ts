@@ -44,6 +44,13 @@ export interface ChatSendPayload {
   text: string;
   attachmentIds: string[];
   clientMessageId: string;
+  /**
+   * P5（五项增强 2026-12-01）：后台驻留复用重启确认——后台驻留期跨供应商/换思考强度/换工作目录
+   * 发消息时，主进程先返 BACKGROUND_RESTART_REQUIRED 前缀错误；前端 requestConfirm 确认后带
+   * forceRestartBackground: true 重调（主进程先 killProcessAndWait 停稳旧进程与后台任务再按新
+   * 配置 spawn）。取消则保留驻留原状。缺省 false。
+   */
+  forceRestartBackground?: boolean;
 }
 
 /** 主进程受控预览响应：只返回缩略图/原图 bytes（原图大小受图片暂存 10MiB 上限约束），绝不返回绝对路径。 */

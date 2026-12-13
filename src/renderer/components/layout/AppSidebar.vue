@@ -599,7 +599,7 @@ async function confirmDelete(session: { id: string; name: string }) {
                 'session-card--pinned': session.pinnedAt != null,
                 'session-card--pinnable': !batchMode && !session.transient,
                 'session-card--selected': batchMode && selectedIds.has(session.id),
-                'session-card--urgent': isUrgentSessionStatus(displayStatus(session.id)),
+                'session-card--urgent': isUrgentSessionStatus(displayStatus(session.id)) || (interactionStore.pendingRemoteCountBySession[session.id] ?? 0) > 0 || Boolean(store.stalledInfo[session.id]),
                 'session-card--running': displayStatus(session.id) === 'running',
                 'session-card--retrying': displayStatus(session.id) === 'retrying',
                 'session-card--completed': displayStatus(session.id) === 'completed',
@@ -631,8 +631,9 @@ async function confirmDelete(session: { id: string; name: string }) {
                   :aria-label="statusLabel(session.id)"
                   :title="statusLabel(session.id)"
                 ></span>
-                <!-- 唯一置顶按钮：默认 opacity:0 藏于槽内（hover/focus-within 显形；已置顶非紧急常显
-                     accent 高亮，紧急态静息让位状态点）。@click.stop 阻断冒泡（防误触卡片打开会话）。 -->
+                <!-- 唯一置顶按钮：默认 opacity:0 藏于槽内（hover/focus-visible/:has(pinbtn键焦) 显形；
+                     已置顶非紧急常显 accent 高亮，紧急态静息让位状态点）。@click.stop 阻断冒泡
+                     （防误触卡片打开会话）。A7：鼠标点击残留焦点不再显形（零 :focus-within）。 -->
                 <button
                   v-if="!batchMode && !session.transient"
                   type="button"
@@ -1464,15 +1465,20 @@ async function confirmDelete(session: { id: string; name: string }) {
   pointer-events: auto;
 }
 
-/* hover / focus-within：无论是否置顶、是否有紧急状态点，左侧槽切到唯一置顶按钮（键盘可达）。 */
+/* hover / focus-visible / pinbtn 键盘聚焦（A7 2026-12-05）：无论是否置顶、是否有紧急状态点，
+   左侧槽切到唯一置顶按钮（键盘可达）。:focus-within 已废——Chromium 对鼠标点击 <div tabindex=0>
+   与 <button> 不置 :focus-visible，故 :focus-visible 仅键盘 Tab 聚焦触发；:has(.pinbtn:focus-visible)
+   补图钉自身键盘聚焦路（焦点在钮上时父卡同样让位）。鼠标点击会话行/图钉后移开绝不残留显形。 */
 .session-card:hover .session-card__pinbtn,
-.session-card:focus-within .session-card__pinbtn {
+.session-card:focus-visible .session-card__pinbtn,
+.session-card:has(.session-card__pinbtn:focus-visible) .session-card__pinbtn {
   opacity: 1;
   pointer-events: auto;
 }
 
 /* 互斥隐藏状态点（仅在 --pinnable = 非批量非暂态行生效，批量模式状态点永不被误隐）：
-   ① hover / focus-within 时状态点淡出让位图钉；
+   ① hover / focus-visible / pinbtn 键盘聚焦时状态点淡出让位图钉（A7 2026-12-05 起 :focus-within
+      废弃——鼠标点击残留焦点不再令图钉盖住呼吸灯，键盘 Tab 聚焦仍可达）；
    ② 已置顶且非紧急（completed 静态绿点）常态即隐，避免与常显图钉重叠。
    W6 收口补丁（真窗 CDP 实测发现）：running/retrying 点带 session-status-pulse 呼吸动画，
    CSS animation 的 keyframes opacity 在级联中压过本规则的静态 opacity: 0——悬停/常隐态
@@ -1481,7 +1487,8 @@ async function confirmDelete(session: { id: string; name: string }) {
    语义不变），静态点（completed 等）无动画，本规则命中时 opacity/visibility 同步瞬时
    隐藏（无过渡——.session-card__status 未声明任何 transition）。 */
 .session-card--pinnable:hover .session-card__status,
-.session-card--pinnable:focus-within .session-card__status,
+.session-card--pinnable:focus-visible .session-card__status,
+.session-card--pinnable:has(.session-card__pinbtn:focus-visible) .session-card__status,
 .session-card--pinnable.session-card--pinned:not(.session-card--urgent) .session-card__status {
   opacity: 0;
   visibility: hidden;

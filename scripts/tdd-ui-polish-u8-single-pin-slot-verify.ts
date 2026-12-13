@@ -368,15 +368,19 @@ await check('U8-TC3 CSS：已置顶非紧急常显（--pinned:not(--urgent) → 
   assert.ok(m[1]!.includes('opacity: 1') && m[1]!.includes('pointer-events: auto'), '常显规则缺 opacity:1/pointer-events:auto');
 });
 
-await check('U8-TC2/TC5 CSS：hover / focus-within 原地显形置顶钮（opacity:1 + pointer-events:auto）', () => {
-  const m = /\.session-card:hover \.session-card__pinbtn,\s*\n\s*\.session-card:focus-within \.session-card__pinbtn\s*\{([^}]*)\}/.exec(style);
-  assert.ok(m, '缺 hover/focus-within 显形规则组');
+await check('U8-TC2/TC5 CSS：hover / focus-visible / :has(pinbtn键焦) 原地显形置顶钮（A7 2026-12-05 同步；零 :focus-within 防鼠标点击焦点残留）', () => {
+  const m = /\.session-card:hover \.session-card__pinbtn,\s*\n\s*\.session-card:focus-visible \.session-card__pinbtn,\s*\n\s*\.session-card:has\(\.session-card__pinbtn:focus-visible\) \.session-card__pinbtn\s*\{([^}]*)\}/.exec(style);
+  assert.ok(m, '缺 hover/focus-visible/:has 显形规则组（A7 三路形态）');
   assert.ok(m[1]!.includes('opacity: 1') && m[1]!.includes('pointer-events: auto'), '显形规则缺 opacity:1/pointer-events:auto');
+  // A7 负断言（M-A7-1）：左槽图钉/状态点规则不得再含 :focus-within（Chromium 鼠标点击 <div tabindex=0>/<button>
+  // 不置 :focus-visible，:focus-within 会因点击残留焦点令图钉盖住呼吸灯）
+  assert.ok(!style.includes(':focus-within .session-card__pinbtn'), '左槽图钉规则仍含 :focus-within（鼠标点击焦点残留回归）');
+  assert.ok(!style.includes(':focus-within .session-card__status'), '左槽状态点规则仍含 :focus-within（鼠标点击焦点残留回归）');
 });
 
-await check('U8-TC5/TC6 CSS：--pinnable 三路状态点淡出（hover/focus/已置顶非紧急），批量模式不在淡出集合', () => {
-  const m = /\.session-card--pinnable:hover \.session-card__status,\s*\n\s*\.session-card--pinnable:focus-within \.session-card__status,\s*\n\s*\.session-card--pinnable\.session-card--pinned:not\(\.session-card--urgent\) \.session-card__status\s*\{([^}]*)\}/.exec(style);
-  assert.ok(m, '缺 --pinnable 状态点淡出三路规则组');
+await check('U8-TC5/TC6 CSS：--pinnable 状态点淡出四路（hover/focus-visible/:has/已置顶非紧急；A7 同步），批量模式不在淡出集合', () => {
+  const m = /\.session-card--pinnable:hover \.session-card__status,\s*\n\s*\.session-card--pinnable:focus-visible \.session-card__status,\s*\n\s*\.session-card--pinnable:has\(\.session-card__pinbtn:focus-visible\) \.session-card__status,\s*\n\s*\.session-card--pinnable\.session-card--pinned:not\(\.session-card--urgent\) \.session-card__status\s*\{([^}]*)\}/.exec(style);
+  assert.ok(m, '缺 --pinnable 状态点淡出四路规则组（A7 形态）');
   assert.ok(m[1]!.includes('opacity: 0'), '状态点淡出缺 opacity:0');
   // 批量模式永不误隐状态点：淡出选择器全部被 --pinnable（= !batchMode && !transient）门控
   const fadeAt = style.indexOf('.session-card--pinnable:hover .session-card__status');

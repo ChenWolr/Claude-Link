@@ -20,10 +20,14 @@ import { sanitizeMaxTurns } from '../../shared/max-turns';
 import { findStaleSkillKeys, isStaleKeyScanReady, loadSkillProjectDirs, mergeGlobalUserSkills, normalizeDirKey, type CommandItem } from '../../shared/project-skills';
 // 网页访问（局域网）P5：sanitize 与主进程同源（端口夹取/Host 归一）；信息卡视图类型。
 import { sanitizeWebAccessConfig, WEB_ACCESS_DEFAULT_PORT } from '../../shared/web-access-protocol';
+// round-004 G1（R3-P2-01）：可编辑字段清单单源上移 shared——装载期编辑保护（config-store
+// loadConfig 合并）与页面快照共用同一清单。
+import { CONFIG_PERSISTED_FIELDS } from '../../shared/config-editable-fields';
 import type { WebAccessConfig } from '../../shared/types/config';
 // 翻译引擎设置块（2026-11-20 第三轮 R6 p5b；2026-11-22 扩容批次 p6/W5 起付费引擎凭据表单与
-// 模板编辑区已随引擎整链移除）：类型与出厂种子单一真相源在 shared（与主进程
-// 共用；种子常量供 endpoint 输入框 placeholder=出厂种子全文）。
+// 模板编辑区已随引擎整链移除）：类型与出厂种子单一真相源在 shared（与主进程共用）。
+// 2026-12-01 五项增强批次 P2：endpoint 输入框整节点拆除（5 引擎固定官方域、sanitize 统一剥离
+// 存量脏值——种子常量与 endpoint 表单引用随之零消费，出厂域仅供引擎装配层消费）。
 import type {
   TranslationConfig,
   TranslationEngineConfig,
@@ -31,7 +35,6 @@ import type {
 } from '../../shared/types/config';
 import {
   DEFAULT_TRANSLATION_ENGINES,
-  DEFAULT_BING_WEB_DOMAIN,
   type TranslationProbeResult,
 } from '../../shared/translation-core';
 import type { WebAccessInfoView } from '../../shared/types/ipc';
@@ -83,18 +86,7 @@ watch(() => route.query, (q) => {
 // 自动保存：监听所有用户可编辑的持久化字段，700ms 防抖落盘，确保所有配置都永久保存。
 // 用快照字符串比对建立基线，避免 saveConfig 回写 config 时触发死循环；
 // cliPath/cliVersion/workingDirectory 由系统维护（自动检测/未开放编辑），不纳入快照。
-const PERSISTED_FIELDS = [
-  'provider', 'providerName', 'providerNote', 'apiKey', 'apiBaseUrl',
-  'defaultModel', 'advancedJson', 'permissionMode', 'maxTurns', 'queueEnabled', 'taskDelayMinutes', 'themePaletteId', 'fontScale', 'defaultThinkingLevel', 'disableAutoMemory', 'disableBackgroundTasks', 'disableCron', 'disableFeedbackSurvey', 'disableTelemetry', 'disableNonessentialTraffic',
-  'notifyOnLeave', 'minimizeToTray', 'autoRetryReasoningReplay', 'skillOverrides', 'skillAutoSync',
-  // 网页访问（局域网）P5：开关/端口/allowedHosts 写 store.config.webAccess（纯 JSON 形状，
-  // 结构化克隆兼容），经同一快照比对走既有 700ms 防抖自动保存链；主进程 CONFIG_SAVE 落地前
-  // syncWebAccessServer 即时启停（P3 接线），保存完成信号驱动本页状态卡刷新（见下方 watch）。
-  'webAccess',
-  // 翻译引擎组（2026-11-20 第三轮 R6 p5b）：引擎列表（启停/端点/order）经同一 700ms
-  // 防抖链落盘。
-  'translation',
-] as const;
+const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;
 
 // hb10-CFG-04：'projection-failed' = 保存本身成功但 settings.local.json 投影失败（可见性）。
 const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error' | 'projection-failed'>('idle');
@@ -190,7 +182,16 @@ async function performInit() {
       lastSaveFailed.value = false;
     }
   }
-  await store.loadConfig();
+  // R3-P2-01（round-004 G1）：loadConfig 慢回包不再覆写装载期编辑（store 内合并），返回值
+  // 即「装载在飞期间被保留编辑」的字段名集——据此补存，防覆盖后编辑静默丢失。
+  const preservedDuringLoad = await store.loadConfig();
+  // 装载基线：取在 loadConfig 之后——此后快照一旦漂移，只可能是收口前的编辑，
+  // 收口时补存（round-003 F2，R2-P2-02）。复审 R2 探针实证：初始化窗口 111–260ms
+  //（快链路），随 CLI 探测与诊断 IO 线性放大（慢链 2.5s+），窗口内编辑确定性静默丢失。
+  // 收口判定覆盖两个子窗，各自证据：① 装载期被回包覆盖（复审 R3 探针 A：getConfig 减速
+  // 2500ms，slowed ×3 全部 saveCount=0）→ preservedDuringLoad 非空；② 收口前被基线并入
+  //（round-003 F2，R2-P2-02）→ currentSnapshot !== loadedSnapshot。
+  const loadedSnapshot = configSnapshot();
   await store.detectCli();
   // F1（验收 P2-2）：装载完成后补刷导航 MCP 计数——onMounted 首拍可早于 loadConfig() 读到空
   // mcpServers（托管域守卫为 0）；此处以装载后的 config 修正一次。fire-and-forget，不阻塞
@@ -198,9 +199,20 @@ async function performInit() {
   void refreshSettingsNavMcpCount();
   await store.loadStorageInfo();
   await refreshNativeSettingsDiagnostic(store.config.workingDirectory);
-  // 建立基线：此后任何字段变化才视为"用户改动"触发自动保存。
-  lastSavedSnapshot = configSnapshot();
   initialized = true;
+  // 收口对账：窗口内的编辑被 watch(configSnapshot) 与防抖回调的 !initialized 早退错过
+  //（两道门都以 initialized 为闸），此处补存一次；必须先置 initialized=true 再调度，
+  // 防抖回调才可越门。保存成功后既有链路会把 lastSavedSnapshot 前移到真实落定值。
+  const currentSnapshot = configSnapshot();
+  if (preservedDuringLoad.length > 0 || currentSnapshot !== loadedSnapshot) {
+    // IR1-P3-01：preservedDuringLoad 非空时 loadedSnapshot 已含未保存编辑——不得把它前移成
+    // 已保存基线（保存失败或改 B 再改回 A 时 watch 命中 snap===lastSavedSnapshot 会静默漏存）。
+    // 置空串强制下一拍 watch 视为漂移并补存；无保留编辑时维持原行为。
+    lastSavedSnapshot = preservedDuringLoad.length > 0 ? '' : loadedSnapshot;
+    scheduleAutoSave();
+  } else {
+    lastSavedSnapshot = currentSnapshot;
+  }
 }
 
 onMounted(performInit);
@@ -352,23 +364,14 @@ function clampMaxTurns(): void {
 // 整链移除，添加入口随之删除（评审 P1-4 条 3 终态裁决：无任何可添加 kind，保留空
 // select 是负体验）；出厂种子条目可禁不可删（保零配置回退线）。
 
-// p7/W4 终态五 kind（google-gtx/baidu-web 死引擎剔除——名称/端点映射两键同步删除）。
+// P1 2026-12-01 终态五 kind（google-gtx/baidu-web 两死引擎 + 2026-11-24 停服引擎整链剔除——
+// 名称/端点映射两键同步增删；2026-12-01 起火山翻译接入顶替停服位次）。
 const TRANSLATION_KIND_NAMES: Record<TranslationEngineKind, string> = {
   'bing-web': 'Bing（免费）',
   'alibaba-web': '阿里翻译',
-  'qq-transmart': '腾讯交互翻译',
+  'volcengine-web': '火山翻译',
   'sogou-web': '搜狗翻译',
   'youdao-web': '有道（免费）',
-};
-
-/** endpoint 输入框 placeholder = 出厂种子全文（空 = 用种子；仅 bing-web 消费 endpoint——域名口径，
- *  其余四 kind 固定多主机协议不消费，评审 P1-5）。 */
-const TRANSLATION_ENDPOINT_SEEDS: Record<TranslationEngineKind, string> = {
-  'bing-web': DEFAULT_BING_WEB_DOMAIN,
-  'alibaba-web': '', // 固定多主机协议无单端点语义（评审 P1-5），endpoint 不消费
-  'qq-transmart': '', // 固定多主机协议无单端点语义（评审 P1-5），endpoint 不消费
-  'sogou-web': '', // 固定域协议无单端点语义（评审 P1-5），endpoint 不消费
-  'youdao-web': '', // V2 webtranslate 协议固定多主机无单端点语义（评审 P1-5；W2d V1 端点种子成脏值置空）
 };
 
 function translationKindName(kind: string): string {
@@ -1198,12 +1201,12 @@ async function reDetectCli(): Promise<void> {
                     <span class="z-row__desc">新会话默认档；「工作流」档成本最高（Beta）。会话内可单独调整。</span>
                   </div>
                   <select class="z-select" :value="store.config.defaultThinkingLevel" @change="handleThinkingLevelChange">
-                    <option value="low">低（快速响应）</option>
-                    <option value="medium">中（平衡，默认）</option>
-                    <option value="high">高（深入分析）</option>
-                    <option value="xhigh">超高（复杂推理）</option>
-                    <option value="max">极限（最高强度，成本最高）</option>
-                    <option value="ultracode">工作流（xhigh + 动态工作流，Beta）</option>
+                    <option value="low">低</option>
+                    <option value="medium">中</option>
+                    <option value="high">高</option>
+                    <option value="xhigh">超高</option>
+                    <option value="max">极限</option>
+                    <option value="ultracode">工作流</option>
                   </select>
                 </div>
                 <div class="z-row">
@@ -1212,10 +1215,10 @@ async function reDetectCli(): Promise<void> {
                     <span class="z-row__desc">新会话默认档；会话内可单独调整。</span>
                   </div>
                   <select class="z-select" :value="store.config.permissionMode" @change="handlePermissionModeChange">
-                    <option value="default">默认模式（需手动确认危险操作）</option>
-                    <option value="plan">规划模式（只规划，审批后执行）</option>
-                    <option value="acceptEdits">代理模式（自动提交文件编辑）</option>
-                    <option value="bypassPermissions">自动模式（越过所有权限检查，谨慎使用）</option>
+                    <option value="default">默认模式</option>
+                    <option value="plan">规划模式</option>
+                    <option value="acceptEdits">代理模式</option>
+                    <option value="bypassPermissions">自动模式</option>
                   </select>
                 </div>
                 <div class="z-row field field--toggle">
@@ -1242,6 +1245,17 @@ async function reDetectCli(): Promise<void> {
                   </div>
                   <input v-model="store.config.autoRetryReasoningReplay" type="checkbox" class="z-switch" />
                 </div>
+                <!-- A3（2026-12-05 七项修复）：子 Agent 默认后台运行开关（默认开）——开关直写既有配置
+                     字段 subagentAlwaysBackground，经 PERSISTED_FIELDS 自动保存链落盘；开启时主进程
+                     解锁后台任务注入并挂 PreToolUse 自动后台化，关闭时完整恢复旧行为。第 9 项追加，
+                     前 8 项顺序零变动（护 tdd-config-core-g1-g5 / tdd-ui-v2-p8）。 -->
+                <div class="z-row field field--toggle">
+                  <div class="z-row__main">
+                    <span class="z-row__title">子 Agent 默认后台运行</span>
+                    <span class="z-row__desc">开启后，模型派生的子 Agent 自动在后台异步并发运行，不阻塞当前对话输入；关闭后恢复默认同步行为。</span>
+                  </div>
+                  <input v-model="store.config.subagentAlwaysBackground" type="checkbox" class="z-switch" />
+                </div>
               </div>
 
               <!-- 翻译引擎（2026-11-20 第三轮 R6 p5b，01 §5.6.1）：引擎列表编辑 + 一键探测；
@@ -1251,18 +1265,15 @@ async function reDetectCli(): Promise<void> {
                   <span>翻译引擎</span>
                   <span class="z-card__head-note">免费网页翻译 · 失败自动降级</span>
                 </div>
-                <p class="tr-eng-note">
-                  AI 回复翻译默认走免费网页翻译引擎组（按优先级依次尝试，失败自动降级下一引擎）；代码块不送翻。
-                  2026-11-22 起：仅内置五个免费网页翻译引擎，其余翻译通道已移除。
-                </p>
 
-              <!-- 引擎列表：每行 = 启用开关 + 中文名 + endpoint 覆盖（空=用种子；仅 bing-web 消费，
-                   输入随评审 P1-5/P2-8 收窄到 bing-web 一行——不消费 endpoint 的引擎隐藏输入）
-                   + 上移/下移。2026-11-22 扩容批次 p6/W5：添加入口整块与删除按钮随注册/付费层
+              <!-- 引擎列表：每行 = 启用开关 + 中文名 + 首位「优先」标识 + 上移/下移。
+                   2026-11-22 扩容批次 p6/W5：添加入口整块与删除按钮随注册/付费层
                    （付费官方引擎）与模板引擎整链移除——出厂种子条目可禁不可删（保零配置回退线）。
                    p7/W4：useProxy 勾选随 google-gtx 剔除删除（kind 收窄后是对已删成员的比较；
                    useProxy 字段与 sanitize 透传保留——机械休眠面评审 P3-7）。
-                   p8：出站代理输入随 P1-B 代理面回撤整链拆除（出站代理仅剩 env > 系统代理链）。 -->
+                   p8：出站代理输入随 P1-B 代理面回撤整链拆除（出站代理仅剩 env > 系统代理链）。
+                   2026-12-01 五项增强批次 P2：endpoint 覆盖输入随「5 引擎固定官方域 + sanitize
+                   统一剥离存量脏值」整节点拆除（bing-web 域名恒 cn.bing.com 出厂装配）。 -->
               <div class="tr-eng-list">
                 <div v-for="(engine, index) in trEnginesSorted" :key="engine.id" class="tr-eng-row">
                   <label class="tr-eng-switch" :title="engine.enabled ? '已启用（点击禁用）' : '已禁用（点击启用）'">
@@ -1271,14 +1282,6 @@ async function reDetectCli(): Promise<void> {
                   </label>
                   <span class="tr-eng-name">{{ translationKindName(engine.kind) }}</span>
                   <span v-if="engine.order === 0" class="tr-eng-first">优先</span>
-                  <input
-                    v-if="engine.kind === 'bing-web'"
-                    v-model="engine.endpoint"
-                    class="tr-eng-endpoint"
-                    type="text"
-                    :placeholder="TRANSLATION_ENDPOINT_SEEDS[engine.kind]"
-                    title="端点覆盖：留空使用出厂种子"
-                  />
                   <span class="tr-eng-actions">
                     <button type="button" class="tr-eng-btn" :disabled="index === 0" aria-label="上移" title="上移（提高优先级）" @click="moveTranslationEngine(index, -1)">↑</button>
                     <button type="button" class="tr-eng-btn" :disabled="index === trEnginesSorted.length - 1" aria-label="下移" title="下移（降低优先级）" @click="moveTranslationEngine(index, 1)">↓</button>
@@ -2287,13 +2290,20 @@ input[type='number']:hover {
   border-radius: var(--radius-xs);
 }
 
+/* 2026-12-05 七项修复 A5（D7）：网格第二列 auto 按最长 option 内在宽度计轨，控件须贴右停放
+   （justify-self:end）——原 width:min(10.5rem,100%) 默认 start 导致右侧留白错位；max-width:100%
+   保证窄窗随 minmax(0,1fr) 收窄零溢出。同页复用 .z-input-num 的行右缘同基准齐平。 */
 .z-select,
 .z-input-num {
-  width: min(10.5rem, 100%);
+  width: 10.5rem;
+  max-width: 100%;
+  justify-self: end;
 }
 
 .webacc-advanced .z-input-num {
-  width: min(20rem, 100%);
+  width: 20rem;
+  max-width: 100%;
+  justify-self: end;
 }
 
 /* 行内开关（原生 checkbox 换皮，v-model 契约不变）：与 .field--toggle 同形。 */
@@ -3836,6 +3846,20 @@ input[type='number']:hover {
   gap: 0.5rem;
 }
 
+/* 2026-12-05 七项修复 A6（D7）：静态说明 <p> 删除后补齐卡片内留白（.z-card 无内边距，
+   防列表贴 .z-card__head 底边线）——仅限定本卡片子项，不影响其他 .z-card。 */
+.z-card.tr-eng-section > .tr-eng-list {
+  padding: 0.75rem 1rem 0;
+}
+
+.z-card.tr-eng-section > .tr-probe-row {
+  padding: 0 1rem 0.875rem;
+}
+
+.z-card.tr-eng-section > .tr-probe-result {
+  margin: 0 1rem 0.875rem;
+}
+
 .tr-eng-row {
   display: flex;
   align-items: center;
@@ -3877,14 +3901,6 @@ input[type='number']:hover {
   border-radius: var(--radius-pill, 999px);
   padding: 0.0625rem 0.5rem;
   white-space: nowrap;
-}
-
-.tr-eng-endpoint {
-  flex: 1;
-  min-width: 12rem;
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  padding: 0.3125rem 0.5rem;
 }
 
 .tr-eng-actions {

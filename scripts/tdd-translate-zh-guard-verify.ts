@@ -18,7 +18,7 @@
 //   C3-S3 并发双 START 请求不放大        C3-S4 流式已定稿段全弃用同样落原文
 //   C3-S5 探测路径不应用中文保全校验（联动钉）
 //
-// 夹具口径（出卷 §C3 约定）：B = bing-web、A = alibaba-web、Q = qq-transmart、两引擎 =
+// 夹具口径（出卷 §C3 约定）：B = bing-web、A = alibaba-web、Q = volcengine-web、两引擎 =
 // sogou-web / youdao-web；引擎条目 id 与 kind 同名（warn 文本按引擎名断言）。H3 = 汉字数 ≥ 3
 // 的待翻段；丢中文译文 LOST（0 汉字）；保中文译文 KEPT（汉字数不少于原文一半）。两引擎默认
 // 返回成功应答，用来证明它们自始至终没被请求（含汉字段按 C2-2 只送 B/A/Q）。
@@ -194,7 +194,7 @@ const GUARD_ENGINES = {
   engines: [
     { id: 'bing-web', kind: 'bing-web', enabled: true, order: 0 },
     { id: 'alibaba-web', kind: 'alibaba-web', enabled: true, order: 1 },
-    { id: 'qq-transmart', kind: 'qq-transmart', enabled: true, order: 2 },
+    { id: 'volcengine-web', kind: 'volcengine-web', enabled: true, order: 2 },
     { id: 'sogou-web', kind: 'sogou-web', enabled: true, order: 3 },
     { id: 'youdao-web', kind: 'youdao-web', enabled: true, order: 4 },
   ],
@@ -399,7 +399,7 @@ async function main(): Promise<void> {
     const loaded = loadService({ manual: makeAutoTransport(respondByKind({ 'bing-web': LOST, 'alibaba-web': LOST })) });
     await startSingle(loaded, H3, 'm-n4');
     await waitDone(loaded, 'N4');
-    assertSeq(loaded.calls, ['bing-web', 'alibaba-web', 'qq-transmart'], 'N4');
+    assertSeq(loaded.calls, ['bing-web', 'alibaba-web', 'volcengine-web'], 'N4');
     const st = state0(loaded);
     assert.equal(st?.status, 'done', 'N4：status ≠ done');
     assert.strictEqual(st?.segments[0]?.translated, KEPT, 'N4：译文 ≠ Q 的应答（严格）');
@@ -489,13 +489,13 @@ async function main(): Promise<void> {
   // ── E 组（异常） ──
   console.log('=== E 组（异常） ===');
 
-  const allLostResponder = respondByKind({ 'bing-web': LOST, 'alibaba-web': LOST, 'qq-transmart': LOST });
+  const allLostResponder = respondByKind({ 'bing-web': LOST, 'alibaba-web': LOST, 'volcengine-web': LOST });
   const e1Loaded = loadService({ manual: makeAutoTransport(allLostResponder) });
   let e1Id = '';
   await runCheck('C3-E1 可用引擎的结果全部被弃用时该段落原文（[bing,alibaba,qq]、两引擎零请求、done、无 error、译文=原文）', async () => {
     e1Id = await startSingle(e1Loaded, H3, 'm-e1');
     await waitDone(e1Loaded, 'E1');
-    assertSeq(e1Loaded.calls, ['bing-web', 'alibaba-web', 'qq-transmart'], 'E1');
+    assertSeq(e1Loaded.calls, ['bing-web', 'alibaba-web', 'volcengine-web'], 'E1');
     assertNoTwoEngineCalls(e1Loaded, 'E1');
     const st = state0(e1Loaded);
     assert.equal(st?.status, 'done', 'E1：status ≠ done');
@@ -509,7 +509,7 @@ async function main(): Promise<void> {
     await startSingle(loaded, H3, 'm-e2');
     await waitDone(loaded, 'E2');
     assert.ok(loaded.warns.length >= 1, `E2：logger.warn 零调用（${loaded.warns.length}）`);
-    const hit = loaded.warns.find((w) => w.includes('bing-web') && w.includes('alibaba-web') && w.includes('qq-transmart'));
+    const hit = loaded.warns.find((w) => w.includes('bing-web') && w.includes('alibaba-web') && w.includes('volcengine-web'));
     assert.ok(hit !== undefined, `E2：无同时含三引擎名的 warn（实际 ${JSON.stringify(loaded.warns)}）`);
   });
 
@@ -530,11 +530,11 @@ async function main(): Promise<void> {
 
   await runCheck('C3-E4 硬失败与弃用并存时维持失败态（error 以「第 1 段翻译失败」开头；该段无译文；两引擎零请求；可重试）', async () => {
     const loaded = loadService({
-      manual: makeAutoTransport(respondByKind({ 'bing-web': LOST, 'alibaba-web': { ok: false, error: 'HTTP 500' }, 'qq-transmart': LOST })),
+      manual: makeAutoTransport(respondByKind({ 'bing-web': LOST, 'alibaba-web': { ok: false, error: 'HTTP 500' }, 'volcengine-web': LOST })),
     });
     const id = await startSingle(loaded, H3, 'm-e4');
     await waitError(loaded, 'E4');
-    assertSeq(loaded.calls, ['bing-web', 'alibaba-web', 'qq-transmart'], 'E4');
+    assertSeq(loaded.calls, ['bing-web', 'alibaba-web', 'volcengine-web'], 'E4');
     assertNoTwoEngineCalls(loaded, 'E4');
     const st = state0(loaded);
     assert.equal(st?.status, 'error', 'E4：status ≠ error');
@@ -546,12 +546,12 @@ async function main(): Promise<void> {
   await runCheck('C3-E5 限流失败与弃用并存时维持失败态（B 429 → [bing,alibaba,qq]；error；两引擎零请求）', async () => {
     const loaded = loadService({
       manual: makeAutoTransport(
-        respondByKind({ 'bing-web': { ok: false, error: 'HTTP 429 too many requests' }, 'alibaba-web': LOST, 'qq-transmart': LOST }),
+        respondByKind({ 'bing-web': { ok: false, error: 'HTTP 429 too many requests' }, 'alibaba-web': LOST, 'volcengine-web': LOST }),
       ),
     });
     await startSingle(loaded, H3, 'm-e5');
     await waitError(loaded, 'E5');
-    assertSeq(loaded.calls, ['bing-web', 'alibaba-web', 'qq-transmart'], 'E5');
+    assertSeq(loaded.calls, ['bing-web', 'alibaba-web', 'volcengine-web'], 'E5');
     assertNoTwoEngineCalls(loaded, 'E5');
     const st = state0(loaded);
     assert.equal(st?.status, 'error', 'E5：status ≠ error');
@@ -704,7 +704,7 @@ async function main(): Promise<void> {
     assert.equal(st?.status, 'translating', `S4：流式末段未定稿应保持 translating（实际 ${st?.status}）`);
     assert.equal(st?.error, undefined, 'S4：entry 进 error');
     assert.strictEqual(st?.segments[0]?.translated, h3s, 'S4：H3 段译文 ≠ 原文（逐字）');
-    assertSeq(loaded.calls, ['bing-web', 'alibaba-web', 'qq-transmart'], 'S4');
+    assertSeq(loaded.calls, ['bing-web', 'alibaba-web', 'volcengine-web'], 'S4');
     assertNoTwoEngineCalls(loaded, 'S4');
     assert.ok(!loaded.pushes.some((p) => p.channel === IPC_CHANNELS.TRANSLATION_EVENT && p.payload.kind === 'error'), 'S4：推送出现 error 帧');
   });

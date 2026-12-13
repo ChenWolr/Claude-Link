@@ -12,7 +12,10 @@ import type { PermissionMode } from '../permission-resolver';
 // 2026-11-22 扩容批次 p7/W4 终态五 kind：google-gtx（用户裁决「谷歌先剔除掉」）与 baidu-web
 // （死引擎清理）已移出联合类型——适配器/端点常量/种子同步整链删除，存量条目经
 // sanitizeTranslationConfig 读路径剔除+规范种子补齐归一（见 shared/translation-core.ts）。
-export type TranslationEngineKind = 'bing-web' | 'alibaba-web' | 'qq-transmart' | 'sogou-web'
+// 2026-12-01 五项增强批次 P1：2026-11-24 停服下线的原第三位免费引擎移出联合类型，
+// volcengine-web（火山翻译免费网页接口）接入——存量死条目经 sanitize 读路径剔除 +
+// seed-volcengine-web 补齐归一（同上，D-07 order 连续重赋）。
+export type TranslationEngineKind = 'bing-web' | 'alibaba-web' | 'volcengine-web' | 'sogou-web'
                                   | 'youdao-web';
 
 export interface TranslationEngineConfig {
@@ -22,9 +25,9 @@ export interface TranslationEngineConfig {
   enabled: boolean;
   // 优先级，小者先；探测「按结果应用」按延迟升序改写此值
   order: number;
-  // 端点覆盖（缺省=出厂种子）：仅 bing-web 消费（域名口径 DEFAULT_BING_WEB_DOMAIN）；
-  // alibaba/qq/sogou/youdao 为固定多主机协议不消费 endpoint（评审 P1-5，sanitize 一律剥离，
-  // 含存量 youdao V1 脏值）
+  // 存量配置兼容只读废键（2026-12-01 五项增强批次 P2）：5 引擎固定官方域、endpoint 无任何
+  // 配置语义；sanitizeTranslationConfig 读路径统一剥离（含 bing-web，空白/域名/带协议脏值均剥），
+  // 产出条目不含 'endpoint' 键——字段保留仅为旧配置反序列化不报错（旧 UI 输入框已整节点拆除）
   endpoint?: string;
   // 出站经代理（出厂种子全直连缺省；字段与 sanitize 透传保留——机械休眠面，评审 P3-7 口径：
   // 无出厂/UI 入口消费者，将来引擎加回即恢复消费）
@@ -32,8 +35,9 @@ export interface TranslationEngineConfig {
 }
 
 export interface TranslationConfig {
-  // 出厂种子五条（p7/W4 终态序）：bing-web(0)/alibaba-web(1)/qq-transmart(2)/sogou-web(3)/
-  // youdao-web(4)，全 enabled 全直连；存量配置经 sanitize 读路径归一恰五引擎
+  // 出厂种子五条（P1 2026-12-01 终态序）：bing-web(0)/alibaba-web(1)/volcengine-web(2)/
+  // sogou-web(3)/youdao-web(4)，全 enabled 全直连；存量配置经 sanitize 读路径归一恰五引擎
+  //（含停服引擎死条目剔除 + seed-volcengine-web 补齐 + order 连续重赋）
   engines: TranslationEngineConfig[];
   // 翻译专用出站代理地址字段已随 2026-11-22 扩容批次 p8/W4 P1-B 代理面回撤整链删除——它存在的
   // 唯一理由是 google（已剔除）；存量键经 sanitizeTranslationConfig 读路径剥离，出站代理仅剩
@@ -98,6 +102,14 @@ export interface AppConfig {
   disableFeedbackSurvey: boolean;
   disableTelemetry: boolean;
   disableNonessentialTraffic: boolean;
+  // 子 Agent 默认后台运行（2026-12-05 七项修复 A3，决策 D1/D8）：开启时①压过历史隐藏开关
+  // disableBackgroundTasks——buildSpawnEnv / buildClaudeLinkSettingsBlock 不注入
+  // CLAUDE_CODE_DISABLE_BACKGROUND_TASKS（启用=不注入该禁用键，绝不赋 '0'）；②生产
+  // buildSdkOptions 挂 PreToolUse('Agent|Task') 自动后台化 + 追加精简系统引导；③防吞唤醒
+  // 竞态闭环（hasPendingBgNotificationDuringTurn + 10s 空等收口）。关闭时完整恢复旧行为
+  //（尊重 disableBackgroundTasks、零 hook、零引导）。必填：主进程 getConfig 归一化恒产出该键
+  //（?? true 兜底，不覆盖用户显式 false）、渲染层 defaultConfig 有默认 true。
+  subagentAlwaysBackground: boolean;
   // 多供应商库（r3-r9）：「最近一次会话选用」的记忆性字段，只作新会话初始值，不是选用语义。
   // 供应商档案本体（含加密 key）只在主进程 config-manager 内部，经 config:listProviders 以
   // ProviderProfileView（掩码）出主进程，故不进 AppConfig 公开形状。

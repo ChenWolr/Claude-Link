@@ -93,3 +93,34 @@ export function existsByToolUseId(sessionId: string, toolUseId: string): boolean
     .get(sessionId, toolUseId) as { hit: number } | undefined;
   return row !== undefined;
 }
+
+/** P7（五项增强 2026-12-01）：按消息 ID 集删除该会话的 checkpoint 行（撤回截断半边；
+ *  会话归属守卫 session_id = ? 防跨会话误删）。返回删除行数。 */
+export function deleteByMessageIds(sessionId: string, messageIds: string[]): number {
+  if (messageIds.length === 0) return 0;
+  const db = getConnection();
+  const placeholders = messageIds.map(() => '?').join(', ');
+  const r = db
+    .prepare(
+      `DELETE FROM turn_file_checkpoints WHERE session_id = ? AND message_id IN (${placeholders})`,
+    )
+    .run(sessionId, ...messageIds);
+  return r.changes;
+}
+
+/** P7【裁决 D-06】该会话自 targetRowid（含）起是否存在受追踪文件改动 checkpoint 行
+ *  （「对话 + 文件重置」按钮禁用判定与 CHAT_EDIT_LAST_USER_MESSAGE 后端预检共用）。
+ *  经 JOIN messages 取 rowid 做区间比较（与 listBySession 同一 JOIN 形态）；孤儿行自然丢弃。 */
+export function hasCheckpointsFromRowid(sessionId: string, targetRowid: number): boolean {
+  const db = getConnection();
+  const row = db
+    .prepare(
+      `SELECT 1 AS hit
+       FROM turn_file_checkpoints t
+       JOIN messages m ON m.id = t.message_id
+       WHERE t.session_id = ? AND m.rowid >= ?
+       LIMIT 1`,
+    )
+    .get(sessionId, targetRowid) as { hit: number } | undefined;
+  return row !== undefined;
+}

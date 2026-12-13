@@ -95,10 +95,14 @@ console.log('=== 1) ipc-handlers.ts：ipcMain.handle( → regInvokeHandler( 全�
 // + FS_OPEN_PATH（2026-10-27 五问题 p3：聊天工具行生成文件打开，绝对路径直达）
 // + FS_READ_PREVIEW（2026-11-04 文件预览面板 p1：只读读取，主进程强制 workspace 边界校验）；
 // + 翻译四通道 TRANSLATE_*（2026-11-19 UI 五点批次 P5）+ 翻译探测通道 TRANSLATE_PROBE（2026-11-20 第三轮 R6）；
+// + P5 两通道 CHAT_STEER / CHAT_BACKGROUND_TASK（2026-12-01 五项增强，99→101）；
+// + P6 一通道 CHAT_DISMISS_THINKING_BRIDGE（2026-12-01 五项增强，101→102）；
+// + P7 一通道 CHAT_EDIT_LAST_USER_MESSAGE（2026-12-01 五项增强，102→103，键集 133===133）；
+// + P8 一通道 CHAT_STOP_TASK（2026-12-01 五项增强，103→104，键集 133→134，round-002 P8 重做接线）；
 // ipcMain.handle( === 0：注释行无该带括号字面。
 check('ipc-handlers.ts ipcMain.handle( 出现次数 === 0', countOccurrences(handlers, 'ipcMain.handle(') === 0,
   `实际 ${countOccurrences(handlers, 'ipcMain.handle(')}`);
-check('ipc-handlers.ts regInvokeHandler( 出现次数 === 99', countOccurrences(handlers, 'regInvokeHandler(') === 99,
+check('ipc-handlers.ts regInvokeHandler( 出现次数 === 104', countOccurrences(handlers, 'regInvokeHandler(') === 104,
   `实际 ${countOccurrences(handlers, 'regInvokeHandler(')}`);
 check('ipc-handlers.ts 从 ./ipc-registry 导入 regInvokeHandler',
   /import\s*\{[^}]*regInvokeHandler[^}]*\}\s*from\s*'\.\/ipc-registry'/.test(handlers));
@@ -211,11 +215,13 @@ check('preload/api.ts 实现 onSessionsChanged（ipcRenderer.on 模式）',
   /onSessionsChanged:\s*\(callback\)\s*=>\s*\{[\s\S]*?ipcRenderer\.on\(IPC_CHANNELS\.SESSIONS_CHANGED,\s*listener\);[\s\S]*?return\s*\(\)\s*=>\s*ipcRenderer\.off\(IPC_CHANNELS\.SESSIONS_CHANGED,\s*listener\);/.test(preloadApi));
 // [P4 连带同步 2026-10-24]：新 handler SESSION_SET_FALLBACK_NAME 成功后广播 upsert 一处
 //（计划 2026-10-24-web-sync §3.2.1-6「upgradable 才写 + 成功后广播」），发射 4→5（upsert×4 + delete×1）。
-check('ipc-handlers.ts 五处 pushToMainWindow(IPC_CHANNELS.SESSIONS_CHANGED 发射（create/update/setPinned/fallback/delete，P4 兜底命名 +1）',
-  countOccurrences(handlers, 'pushToMainWindow(IPC_CHANNELS.SESSIONS_CHANGED') === 5,
+// [P7 连带同步 2026-12-01]：CHAT_EDIT_LAST_USER_MESSAGE 撤回成功后广播 upsert 一处
+//（计划 §4-P7.1-B6「双端广播撤回与会话同步」），发射 5→6（upsert×5 + delete×1）。
+check('ipc-handlers.ts 六处 pushToMainWindow(IPC_CHANNELS.SESSIONS_CHANGED 发射（create/update/setPinned/fallback/delete/edit-rewound，P4 兜底命名 +1、P7 撤回 +1）',
+  countOccurrences(handlers, 'pushToMainWindow(IPC_CHANNELS.SESSIONS_CHANGED') === 6,
   `实际 ${countOccurrences(handlers, 'pushToMainWindow(IPC_CHANNELS.SESSIONS_CHANGED')}`);
-check("发射形态含 upsert×4 + delete×1（P2 置顶 upsert + P4 兜底命名 upsert）",
-  countOccurrences(handlers, "{ kind: 'upsert', sessionId") === 4 &&
+check("发射形态含 upsert×5 + delete×1（P2 置顶 upsert + P4 兜底命名 upsert + P7 撤回 upsert）",
+  countOccurrences(handlers, "{ kind: 'upsert', sessionId") === 5 &&
   countOccurrences(handlers, "{ kind: 'delete', sessionId") === 1);
 // 发射点落位：SESSION_CREATE 物化成功后（return session 之前）、SESSION_UPDATE 成功后
 //（return updated ? 之前）、SESSION_DELETE 删库成功后（deleteSession 之后）。
@@ -250,11 +256,12 @@ const sendSeg = handlers.slice(sendStart, sendEnd);
 const submitIdx = sendSeg.indexOf('sendMessage(sessionId, prepared.prompt);');
 const persistedIdx = sendSeg.indexOf("type: 'persisted_message'");
 const spawnIdx = sendSeg.indexOf('spawned = true;');
-check('CHAT_SEND 段内 type: persisted_message 代码字面恰 1 处（回滚 catch 不补发）',
-  countOccurrences(sendSeg, "type: 'persisted_message'") === 1,
+check('CHAT_SEND 段内 type: persisted_message 代码字面恰 2 处（常规 spawn 路径 1 + P5 驻留复用路径 1；回滚 catch 不补发）',
+  countOccurrences(sendSeg, "type: 'persisted_message'") === 2,
   `实际 ${countOccurrences(sendSeg, "type: 'persisted_message'")}`);
-check('persisted_message 推送位于 spawned = true 与 sendMessage 提交之后',
-  spawnIdx > -1 && submitIdx > -1 && persistedIdx > submitIdx && submitIdx > spawnIdx);
+check('persisted_message 推送位于 spawned = true 与 sendMessage 提交之后（常规路径锚：spawn 提交之后的末次发射）',
+  spawnIdx > -1 && submitIdx > -1 &&
+  sendSeg.lastIndexOf("type: 'persisted_message'") > submitIdx && submitIdx > spawnIdx);
 check('补推经 pushToMainWindow(CHAT_EVENT, { sessionId, event: { type: persisted_message, message: created } })',
   /pushToMainWindow\(IPC_CHANNELS\.CHAT_EVENT,\s*\{\s*sessionId,\s*event:\s*\{\s*type:\s*'persisted_message',\s*message:\s*created\s*\}\s*,\s*\}\)/.test(sendSeg.replace(/\r?\n/g, ' ')));
 // 回滚 catch 分支（同步失败删行路径）不得补发任何推送。
@@ -460,6 +467,47 @@ check('ipc-handlers 注册 GIT_BRANCH_SWITCH handler', handlers.includes('regInv
 check("IPC_CHANNELS 含 GIT_BRANCH_CREATE: 'git:createBranch'", ipcConst.includes("GIT_BRANCH_CREATE: 'git:createBranch'"));
 check('WEB_CHANNEL_TABLE 含 createGitBranch 表项', webBridge.includes('createGitBranch: IPC_CHANNELS.GIT_BRANCH_CREATE'));
 check('ipc-handlers 注册 GIT_BRANCH_CREATE handler', handlers.includes('regInvokeHandler(IPC_CHANNELS.GIT_BRANCH_CREATE'));
+// P5（2026-12-01 五项增强）：CHAT_STEER / CHAT_BACKGROUND_TASK 两通道显式三字面钉（照 GIT_BRANCH_*
+// 先例防漂移；键集完备性由上方 §11.2 双向断言自动覆盖 +2 表键/+2 接口成员，计数 99 → 101 已同步）。
+check("IPC_CHANNELS 含 CHAT_STEER: 'chat:steer'", ipcConst.includes("CHAT_STEER: 'chat:steer'"));
+check('WEB_CHANNEL_TABLE 含 steerChat 表项', webBridge.includes('steerChat: IPC_CHANNELS.CHAT_STEER'));
+check('ipc-handlers 注册 CHAT_STEER handler', handlers.includes('regInvokeHandler(IPC_CHANNELS.CHAT_STEER'));
+check("IPC_CHANNELS 含 CHAT_BACKGROUND_TASK: 'chat:backgroundTask'", ipcConst.includes("CHAT_BACKGROUND_TASK: 'chat:backgroundTask'"));
+check('WEB_CHANNEL_TABLE 含 backgroundRunningTask 表项', webBridge.includes('backgroundRunningTask: IPC_CHANNELS.CHAT_BACKGROUND_TASK'));
+check('ipc-handlers 注册 CHAT_BACKGROUND_TASK handler', handlers.includes('regInvokeHandler(IPC_CHANNELS.CHAT_BACKGROUND_TASK'));
+// P6（2026-12-01 五项增强）：CHAT_DISMISS_THINKING_BRIDGE 通道显式三字面钉（照 CHAT_STEER 先例
+// 防漂移；键集完备性由上方 §11.2 双向断言自动覆盖 +1 表键/+1 接口成员，计数 101 → 102 已同步）。
+check("IPC_CHANNELS 含 CHAT_DISMISS_THINKING_BRIDGE: 'chat:dismissThinkingBridge'",
+  ipcConst.includes("CHAT_DISMISS_THINKING_BRIDGE: 'chat:dismissThinkingBridge'"));
+check('WEB_CHANNEL_TABLE 含 dismissInterruptedThinkingBridge 表项',
+  webBridge.includes('dismissInterruptedThinkingBridge: IPC_CHANNELS.CHAT_DISMISS_THINKING_BRIDGE'));
+check('ipc-handlers 注册 CHAT_DISMISS_THINKING_BRIDGE handler',
+  handlers.includes('regInvokeHandler(IPC_CHANNELS.CHAT_DISMISS_THINKING_BRIDGE'));
+check('preload ClaudeLinkAPI 含 dismissInterruptedThinkingBridge 成员（R1-P3-02：返回 Promise<boolean>——实际是否删除）',
+  /dismissInterruptedThinkingBridge:\s*\(sessionId: string\)\s*=>\s*Promise<boolean>;/.test(preloadApi));
+// P7（2026-12-01 五项增强）：CHAT_EDIT_LAST_USER_MESSAGE 通道显式三字面钉（照 CHAT_STEER 先例
+// 防漂移；键集完备性由上方 §11.2 双向断言自动覆盖 +1 表键/+1 接口成员，计数 102 → 103 已同步；
+// web 桥 120s 超时覆盖在 web-bridge.ts CHANNEL_TIMEOUT_MS 落地——含优雅停稳 + rewindFiles +
+// forkSession 长操作，计划 §3.4-B）。
+check("IPC_CHANNELS 含 CHAT_EDIT_LAST_USER_MESSAGE: 'chat:editLastUserMessage'",
+  ipcConst.includes("CHAT_EDIT_LAST_USER_MESSAGE: 'chat:editLastUserMessage'"));
+check('WEB_CHANNEL_TABLE 含 editLastUserMessage 表项',
+  webBridge.includes('editLastUserMessage: IPC_CHANNELS.CHAT_EDIT_LAST_USER_MESSAGE'));
+check('ipc-handlers 注册 CHAT_EDIT_LAST_USER_MESSAGE handler',
+  handlers.includes('regInvokeHandler(IPC_CHANNELS.CHAT_EDIT_LAST_USER_MESSAGE'));
+check('preload ClaudeLinkAPI 含 editLastUserMessage 成员（载荷/返回类型锚定）',
+  /editLastUserMessage:\s*\(sessionId: string, payload: EditLastUserMessagePayload\)\s*=>\s*Promise<EditLastUserMessageResult>;/.test(preloadApi));
+check('web-bridge CHANNEL_TIMEOUT_MS 含 CHAT_EDIT_LAST_USER_MESSAGE: 120_000',
+  webBridge.includes('[IPC_CHANNELS.CHAT_EDIT_LAST_USER_MESSAGE]: 120_000'));
+// P8（2026-12-01 五项增强）：CHAT_STOP_TASK 通道显式三字面钉（照 CHAT_STEER 先例防漂移；
+// R1-P3-09 round-001 补漏。键集完备性由上方 §11.2 双向断言自动覆盖 +1 表键/+1 接口成员，
+// 计数 103 → 104 已同步；后端 8s 有界超时（D-12）远小于 web 桥 60s 默认，无需独立超时表项）。
+check("IPC_CHANNELS 含 CHAT_STOP_TASK: 'chat:stopTask'",
+  ipcConst.includes("CHAT_STOP_TASK: 'chat:stopTask'"));
+check('WEB_CHANNEL_TABLE 含 stopRunningTask 表项',
+  webBridge.includes('stopRunningTask: IPC_CHANNELS.CHAT_STOP_TASK'));
+check('ipc-handlers 注册 CHAT_STOP_TASK handler',
+  handlers.includes('regInvokeHandler(IPC_CHANNELS.CHAT_STOP_TASK'));
 const tableStart = webBridge.indexOf('const WEB_CHANNEL_TABLE');
 const tableEnd = webBridge.indexOf('\n};', tableStart);
 check('web-bridge.ts 含 WEB_CHANNEL_TABLE（Record<keyof ClaudeLinkAPI, string>）',
@@ -563,8 +611,12 @@ const configStoreSrc = read('src/renderer/stores/config-store.ts');
 const configPageFlat = configPage.replace(/\r?\n/g, ' ');
 
 // 12.1 webAccess 保存路径：进 PERSISTED_FIELDS 快照 → 既有 700ms 防抖自动保存链（§3-P5-2）
+// round-004 G1 单源上移（J4 最小同步）：页面挂单源——等强度改钉「页面挂单源 + shared 清单含字段」。
+const pfArrWeb = (read('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+  .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 check("ConfigPage PERSISTED_FIELDS 含 'webAccess'（写 store.config.webAccess 触发快照自动保存）",
-  /PERSISTED_FIELDS = \[[\s\S]*?'webAccess',[\s\S]*?\] as const/.test(configPage));
+  configPage.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;')
+  && pfArrWeb.includes("'webAccess',"));
 check('ConfigPage 含 store.config.webAccess = 整体替换写入（脱代理/纯 JSON 形状）',
   /store\.config\.webAccess = \{/.test(configPage));
 

@@ -270,8 +270,8 @@ check('T11-D-1 结构钉（表驱动）：INVOKE_TIMEOUT_MS=60_000 默认保持 
   );
   assert.deepEqual(
     Object.keys(channelTable).sort(),
-    [IPC_CHANNELS.PROVIDER_TEST_MODEL, IPC_CHANNELS.MCP_PROBE, IPC_CHANNELS.COMMANDS_REFRESH_GLOBAL, IPC_CHANNELS.COMMANDS_GET, IPC_CHANNELS.TRANSLATE_PROBE].sort(),
-    `CHANNEL_TIMEOUT_MS 键集=${Object.keys(channelTable).join(',')}，应恰为五条长操作通道（D3-3 扩键 + p5b translate:probe 扩键；其余通道维持 60s 默认）`,
+    [IPC_CHANNELS.PROVIDER_TEST_MODEL, IPC_CHANNELS.MCP_PROBE, IPC_CHANNELS.COMMANDS_REFRESH_GLOBAL, IPC_CHANNELS.COMMANDS_GET, IPC_CHANNELS.TRANSLATE_PROBE, IPC_CHANNELS.CHAT_EDIT_LAST_USER_MESSAGE].sort(),
+    `CHANNEL_TIMEOUT_MS 键集=${Object.keys(channelTable).join(',')}，应恰为六条长操作通道（D3-3/p5b 扩键 + P7 CHAT_EDIT_LAST_USER_MESSAGE 120s 扩键；其余通道维持 60s 默认）`,
   );
   assert.ok(bridgeSrc.includes("'invoke 超时'"), "web-bridge 缺超时文案「invoke 超时」");
   assert.ok(

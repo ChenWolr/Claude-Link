@@ -1,24 +1,37 @@
 <script setup lang="ts">
 // 会话底部工具栏（P4b 方案 C 内卡底栏 c-bar 1:1，经 ChatInput footer-left 插槽注入）：
-// 左组 = + 添加附件 → 权限盾牌 → 上下文占用环；右组 = 模型 + 思考强度联合视觉胶囊
-//（margin-left:auto 推到最右）。
+// 左组 = + 添加附件 → 权限盾牌 →【队列】显式开关（P4，queueEnabled 时）→ 上下文占用环；
+// 右组 = 模型 + 思考强度联合视觉胶囊（margin-left:auto 推到最右）。
 // U2（2026-11-30）：sending 中「长按 1 秒充能中断」钮已迁出至独立 AbortHoldButton.vue——
 // 由 ChatPage 经 ChatInput #footer-right 插槽挂入底栏最右 34×34 单一动作槽，与发送钮
-// 原地互斥接管（不再有并排双钮）。props.sending 仍保留：附件钮与 ContextButton 的
-// 运行中禁用绑定依赖它。
+// 原地互斥接管（不再有并排双钮）。props.sending 仅剩 ContextButton 的运行中禁用绑定消费
+//（P4：附件钮已解除 sending 锁，运行中带图引导/带附件入队）。
+// P4（2026-12-01 五项增强）：queueEnabled 总开关开启时在权限钮右侧渲染显式【队列】切换钮
+//（data-testid="queue-mode-toggle"，aria-pressed 表亮起态，点击 emit('toggleQueue') 交
+// ChatPage 翻转 queueToggleOn；编辑态不渲染）。亮起态 .ctl__btn--queue-active 走语义
+// accent token + color-mix 柔底，浅深色板清晰可辨。
 // 工作空间选择器已上移 ComposerWorkspaceBar 顶栏（P4b 迁移裁决：顶栏为唯一工作目录 pill）。
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useSessionStore } from '../../stores/session-store';
 import { useConfigStore } from '../../stores/config-store';
+// P7：编辑态工具栏配置隔离（仅内存 editConfig，不提前写 DB）。
+import { useComposerEditStore } from '../../stores/composer-edit-store';
 import ProviderModelSelector from './ProviderModelSelector.vue';
 import ThinkingLevelSelector from './ThinkingLevelSelector.vue';
 import ContextButton from './ContextButton.vue';
 import type { Session } from '../../../shared/types/session';
 
-// sending 仅由模板（附件钮/ContextButton 的 disabled 绑定）消费，script 内无读者，
-// 不解构（noUnusedLocals）。U2 起中断钮 watch 已随迁 AbortHoldButton.vue，此处不再读 props。
-defineProps<{
+// sending 仅由模板（ContextButton 的 disabled 绑定）消费，script 内无读者，不解构
+//（noUnusedLocals）。U2 起中断钮 watch 已随迁 AbortHoldButton.vue；P7 编辑态委托面需读
+// props.editing（消费面 editingEdit computed）。
+const props = defineProps<{
   sending?: boolean;
+  // P4：队列总开关（设置页 queueEnabled）——false 时【队列】钮整块不渲染。
+  queueEnabled?: boolean;
+  // P4：【队列】钮亮起态（ChatPage 本地 ref，关闭总开关时由 watch 复位）。
+  queueToggleOn?: boolean;
+  // P4：编辑重发态（ComposerEditBar 在场时工具栏不渲染队列钮，编辑提交不经队列）。
+  editing?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -26,10 +39,20 @@ const emit = defineEmits<{
   addAttachment: [];
   // U3b：模型切换即时轻提示文案透传（ProviderModelSelector → ChatPage showNotice）。
   modelSwitched: [message: string];
+  // P4：【队列】钮点击（翻转请求交 ChatPage 持有 queueToggleOn 单一事实源）。
+  toggleQueue: [];
 }>();
 
 const sessionStore = useSessionStore();
 const activeSession = computed(() => sessionStore.activeSession);
+// P7（五项增强 2026-12-01）：编辑态权限档委托——读/写仅走 composer-edit-store 内存 editConfig，
+// 绝不提前写 DB / 不发 CHAT_SET_PERMISSION_MODE（§3.3-P7「编辑态工具栏配置隔离」）。
+const composerEditStore = useComposerEditStore();
+const editingEdit = computed(() =>
+  props.editing && activeSession.value
+    ? composerEditStore.activeEdit(activeSession.value.id)
+    : undefined,
+);
 
 // 权限模式：value 对齐 Claude Code 原生字面值（default/acceptEdits/plan/bypassPermissions），
 // 仅在 SDK 注入时生效；label/desc/icon 仅用于 UI 展示，不影响底层。
@@ -63,9 +86,9 @@ const CHECK_PATH = 'M20 6 9 17l-5-5';
 const showPermissionMenu = ref(false);
 const permissionRef = ref<HTMLElement | null>(null);
 
-const activePermission = computed(
-  () => PERMISSIONS.find((p) => p.value === activeSession.value?.permissionMode) ?? PERMISSIONS[0],
-);
+// P4（附件钮解锁）：桥接只读会话禁用附件钮——与 ChatPage bridgeLocked 同源判据
+//（activeSession.bridgePlatform != null；普通会话恒 false，不破坏运行中可用性）。
+const toolbarBridgeLocked = computed(() => activeSession.value?.bridgePlatform != null);
 
 // 全局默认权限档名（null 档 tooltip 回显实际回落目标）。
 const globalDefaultPermissionLabel = computed(() => {
@@ -75,13 +98,22 @@ const globalDefaultPermissionLabel = computed(() => {
 
 // 触发按钮显示的档名：null（跟随全局默认）时直接展示全局默认档名（如「默认模式」/「自动模式」），
 // 而非展示「跟随全局默认」这个中间态；非 null 档展示本会话显式选定的档名。
+// P7：编辑态读 editConfig.permissionMode（仅内存，不读 DB）。
+const effectivePermissionMode = computed<Session['permissionMode']>(() =>
+  editingEdit.value ? editingEdit.value.editConfig.permissionMode : activeSession.value?.permissionMode ?? null,
+);
 const permissionTriggerLabel = computed(() => {
-  const mode = activeSession.value?.permissionMode;
-  return mode === null ? globalDefaultPermissionLabel.value : activePermission.value.label;
+  const mode = effectivePermissionMode.value;
+  return mode === null ? globalDefaultPermissionLabel.value : PERMISSIONS.find((p) => p.value === mode)?.label ?? '';
 });
 
 async function onPermissionChange(mode: Session['permissionMode']) {
   showPermissionMenu.value = false;
+  // P7：编辑态写 editConfig（不写 DB）；非编辑态照常走会话存档。
+  if (editingEdit.value) {
+    composerEditStore.patchEditConfig(editingEdit.value.sessionId, { permissionMode: mode });
+    return;
+  }
   await sessionStore.setActiveSessionPermissionMode(mode);
 }
 
@@ -103,12 +135,14 @@ onUnmounted(() => {
 
 <template>
   <div v-if="activeSession" class="session-toolbar">
-    <!-- 左组①：添加文件（方案 C c-bar 左组首位）：只发事件，粘贴/拖放由 ChatPage 容器处理。 -->
+    <!-- 左组①：添加文件（方案 C c-bar 左组首位）：只发事件，粘贴/拖放由 ChatPage 容器处理。
+         P4：解除原 :disabled sending 锁（运行中带图引导/带附件入队需要附件钮可用），仅桥接
+         只读会话禁用（bridgeLocked 时整块输入区本已收起，此处为双保险）。 -->
     <div class="ctl">
       <button
         type="button"
         class="ctl__btn attachment-add-btn"
-        :disabled="sending"
+        :disabled="toolbarBridgeLocked"
         title="添加文件、图片；也支持粘贴和拖入"
         @click="emit('addAttachment')"
       >
@@ -124,8 +158,8 @@ onUnmounted(() => {
         type="button"
         data-testid="permission-trigger"
         class="ctl__btn"
-        :title="`本会话 Claude Code 权限模式（${activeSession.permissionMode === null ? `跟随全局默认：${globalDefaultPermissionLabel}` : activePermission.label}）；运行中切换即时生效`"
-        :class="{ 'ctl__btn--warn-bypass': activeSession.permissionMode === 'bypassPermissions' || (activeSession.permissionMode === null && globalDefaultPermissionLabel === '自动模式') }"
+        :title="`本会话 Claude Code 权限模式（${effectivePermissionMode === null ? `跟随全局默认：${globalDefaultPermissionLabel}` : permissionTriggerLabel}）；运行中切换即时生效`"
+        :class="{ 'ctl__btn--warn-bypass': effectivePermissionMode === 'bypassPermissions' || (effectivePermissionMode === null && globalDefaultPermissionLabel === '自动模式') }"
         @click="showPermissionMenu = !showPermissionMenu"
       >
         <svg class="ctl__btn-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -138,7 +172,7 @@ onUnmounted(() => {
           v-for="p in PERMISSIONS"
           :key="p.value ?? 'follow-default'"
           type="button"
-          :class="['perm-item', { 'perm-item--active': p.value === activeSession.permissionMode }]"
+          :class="['perm-item', {'perm-item--active': p.value === effectivePermissionMode }]"
           @click="onPermissionChange(p.value)"
         >
           <span class="perm-item__icon">
@@ -150,7 +184,7 @@ onUnmounted(() => {
             </span>
           </span>
           <svg
-            v-if="p.value === activeSession.permissionMode"
+            v-if="p.value === effectivePermissionMode"
             class="perm-item__check"
             viewBox="0 0 24 24"
             aria-hidden="true"
@@ -165,6 +199,26 @@ onUnmounted(() => {
              foot 以简化文案「bypass 需下一条消息生效」有意补进界面（机制细节仍不在界面展开）。 -->
         <div class="perm-foot">对切换后新发起的工具请求即时生效；bypass 需下一条消息生效</div>
       </div>
+    </div>
+
+    <!-- P4（五项增强 2026-12-01）：【队列】显式开关（权限钮紧邻右侧；仅总开关开启且非编辑态
+         渲染）。亮起态由 aria-pressed + .ctl__btn--queue-active 双承载；点击只 emit 翻转请求
+         （queueToggleOn 单一事实源在 ChatPage，关闭总开关自动复位）。 -->
+    <div v-if="queueEnabled && !editing" class="ctl">
+      <button
+        type="button"
+        data-testid="queue-mode-toggle"
+        class="ctl__btn ctl__btn--queue"
+        :class="{ 'ctl__btn--queue-active': queueToggleOn }"
+        :aria-pressed="queueToggleOn ? 'true' : 'false'"
+        :title="queueToggleOn ? '队列模式已开启：上个任务未完成或已有排队项时自动加入队列（点击关闭）' : '点击开启队列模式：将下一条消息排入任务队列'"
+        @click="emit('toggleQueue')"
+      >
+        <svg class="ctl__btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 6h16 M4 12h12 M4 18h8 M17 15l3 3-3 3" />
+        </svg>
+        队列
+      </button>
     </div>
 
     <!-- 左组③：上下文（真实用量环 + 压缩）：圆环自解释，不加文字标签 -->
@@ -269,6 +323,19 @@ onUnmounted(() => {
 
 .ctl__btn--warn-bypass:hover {
   border-color: var(--color-warn);
+}
+
+/* P4（2026-12-01 五项增强）：【队列】显式开关亮起态——语义 accent token + color-mix 柔底
+   （同 warn-bypass 叠加先例：hover 排在 .ctl__btn:hover 之后同优先级后写胜出），浅深双板
+   自动生效，与未亮态（panel-soft 底/普通描边）清晰可辨；零硬编码色。 */
+.ctl__btn--queue-active {
+  border-color: color-mix(in srgb, var(--color-accent-strong) 60%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-accent-strong);
+}
+
+.ctl__btn--queue-active:hover {
+  border-color: var(--color-accent-strong);
 }
 
 /* U2（2026-11-30）：中断钮全套样式已随组件迁入 AbortHoldButton.vue（独立 scoped，

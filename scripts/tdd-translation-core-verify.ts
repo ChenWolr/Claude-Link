@@ -10,7 +10,7 @@
 //     未闭合围栏防御性同判、代码块段不硬切、表格段送翻、行内码不特殊处理、围栏碎段不并入）
 //   · hashSegment 确定性 + 异文异哈希（FNV-1a 32 位 hex，标准测试向量算法钉——置换不动）
 //   · DEFAULT_TRANSLATION_ENGINES 出厂种子（RB-CORE-T-种 p7/W4 改写·终态重排）：五条
-//     bing-web(0)/alibaba-web(1)/qq-transmart(2)/sogou-web(3)/youdao-web(4) 全 enabled 全直连
+//     bing-web(0)/alibaba-web(1)/volcengine-web(2)/sogou-web(3)/youdao-web(4) 全 enabled 全直连（2026-12-01 P1：停服腾讯引擎换载火山）
 //     （useProxy 缺省），kind 全 ∈ 白名单五 kind（p7/W4 起 google-gtx/baidu-web 死引擎剔除）
 //   · sanitizeTranslationConfig：kind 白名单外丢弃 / enabled 非 bool→true / order 非有限整数
 //     按序重排 / 缺键读出种子 / T-迁-5（p6/W5 改写·剔除语义）：存量 customTemplates 数组与
@@ -18,8 +18,8 @@
 //     T-迁-1/2/3/4/6（p7/W4 新增·W4 配置迁移组）：kind 白名单终态五（四死 kind 剔除、五活
 //     kind 透传）/ seed-google-gtx/seed-baidu-web 条目剔除且用户自定义 id 不受影响、
 //     seed-youdao-web 保留 / 存量 google/bing/youdao/baidu 四种子读路径归一恰五引擎（补齐
-//     终序 [bing,youdao,alibaba,qq,sogou] 且 order 单调无撞号——P1-6 读法 B 钉）/ 用户显式
-//     enabled:false 种子不被覆盖 / alibaba/qq/sogou/youdao 四 kind endpoint 剥离（含存量
+//     终序 [bing,youdao,alibaba,volcengine,sogou] 且 D-07 起重赋连续 0..n-1——P1-6 读法 B 钉 + D-07 归一）/ 用户显式
+//     enabled:false 种子不被覆盖 / alibaba/volcengine/sogou/youdao 四 kind endpoint 剥离（含存量
 //     youdao V1 脏值）、bing-web endpoint 保留 /
 //     P1B-T9（MOD-P1B-1 增钉，p8 翻转落卷）：proxyUrl 字段删除、存量键任意值型 sanitize 剥离
 //     （T-迁-7 本体；原 trim 透传断言随 P1-B 代理面回撤翻转）+ 缺省/空/纯空白/非字符串 →
@@ -245,10 +245,10 @@ function main(): void {
 
   console.log('=== 5) DEFAULT_TRANSLATION_ENGINES：出厂种子（单一真相源；RB-CORE-T-种 p7/W4 终态五序）===');
 
-  check('RB-CORE-T-种-1 五条种子终态五序：bing-web(0)/alibaba-web(1)/qq-transmart(2)/sogou-web(3)/youdao-web(4)，全 enabled、全 useProxy !== true（全直连零代理依赖；P3-4 直书五元序——google-gtx/baidu-web 死引擎已剔除）', () => {
+  check('RB-CORE-T-种-1 五条种子终态五序：bing-web(0)/alibaba-web(1)/volcengine-web(2)/sogou-web(3)/youdao-web(4)，全 enabled、全 useProxy !== true（全直连零代理依赖；P3-4 直书五元序——google-gtx/baidu-web 死引擎已剔除；2026-12-01 P1 停服腾讯引擎换载火山）', () => {
     assert.equal(DEFAULT_TRANSLATION_ENGINES.length, 5, `出厂种子应为五条（实际 ${DEFAULT_TRANSLATION_ENGINES.length}）`);
     const kinds = DEFAULT_TRANSLATION_ENGINES.map((e) => e.kind);
-    assert.deepEqual(kinds, ['bing-web', 'alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web'], `种子顺序不符：${kinds.join(',')}`);
+    assert.deepEqual(kinds, ['bing-web', 'alibaba-web', 'volcengine-web', 'sogou-web', 'youdao-web'], `种子顺序不符：${kinds.join(',')}`);
     const orders = DEFAULT_TRANSLATION_ENGINES.map((e) => e.order);
     assert.deepEqual(orders, [0, 1, 2, 3, 4], `种子 order 不符：${orders.join(',')}`);
     assert.ok(DEFAULT_TRANSLATION_ENGINES.every((e) => e.enabled === true), '出厂五条必须全 enabled（零配置开箱）');
@@ -257,8 +257,8 @@ function main(): void {
     assert.ok(bing && bing.id === 'seed-bing-web', `bing-web 种子 id 不符：${String(bing?.id)}`);
     const alibaba = DEFAULT_TRANSLATION_ENGINES.find((e) => e.kind === 'alibaba-web');
     assert.ok(alibaba && alibaba.id === 'seed-alibaba-web', `alibaba-web 种子 id 不符：${String(alibaba?.id)}`);
-    const qq = DEFAULT_TRANSLATION_ENGINES.find((e) => e.kind === 'qq-transmart');
-    assert.ok(qq && qq.id === 'seed-qq-transmart', `qq-transmart 种子 id 不符：${String(qq?.id)}`);
+    const volc = DEFAULT_TRANSLATION_ENGINES.find((e) => e.kind === 'volcengine-web');
+    assert.ok(volc && volc.id === 'seed-volcengine-web', `volcengine-web 种子 id 不符：${String(volc?.id)}`);
     const sogou = DEFAULT_TRANSLATION_ENGINES.find((e) => e.kind === 'sogou-web');
     assert.ok(sogou && sogou.id === 'seed-sogou-web', `sogou-web 种子 id 不符：${String(sogou?.id)}`);
     const youdao = DEFAULT_TRANSLATION_ENGINES.find((e) => e.kind === 'youdao-web');
@@ -330,14 +330,14 @@ function main(): void {
     assert.ok(!('customTemplates' in clean), '产物残留 customTemplates 键（W5 p6 字段已删，不得产出）');
   });
 
-  check('T-净-2（RB-CORE-T-净-2 p7 re-base）kind 白名单外丢弃；缺键读出五种子（旧配置零迁移不报错）；alibaba-web/qq-transmart/sogou-web 白名单透传（p7/W4 起种子补齐面同场——用户自定义 id 条目保全 + 缺席规范种子补齐，T-迁-3/4 承载行为钉）', () => {
+  check('T-净-2（RB-CORE-T-净-2 p7 re-base；2026-12-01 P1 载体换载）kind 白名单外丢弃；缺键读出五种子（旧配置零迁移不报错）；alibaba-web/volcengine-web/sogou-web 白名单透传（种子补齐面同场——用户自定义 id 条目保全 + 缺席规范种子补齐，T-迁-3/4 承载行为钉）', () => {
     const dirty = sanitizeTranslationConfig({
       engines: [...DEFAULT_TRANSLATION_ENGINES, { id: 'x1', kind: 'chatgpt-free', enabled: true, order: 9 }],
     });
     assert.equal(dirty.engines.length, 5, '白名单外 kind 必须整条丢弃');
     const missing = sanitizeTranslationConfig(undefined);
     assert.equal(missing.engines.length, 5, '缺 translation 键 → 种子兜底');
-    assert.deepEqual(missing.engines.map((e) => e.kind), ['bing-web', 'alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web']);
+    assert.deepEqual(missing.engines.map((e) => e.kind), ['bing-web', 'alibaba-web', 'volcengine-web', 'sogou-web', 'youdao-web']);
     assert.ok(!('customTemplates' in missing), '种子兜底产物残留 customTemplates 键（W5 p6 应无）');
     // alibaba-web 白名单透传面：用户自定义 id 条目在册不丢弃（id 字段不改写；补齐面见 T-迁-3/4）
     const withAlibaba = sanitizeTranslationConfig({
@@ -345,11 +345,11 @@ function main(): void {
     });
     const myAlibaba = withAlibaba.engines.find((e) => e.id === 'my-alibaba');
     assert.ok(myAlibaba && myAlibaba.kind === 'alibaba-web' && myAlibaba.order === 0, 'alibaba-web 条目被白名单误丢/字段被改写');
-    // qq-transmart 白名单透传面（p3 同族新面）
-    const withQq = sanitizeTranslationConfig({
-      engines: [{ id: 'my-qq', kind: 'qq-transmart', enabled: true, order: 0 }],
+    // volcengine-web 白名单透传面（2026-12-01 P1 换载——原 p3 qq 面）
+    const withVolc = sanitizeTranslationConfig({
+      engines: [{ id: 'my-volc', kind: 'volcengine-web', enabled: true, order: 0 }],
     });
-    assert.ok(withQq.engines.find((e) => e.id === 'my-qq'), 'qq-transmart 条目被白名单误丢（新 kind 未入白名单）');
+    assert.ok(withVolc.engines.find((e) => e.id === 'my-volc'), 'volcengine-web 条目被白名单误丢（新 kind 未入白名单）');
     // sogou-web 白名单透传面（p4 同族新面）
     const withSogou = sanitizeTranslationConfig({
       engines: [{ id: 'my-sogou', kind: 'sogou-web', enabled: true, order: 0 }],
@@ -362,7 +362,7 @@ function main(): void {
       engines: [
         { id: 'seed-bing-web', kind: 'bing-web', enabled: 'yes', order: 'first' },
         { id: 'seed-alibaba-web', kind: 'alibaba-web', enabled: true, order: 1.5 },
-        { id: 'seed-qq-transmart', kind: 'qq-transmart', enabled: true, order: 2 },
+        { id: 'seed-volcengine-web', kind: 'volcengine-web', enabled: true, order: 2 },
         { id: 'seed-sogou-web', kind: 'sogou-web', enabled: true, order: 3 },
         { id: 'seed-youdao-web', kind: 'youdao-web', enabled: true, order: 4 },
       ],
@@ -412,7 +412,7 @@ function main(): void {
   // ── W4 配置迁移组（2026-11-22 扩容批次 p7 新增；出卷清单 §7.1）──
   console.log('=== 7b) sanitizeTranslationConfig：W4 配置迁移组（死种子剔除 / 规范种子补齐 / endpoint 剥离）===');
 
-  check('T-迁-1 kind 白名单终态五：四死 kind（baidu-web/google-gtx/tencent-tmt/custom-template）条目整条剔除、五活 kind（bing-web/alibaba-web/qq-transmart/sogou-web/youdao-web）全透传（活条目用规范种子 id 承载——补齐面与白名单面隔离，补齐行为钉在 T-迁-3/4）', () => {
+  check('T-迁-1 kind 白名单终态五：四死 kind（baidu-web/google-gtx/tencent-tmt/custom-template）条目整条剔除、五活 kind（bing-web/alibaba-web/volcengine-web/sogou-web/youdao-web）全透传（活条目用规范种子 id 承载——补齐面与白名单面隔离，补齐行为钉在 T-迁-3/4；2026-12-01 P1 换载）', () => {
     const clean = sanitizeTranslationConfig({
       engines: [
         { id: 'd1', kind: 'baidu-web', enabled: true, order: 0 },
@@ -421,20 +421,20 @@ function main(): void {
         { id: 'd4', kind: 'custom-template', enabled: true, order: 3 },
         { id: 'seed-bing-web', kind: 'bing-web', enabled: true, order: 4 },
         { id: 'seed-alibaba-web', kind: 'alibaba-web', enabled: true, order: 5 },
-        { id: 'seed-qq-transmart', kind: 'qq-transmart', enabled: true, order: 6 },
+        { id: 'seed-volcengine-web', kind: 'volcengine-web', enabled: true, order: 6 },
         { id: 'seed-sogou-web', kind: 'sogou-web', enabled: true, order: 7 },
         { id: 'seed-youdao-web', kind: 'youdao-web', enabled: true, order: 8 },
       ],
     });
     const kinds = clean.engines.map((e) => e.kind);
-    assert.deepEqual(kinds, ['bing-web', 'alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web'], `白名单终态不符：${kinds.join(',')}`);
+    assert.deepEqual(kinds, ['bing-web', 'alibaba-web', 'volcengine-web', 'sogou-web', 'youdao-web'], `白名单终态不符：${kinds.join(',')}`);
     for (const dead of ['d1', 'd2', 'd3', 'd4']) {
       assert.ok(!clean.engines.some((e) => e.id === dead), `死 kind 条目未剔除：${dead}`);
     }
-    assert.deepEqual(clean.engines.map((e) => e.id), ['seed-bing-web', 'seed-alibaba-web', 'seed-qq-transmart', 'seed-sogou-web', 'seed-youdao-web'], '五活 kind 透传丢条目');
+    assert.deepEqual(clean.engines.map((e) => e.id), ['seed-bing-web', 'seed-alibaba-web', 'seed-volcengine-web', 'seed-sogou-web', 'seed-youdao-web'], '五活 kind 透传丢条目');
   });
 
-  check('T-迁-2 seed id 剔除不误伤：seed-google-gtx/seed-baidu-web 条目剔除、seed-youdao-web 保留（V2 重写后协议）、用户自定义 id 条目（活 kind）不受影响', () => {
+  check('T-迁-2 seed id 剔除不误伤：seed-google-gtx/seed-baidu-web 条目剔除、seed-youdao-web 保留（V2 重写后协议）、用户自定义 id 条目（活 kind）启停/kind/相对优先级不受影响（order 绝对值经 D-07 连续归一——2026-12-01 P1 同步）', () => {
     const clean = sanitizeTranslationConfig({
       engines: [
         { id: 'seed-google-gtx', kind: 'google-gtx', enabled: true, order: 0 },
@@ -447,10 +447,14 @@ function main(): void {
     assert.ok(!clean.engines.some((e) => e.id === 'seed-baidu-web'), 'seed-baidu-web 未剔除（W4 清理面）');
     assert.ok(clean.engines.some((e) => e.id === 'seed-youdao-web'), 'seed-youdao-web 被误剔（W2d V2 重写后保留）');
     const custom = clean.engines.find((e) => e.id === 'user-custom');
-    assert.ok(custom && custom.kind === 'bing-web' && custom.enabled === true && custom.order === 9, '用户自定义 id 条目被误伤');
+    assert.ok(custom && custom.kind === 'bing-web' && custom.enabled === true, '用户自定义 id 条目被误伤（kind/启停面）');
+    // D-07 归一：youdao(2)→0、custom(9)→1，缺席四种子按 maxOrder+1 殿后补齐——custom 相对序仍紧随 youdao。
+    const sortedT2 = [...clean.engines].sort((a, b) => a.order - b.order);
+    assert.deepEqual(sortedT2.map((e) => e.id), ['seed-youdao-web', 'user-custom', 'seed-bing-web', 'seed-alibaba-web', 'seed-volcengine-web', 'seed-sogou-web'], `D-07 归一后相对序不符：${sortedT2.map((e) => e.id).join(',')}`);
+    assert.deepEqual(sortedT2.map((e) => e.order), [0, 1, 2, 3, 4, 5], 'order 非连续（D-07 归一面）');
   });
 
-  check('T-迁-3（P1-6 读法 B 钉）存量 google/bing/youdao/baidu 四种子经一次 sanitize 读路径归一恰五引擎：剔除二死种子、bing(1)/youdao(2) 原值保留、alibaba/qq/sogou 补齐 order=3/4/5 递增殿后 → 终序 [bing,youdao,alibaba,qq,sogou] 单调无撞号（与出厂序 [bing,alibaba,qq,sogou,youdao] 是两条不同断言）', () => {
+  check('T-迁-3（P1-6 读法 B 钉 + 裁决 D-07 order 连续归一）存量 google/bing/youdao/baidu 四种子经一次 sanitize 读路径归一恰五引擎：剔除二死种子、alibaba/火山/sogou 按 maxOrder+1 递增殿后补齐 → 再按 order 升序稳定重赋连续 0..n-1 → 终序 [bing,youdao,alibaba,volcengine,sogou] 恰 0..4 无跳号（与出厂序 [bing,alibaba,volcengine,sogou,youdao] 是两条不同断言；用户相对优先级 100% 不变）', () => {
     const legacy = sanitizeTranslationConfig({
       engines: [
         { id: 'seed-google-gtx', kind: 'google-gtx', enabled: true, order: 0 },
@@ -464,22 +468,20 @@ function main(): void {
     assert.ok(!legacy.engines.some((e) => e.id === 'seed-baidu-web'), 'seed-baidu-web 残留');
     const bing = legacy.engines.find((e) => e.id === 'seed-bing-web');
     const youdao = legacy.engines.find((e) => e.id === 'seed-youdao-web');
-    assert.ok(bing && bing.order === 1 && bing.enabled === true, `在场条目 order/启停被补齐覆盖：bing.order=${String(bing?.order)}`);
-    assert.ok(youdao && youdao.order === 2 && youdao.enabled === true, `在场条目 order/启停被补齐覆盖：youdao.order=${String(youdao?.order)}`);
+    // D-07 归一：bing(1)→0、youdao(2)→1（相对序 bing 先于 youdao 100% 不变；绝对值经连续重赋——2026-12-01 P1 同步）。
+    assert.ok(bing && bing.order === 0 && bing.enabled === true, `在场条目 order/启停被补齐覆盖：bing.order=${String(bing?.order)}`);
+    assert.ok(youdao && youdao.order === 1 && youdao.enabled === true, `在场条目 order/启停被补齐覆盖：youdao.order=${String(youdao?.order)}`);
     const alibaba = legacy.engines.find((e) => e.id === 'seed-alibaba-web');
-    const qq = legacy.engines.find((e) => e.id === 'seed-qq-transmart');
+    const volc = legacy.engines.find((e) => e.id === 'seed-volcengine-web');
     const sogou = legacy.engines.find((e) => e.id === 'seed-sogou-web');
-    assert.ok(alibaba && alibaba.order === 3, `补齐 alibaba order ≠ 3（在场最大+1 递增殿后）：${String(alibaba?.order)}`);
-    assert.ok(qq && qq.order === 4, `补齐 qq order ≠ 4：${String(qq?.order)}`);
-    assert.ok(sogou && sogou.order === 5, `补齐 sogou order ≠ 5：${String(sogou?.order)}`);
-    // 终序（按 order 升序读回）= [bing, youdao, alibaba, qq, sogou]，order 单调无撞号。
+    assert.ok(alibaba && alibaba.order === 2, `补齐 alibaba 归一后 order ≠ 2：${String(alibaba?.order)}`);
+    assert.ok(volc && volc.order === 3, `补齐 volcengine 归一后 order ≠ 3：${String(volc?.order)}`);
+    assert.ok(sogou && sogou.order === 4, `补齐 sogou 归一后 order ≠ 4：${String(sogou?.order)}`);
+    // 终序（按 order 升序读回）= [bing, youdao, alibaba, volcengine, sogou]，D-07 连续归一 0..4。
     const sorted = [...legacy.engines].sort((a, b) => a.order - b.order);
-    assert.deepEqual(sorted.map((e) => e.kind), ['bing-web', 'youdao-web', 'alibaba-web', 'qq-transmart', 'sogou-web'], `补齐终序不符：${sorted.map((e) => `${e.kind}(${e.order})`).join(',')}`);
+    assert.deepEqual(sorted.map((e) => e.kind), ['bing-web', 'youdao-web', 'alibaba-web', 'volcengine-web', 'sogou-web'], `补齐终序不符：${sorted.map((e) => `${e.kind}(${e.order})`).join(',')}`);
     const orders = sorted.map((e) => e.order);
-    assert.equal(new Set(orders).size, orders.length, 'order 撞号');
-    for (let i = 1; i < orders.length; i++) {
-      assert.ok((orders[i] as number) > (orders[i - 1] as number), 'order 非单调递增');
-    }
+    assert.deepEqual(orders, [0, 1, 2, 3, 4], `order 非连续 0..4（D-07 归一面）：${orders.join(',')}`);
   });
 
   check('T-迁-4 补齐不覆盖在场条目：enabled:false 的在场规范种子启停/order 原样保留、完全缺席的种子照常补齐（缺 id 才补）', () => {
@@ -491,37 +493,46 @@ function main(): void {
     });
     const bing = clean.engines.find((e) => e.id === 'seed-bing-web');
     const alibaba = clean.engines.find((e) => e.id === 'seed-alibaba-web');
-    assert.ok(bing && bing.enabled === false && bing.order === 7, '用户显式禁用的在场种子被补齐覆盖');
-    assert.ok(alibaba && alibaba.order === 5, '在场条目 order 被补齐重写');
-    // 缺 id 才补：qq/sogou/youdao 三种子缺席 → 补齐 order=在场最大(7)+1 递增。
-    for (const [id, expect] of [['seed-qq-transmart', 8], ['seed-sogou-web', 9], ['seed-youdao-web', 10]] as const) {
+    assert.ok(bing && bing.enabled === false, '用户显式禁用的在场种子被补齐覆盖（启停面）');
+    // D-07 归一：alibaba(5)→0、bing(7)→1（相对序 alibaba 先于 bing 100% 不变；绝对值连续重赋——2026-12-01 P1 同步）。
+    assert.ok(alibaba && alibaba.order === 0 && bing && bing.order === 1, `D-07 归一后 order 不符：alibaba=${String(alibaba?.order)}/bing=${String(bing?.order)}`);
+    // 缺 id 才补：火山/sogou/youdao 三种子缺席 → 按 maxOrder(7)+1 递增殿后补齐，再经 D-07 连续归一 → 2/3/4（相对殿后序不变，2026-12-01 P1 同步）。
+    for (const [id, expect] of [['seed-volcengine-web', 2], ['seed-sogou-web', 3], ['seed-youdao-web', 4]] as const) {
       const e = clean.engines.find((x) => x.id === id);
-      assert.ok(e && e.order === expect, `缺席种子 ${id} 未按在场最大+1 递增补齐（期望 order=${expect}）：${String(e?.order)}`);
+      assert.ok(e && e.order === expect, `缺席种子 ${id} 归一后 order ≠ ${expect}（补齐殿后 + D-07 连续归一）：${String(e?.order)}`);
     }
     assert.equal(clean.engines.length, 5, '补齐后恰五条');
   });
 
-  check('T-迁-6（P1-5）endpoint 剥离：alibaba/qq/sogou/youdao 四 kind 的 endpoint 一律剥离（含存量 youdao V1 脏值）、bing-web endpoint 保留（endpoint 输入收窄 bing-web 一行的数据面）', () => {
+  check('T-迁-6（P1-5；2026-12-01 P2 全量回撤改写）endpoint 剥离：全部 5 kind（含 bing-web）的 endpoint 一律剥离（含存量 youdao V1 / 停服腾讯引擎 / bing 域名脏值——5 引擎固定官方域，配置条目 endpoint 无任何语义）、产出条目零 endpoint 键', () => {
     const clean = sanitizeTranslationConfig({
       engines: [
         { id: 'seed-bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: 'mirror.bing.example' },
         { id: 'a', kind: 'alibaba-web', enabled: true, order: 1, endpoint: 'https://alibaba.dirty.example/api' },
-        { id: 'q', kind: 'qq-transmart', enabled: true, order: 2, endpoint: 'https://qq.dirty.example/api/imt' },
+        { id: 'v', kind: 'volcengine-web', enabled: true, order: 2, endpoint: 'https://volc.dirty.example/crx/translate/v1/' },
         { id: 's', kind: 'sogou-web', enabled: true, order: 3, endpoint: 'https://sogou.dirty.example/api' },
         { id: 'y', kind: 'youdao-web', enabled: true, order: 4, endpoint: 'https://fanyi.youdao.com/translate_o?client=desktop&oldsign=1' },
       ],
     });
+    // P2 翻转：bing-web 同样剥离（原「唯一可配端点保留」断言随 bing 输入框拆除删除）。
     const bing = clean.engines.find((e) => e.id === 'seed-bing-web');
-    assert.ok(bing && bing.endpoint === 'mirror.bing.example', `bing-web endpoint 被误剥（唯一可配端点面）：${String(bing?.endpoint)}`);
-    for (const id of ['a', 'q', 's', 'y']) {
+    assert.ok(bing && !('endpoint' in bing), `bing-web endpoint 未剥离（P2 全量回撤——5 引擎固定官方域）：${JSON.stringify(bing)}`);
+    assert.equal(bing.enabled, true, 'bing-web 剥离 endpoint 时误禁引擎');
+    for (const id of ['a', 'v', 's', 'y']) {
       const e = clean.engines.find((x) => x.id === id);
       assert.ok(e && !('endpoint' in e), `${id} endpoint 未剥离（该 kind 不消费 endpoint，存量脏值必须清）`);
     }
-    // 空/纯空白 endpoint 对 bing-web 的既有兜底不变（trim 空值不产出键）。
+    // 空/纯空白/非串 endpoint 既有兜底不变（不产出键、不报错不误禁）。
     const blank = sanitizeTranslationConfig({
       engines: [{ id: 'seed-bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: '   ' }],
     });
     assert.ok(blank.engines[0] && !('endpoint' in (blank.engines[0] as object)), '纯空白 endpoint 不得产出键（既有兜底回退）');
+    const nonString = sanitizeTranslationConfig({
+      engines: [{ id: 'seed-bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: 42 as unknown as string }],
+    });
+    assert.ok(nonString.engines[0] && !('endpoint' in (nonString.engines[0] as object)), '非字符串 endpoint 不得产出键');
+    // 幂等：剥离形态再读形态一致。
+    assert.deepEqual(sanitizeTranslationConfig(clean), clean, 'sanitize 非幂等（剥离后重复读取漂移）');
   });
 
   // RB-CORE-T-净-5（P1B-T9 翻转，2026-11-22 扩容批次 p8/W4 P1-B 代理面回撤 + 出卷清单 T-迁-7）：

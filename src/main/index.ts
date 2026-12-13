@@ -11,7 +11,8 @@ import { syncWebAccessServer, stopWebAccessServer } from './modules/web-access/w
 import { initAppUpdater, scheduleStartupUpdateCheck } from './modules/app-updater';
 import { initBridge, stopBridge } from './modules/bridge/init';
 import { detectCli } from './modules/cli-detector';
-import { ensureProviderMigration, migrateLegacyContextWindowOverridesToProfiles, getConfig, onConfigSaved } from './modules/config-manager';
+import { ensureProviderMigration, migrateLegacyContextWindowOverridesToProfiles, getConfig, getProviderModelSources, onConfigSaved } from './modules/config-manager';
+import { resolveSessionModel } from '../shared/session-model';
 import { killAllProcesses, runGlobalCommandProbe, cancelGlobalCommandProbe, cancelAllCommandProbes, cancelAllPostTurnProbes, effectiveUserHome } from './modules/sdk-backend';
 import { startCommandSourceWatcher, stopCommandSourceWatcher } from './modules/command-source-watcher';
 // E2（2026-11-15 eight-issues）：MCP 配置外部变更 watcher + 快照预热 + 失效信号广播。
@@ -21,6 +22,7 @@ import { broadcastMcpSnapshotInvalidated, warmMcpSnapshot } from './modules/mcp/
 import { listRecentAndSessionProjectDirs } from './modules/project-dir-set';
 import { normalizeDirKey } from '../shared/project-skills';
 import * as taskRepo from './database/repositories/task-repo';
+import * as sessionRepo from './database/repositories/session-repo';
 import { logger } from './utils/logger';
 import {
   WINDOW_DEFAULT_WIDTH,
@@ -343,6 +345,24 @@ app.whenReady().then(async () => {
     // legacy 按别名上下文窗口覆盖 → 供应商库模型条目（必须在 ensureProviderMigration 之后：
     // 供应商档案迁移先建好 defaultModel 档案，窗口迁移才能移植值进去）。
     migrateLegacyContextWindowOverridesToProfiles();
+
+    // P3（五项增强 2026-12-01）存量老会话模型存档一次性幂等补钉：紧随两迁移之后——
+    // 必须在 ensureProviderMigration 后（单供应商老配置已迁入 providerProfiles 才解析得出
+    // 有效 providerId）。查 provider_override/model_override 任一 NULL 的行，按
+    // resolveSessionModel（会话存档半边保留 > 全局默认 > 库首）解析非空双值即补钉，
+    // 不改 updated_at；已有完整存档与重复启动零命中（幂等）。供应商库为空时解析 null 跳过。
+    {
+      const config = getConfig();
+      const backfilled = sessionRepo.backfillLegacySessionModelOverrides((row) => {
+        const resolved = resolveSessionModel(
+          { providerOverride: row.providerOverride, modelOverride: row.modelOverride },
+          { providerId: config.lastUsedProviderId, modelId: config.lastUsedModelId },
+          getProviderModelSources(),
+        );
+        return { providerId: resolved.provider?.id ?? null, modelId: resolved.modelId };
+      });
+      logger.info(`[startup] backfillLegacySessionModelOverrides: ${backfilled} 行存量 NULL 存档已补钉`);
+    }
 
     // Reset any tasks that were running when app was closed
     // (since their processes died with the app)

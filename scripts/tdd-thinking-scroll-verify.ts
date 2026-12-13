@@ -212,7 +212,9 @@ check('C10 props 不变：五项 props 签名字符串原样存在（+2026-11-19
   // messageId?，供译文 target { kind:'thinking'; messageId } 接线（01-实现细节.md §5.4、
   // ThinkingBlock.vue:62 消费）——原五项 props 逐字保留于签名内，本钉升级为六项签名逐字冻结，
   // 「thinking-scroll 批次 props 不漂移」语义不变（同步申报：A1-8 border-strong 同款先例）。
-  const sig = '{ content: string; streaming?: boolean; sealed?: boolean; defaultOpen?: boolean; exportMode?: boolean; messageId?: string }';
+  // P6（2026-12-01 五项增强）增第 7 项可选 prop interrupted?（thinking:interrupted 归类标识）——
+  // 原六项逐字保留，语义不变（同步申报：messageId 增项同款先例）。
+  const sig = '{ content: string; streaming?: boolean; sealed?: boolean; defaultOpen?: boolean; exportMode?: boolean; messageId?: string; interrupted?: boolean }';
   assert.ok(src.includes(sig), 'props 签名与原契约不一致');
 });
 

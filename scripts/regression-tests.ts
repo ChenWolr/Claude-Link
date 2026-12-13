@@ -679,15 +679,30 @@ async function testAttachmentPromptBuilderContracts(): Promise<void> {
       assert.ok(chatSendStart >= 0, '须注册 CHAT_SEND');
       // hb12-P2-2 最小同步：CHAT_SEND 的 exit 兜底插入已知终态让位分支（~200B），函数体变长，
       // 断言窗口 4500→6000（断言语义不变：仍要求 promote 位于 spawn 之后的顺序不变量）。
-      const chatSendBody = ipcHandlers.slice(chatSendStart, chatSendStart + 6000);
+      // P5 最小同步（2026-12-01 五项增强）：CHAT_SEND 头部新增后台驻留复用块（~3.5KB，兼容复用/
+      // setModel / BACKGROUND_RESTART_REQUIRED 确认链），窗口 6000→15000；驻留复用块含自身的
+      // createMessageWithAttachments（驻留 push 路径），首个 idxCreate 命中驻留块——顺序断言改按
+      // 「常规 spawn 路径锚点 spawnForChat(sessionId」前的最后一个 createMessageWithAttachments
+      // 语义（round-002 B4 恢复顺序强断言）：prepare < 落库 < spawn < promote 四点顺序；
+      // 常规路径最终落库锚 = spawnForChat(sessionId 之前最后一个 createMessageWithAttachments
+      // （lastIndexOf on slice(0, idxSpawn)），跳过驻留复用块内更早的落库点；同时保留 ≥2 处
+      // 落库点断言兼容驻留路径。
+      // B5 最小同步（2026-12-03 R1-P0-01）：CHAT_SEND 头部新增 sdkMessageUuid 无条件落库 +
+      // userMessageUuid 透传（~7KB），窗口 15000→22000；断言语义不变：仍要求
+      // prepare < 落库 < spawn < promote 顺序不变量。
+      const chatSendBody = ipcHandlers.slice(chatSendStart, chatSendStart + 22000);
       const idxActive = chatSendBody.indexOf('getActiveProcess(sessionId)');
       const idxPrepare = chatSendBody.indexOf('prepareAttachmentPrompt');
-      const idxCreate = chatSendBody.indexOf('createMessageWithAttachments');
       const idxSpawn = chatSendBody.indexOf('spawnForChat(sessionId');
       const idxPromote = chatSendBody.indexOf("markAttachmentsStatus(prepared.attachmentIds, 'message')");
       assert.ok(idxActive >= 0 && idxPrepare > idxActive, 'prepare 须在 active 检查之后');
-      assert.ok(idxCreate > idxPrepare, '落库须在 prepare 之后');
-      assert.ok(idxSpawn > idxCreate, 'spawn 须在落库之后');
+      assert.ok(
+        (chatSendBody.match(/createMessageWithAttachments/g) ?? []).length >= 2,
+        '落库点须 ≥2 处（常规 CHAT_SEND 路径 + P5 驻留复用路径）',
+      );
+      const idxCreate = chatSendBody.slice(0, idxSpawn).lastIndexOf('createMessageWithAttachments');
+      assert.ok(idxPrepare >= 0 && idxCreate > idxPrepare, '常规路径最终落库须在 prepare 之后');
+      assert.ok(idxSpawn > idxCreate, 'spawn 须在常规路径落库之后');
       assert.ok(idxPromote > idxSpawn, '升格 message 须在 spawn/send 成功之后');
 
       assert.ok(messageRepo.includes('promoteAttachments'), 'message-repo 须支持 promoteAttachments');
@@ -707,7 +722,9 @@ async function testAttachmentPromptBuilderContracts(): Promise<void> {
       assert.ok(ipcHandlers.includes("killProcess(sessionId, 'session_cleanup')"), 'CHAT_SEND 启动链同步失败须清理 entry');
       assert.ok(ipcHandlers.includes('spawned'), 'CHAT_SEND 须记录 spawn 是否已占坑');
       assert.ok(/if \(type === 'result'\)[\s\S]*?deleteEntry\(sessionId, entry\);[\s\S]*?emitExit\(0\);[\s\S]*?return;/.test(sdkBackend), 'result 终态须先释放 entry 再通知退出');
-      assert.ok(/if \(isCurrentEntry\(sessionId, entry\) && !gotResult\)[\s\S]*?deleteEntry\(sessionId, entry\);[\s\S]*?emitExit/.test(sdkBackend), '流末合成终态须先释放 entry 再通知退出');
+      // B3 最小同步（2026-12-03 R1-P1-03）：runQuery 闭包 gotResult 提升为 entry 字段，守卫字面随字段形同步；
+      // 断言语义不变：仍要求无 result 守卫 → 先释放 entry → 再通知退出。
+      assert.ok(/if \(isCurrentEntry\(sessionId, entry\) && entry\.gotResult !== true\)[\s\S]*?deleteEntry\(sessionId, entry\);[\s\S]*?emitExit/.test(sdkBackend), '流末合成终态须先释放 entry 再通知退出');
       assert.ok(sdkBackend.includes('let exitEmitted = false'), 'SDK query exit 回调须幂等');
       // 队列语义 v3：出队执行体改名 popExecute；spawn/prepare 失败 → settle 'failed' + 熔断（不再回队）。
       assert.ok(/async function popExecute\(/.test(taskQueue), '队列出队执行体须为 async popExecute');
@@ -950,7 +967,11 @@ function testAttachmentTask7AContracts(): void {
   assert.ok(/stageAttachmentPaths[\s\S]{0,200}PickAttachmentsResult/.test(ipcHandlers), 'stageAttachmentPaths 提取函数须返回逐项结果');
   assert.ok(ipcHandlers.includes('errors.push({ filename,'), 'handler 须逐项收集失败原因');
   // T4 自绘改造：选择器调起移入函数体（窗口随 picker 前置代码加宽 600→900）。
-  const pickBlock = chatPage.slice(chatPage.indexOf('onPickAttachments'), chatPage.indexOf('onPickAttachments') + 900);
+  // B5 最小同步（2026-12-03 R1-P1-01/R1-P2-12）：onPickAttachments 函数体前置段新增
+  // targetScopeKey/drifted 守卫与 attachmentStagingCount 包裹（注释亦新增 onPickAttachments
+  // 字样抢占 indexOf 首锚），锚点精化为 'async function onPickAttachments' + 窗口 900→2200；
+  // 断言语义不变：仍要求解构 attachments/errors + 部分失败集中提示 showNotice。
+  const pickBlock = chatPage.slice(chatPage.indexOf('async function onPickAttachments'), chatPage.indexOf('async function onPickAttachments') + 2200);
   assert.ok(pickBlock.includes('attachments') && pickBlock.includes('errors'), 'ChatPage 须解构 attachments/errors');
   assert.ok(pickBlock.includes('showNotice'), '部分失败须集中提示');
 
@@ -1009,7 +1030,16 @@ function testAttachmentTask7BContracts(): void {
   assert.ok(engine.includes('getMessagesByTask'), '须按 parent_task_id 查已有 user message 实现幂等');
   assert.ok(/spawnForTask\([\s\S]*prepared\.prompt/.test(engine), 'popExecute 须把 prepared.prompt 传给 spawnForTask');
   assert.ok(engine.includes('prepared.additionalDirectories'), 'popExecute 须透传 additionalDirectories');
-  assert.ok(/const executionGeneration = generation[\s\S]*child\.on\('exit'[\s\S]*isQueueGenerationActive\(sessionId, executionGeneration\)/.test(engine), '旧 child exit 不得覆盖新执行状态（代际守卫）');
+  // A-1 round-002 最小同步：popExecute 内 exit 兜底块已抽取为 attachQueueExitFallback（R2-BE-P2-03，
+  // 原块原样内聚）——原整文件三段顺序正则改为两钉组合，钉住同一生产语义（代际守卫/exit 兜底闸/
+  // noteTurnOutcome 分类缺一不可）：①兜底函数体含四要素；②popExecute 保留代际快照与调用传参。
+  const exitFallbackBody = /function attachQueueExitFallback\([\s\S]*?\n\}/.exec(engine)?.[0] ?? '';
+  assert.ok(exitFallbackBody.includes("child.on('exit'"), '旧 child exit 不得覆盖新执行状态（代际守卫）');
+  assert.ok(exitFallbackBody.includes('isQueueGenerationActive(sessionId, executionGeneration)'), '旧 child exit 不得覆盖新执行状态（代际守卫）');
+  assert.ok(exitFallbackBody.includes('state.currentTaskId !== task.id'), '旧 child exit 不得覆盖新执行状态（代际守卫）');
+  assert.ok(exitFallbackBody.includes("noteTurnOutcome(sessionId, code === 0 ? 'success' : 'error', mainWindow)"), '旧 child exit 不得覆盖新执行状态（代际守卫）');
+  assert.ok(/async function popExecute\([\s\S]*const executionGeneration = generation/.test(engine), '旧 child exit 不得覆盖新执行状态（代际守卫）');
+  assert.ok(/async function popExecute\([\s\S]*attachQueueExitFallback\(child, sessionId, state, task, executionGeneration, mainWindow\)/.test(engine), '旧 child exit 不得覆盖新执行状态（代际守卫）');
   assert.ok(engine.includes('user_message_created'), '引擎创建 user message 后须 emit user_message_created 事件');
 
   // 4) resume 统一：resolveCliSessionId（内存优先 + DB fallback）
@@ -1554,7 +1584,7 @@ function testMigrationsHandlePartiallyAppliedContextColumns(): void {
   };
 
   assert.doesNotThrow(() => runMigrations(db as never));
-  assert.equal(schemaVersion, 16); // V16（turn_file_git_baselines 首改 git 基线）落地后同步
+  assert.equal(schemaVersion, 17); // V17（P7 消息 SDK uuid + 提交配置快照列，2026-12-01 五项增强）落地后同步
   assert.ok(sessionColumns.has('provider_override'), 'V8：迁移后须补 provider_override 列');
   assert.ok(sessionColumns.has('last_context_tokens'));
   assert.ok(sessionColumns.has('last_context_updated_at'));
@@ -1618,7 +1648,7 @@ function testAttachmentMigrationsCreateTablesAndAreIdempotent(): void {
   };
 
   assert.doesNotThrow(() => runMigrations(db as never));
-  assert.equal(schemaVersion, 16, '迁移后 schema version 须升到当前（V16 turn_file_git_baselines 落地后=16）');
+  assert.equal(schemaVersion, 17, '迁移后 schema version 须升到当前（V17 P7 消息 SDK uuid + 提交配置快照列落地后=17）');
   assert.ok(sessionsColumns.has('provider_override'), 'V8：老库迁移须补 provider_override 列');
   assert.ok(allExecSql.some((sql) => sql.includes('model_override = NULL')), 'V8：须执行 model_override 别名清洗 SQL');
   assert.ok(createdTables.has('attachments'), '须建 attachments 表');
@@ -1774,7 +1804,11 @@ function testPermissionPromptIntegration(): void {
   assert.ok(ipcHandlers.includes('sendMessage(sessionId, prepared.prompt)'), 'CHAT_SEND 须用原样 prepared.prompt，不得翻译命令文本');
   assert.ok(/async function runQuery\([\s\S]*?prompt: SdkPrompt/.test(sdkBackend), 'runQuery 须接收原始 prompt（命令与普通消息同一入口）');
   assert.ok(
-    sdkBackend.includes('toStreamingPrompt(prompt)') && !/startSdkQuery\(prompt,/.test(sdkBackend),
+    // round-001 B7 批撞钉最小同步（编排器裁定）：R1-P0-01（B5 批）给 toStreamingPrompt 增加第二参
+    // clientUuid（opts.userMessageUuid 透传，全入口 sdk_message_uuid 与 SDKUserMessage.uuid 同源），
+    // 本钉同步钉住 uuid 透传契约新字面——同时钉「经 toStreamingPrompt 包装」与「第二参为
+    // userMessageUuid」两点（相对旧单参钉收紧非放松）。
+    sdkBackend.includes('toStreamingPrompt(prompt, opts.userMessageUuid)') && !/startSdkQuery\(prompt,/.test(sdkBackend),
     'runQuery 须把原始 prompt 经 toStreamingPrompt 包装后传给 SDK query（streaming input，无中间翻译）',
   );
   assert.ok(!sdkBackend.includes('translateSlashCommand') && !sdkBackend.includes('commandToPrompt'), '不得存在命令 prompt 翻译器（绕过 SDK 的近似实现）');
@@ -3681,7 +3715,10 @@ function testFinishKillLateArrivalContracts(): void {
   assert.ok(/wasCurrent && \(reason === 'user' \|\| reason === 'watchdog'\)/.test(region), 'aborted 终态补发须以 wasCurrent 为门（回合已自然收尾时不得再叠加 aborted）');
   // 窗口 700→1300（A13/D11-F6 5db45f7 最小同步）：gate 与探针间插入 watchdog 挂账兑现
   //（A13 修复行，~400 字符），断言语义不变（探针仍以 wasCurrent 为门）。
-  assert.ok(/wasCurrent && \(reason === 'user' \|\| reason === 'watchdog'\)[\s\S]{0,1300}schedulePostTurnProbe\(sessionId, mainWindow, entry\.queryInstance/.test(region), 'finishKill 探针调度须以 wasCurrent 为门（新回合在途时旧代际探针作废）');
+  // 窗口 1300→2200（2026-12-03 round-001 B4/B5/B6 批最小同步）：gate 与探针间再插入
+  // watchdogErrorPending 兑现 + settleOrphanedBackgroundTasks 收口块（实测 gap=1400），
+  // 断言语义不变（探针仍以 wasCurrent 为门）。
+  assert.ok(/wasCurrent && \(reason === 'user' \|\| reason === 'watchdog'\)[\s\S]{0,2200}schedulePostTurnProbe\(sessionId, mainWindow, entry\.queryInstance/.test(region), 'finishKill 探针调度须以 wasCurrent 为门（新回合在途时旧代际探针作废）');
   assert.ok(/abortEntry\(entry\);/.test(region), 'abortEntry 保持无条件（entry 级、幂等，迟到时杀掉旧回合残留 CLI 仍正确）');
 }
 

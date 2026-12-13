@@ -65,6 +65,14 @@ import { strict as assert } from 'node:assert';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_THEME_PALETTE_ID, FONT_SCALE_SIZES, THEME_PALETTES } from '../src/shared/constants';
+// pinia 行为面（G1-09b）走顶部静态 import——tsx 下动态 import('pinia') 可能解析到独立模块实例，
+// setActivePinia 对 store 所在实例不生效（先例 tdd-a4-bg-subagent-frontend-verify.ts 头注同款坑）。
+import { createPinia, setActivePinia } from 'pinia';
+// config-store 同走顶部静态 import（tsx ESM 动态 import 实例分裂规避——先例 tdd-a4 同款坑）。
+import { useConfigStore } from '../src/renderer/stores/config-store';
+// IR1-P3-06（Round 1 P3）：可编辑字段清单断言改为运行态 import——源码文本 includes 对注释掉的
+// 字段行照样命中，必须直接读数组成员才能防注释欺骗。
+import { CONFIG_PERSISTED_FIELDS } from '../src/shared/config-editable-fields';
 
 const repoRoot = join(__dirname, '..');
 // 读取统一折叠 CRLF→LF：G1 含跨行模板块与 CSS 块切片断言，折叠后对行尾不敏感。
@@ -125,15 +133,20 @@ function cssBlock(src: string, selector: string): string {
 
 let pass = 0;
 let fail = 0;
-function check(name: string, fn: () => void): void {
-  try {
-    fn();
-    pass += 1;
-    console.log(`  ✅ ${name}`);
-  } catch (e) {
-    fail += 1;
-    console.log(`  ❌ ${name} — ${e instanceof Error ? e.message : String(e)}`);
-  }
+// round-004 G1：check 串行 promise 链——async check（G1-09b/c pinia 行为面）完成后再跑下一
+// 个 check，末尾 process.exit 前全链已收敛（防 async 检查被同步 exit 截断假绿/假红）。
+let checkChain: Promise<void> = Promise.resolve();
+function check(name: string, fn: () => void | Promise<void>): void {
+  checkChain = checkChain.then(async () => {
+    try {
+      await fn();
+      pass += 1;
+      console.log(`  ✅ ${name}`);
+    } catch (e) {
+      fail += 1;
+      console.log(`  ❌ ${name} — ${e instanceof Error ? e.message : String(e)}`);
+    }
+  });
 }
 
 console.log('\n=== G 配置页核心契约（G1 小节）===\n');
@@ -312,6 +325,237 @@ check('G1-07 ConfigPage 全部 infinite 动画选择器均有 prefers-reduced-mo
   assert.strictEqual(missing.length, 0, `infinite 动画选择器缺 reduced-motion 停转覆盖：${missing.join(', ')}`);
 });
 
+console.log('\n── G1-09 装载期编辑保护（round-004 G1，R3-P2-01：loadConfig 慢回包不覆写在飞编辑）──');
+// stripComments：行注释与块注释剥离（防「代码被注释掉但字面仍在」的假绿——round-003 F2 突变
+// 自证失效教训：includes 匹配对注释内容照样命中）。字符串字面量整段保留（防字符串内 // 被误剥）。
+function stripComments(src: string): string {
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === '/' && next === '/') {
+      const end = src.indexOf('\n', i);
+      i = end === -1 ? n : end;
+    } else if (ch === '/' && next === '*') {
+      const end = src.indexOf('*/', i + 2);
+      i = end === -1 ? n : end + 2;
+    } else if (ch === "'" || ch === '"' || ch === '`') {
+      out += ch;
+      i++;
+      while (i < n && src[i] !== ch) {
+        if (src[i] === '\\' && i + 1 < n) { out += src[i] + src[i + 1]; i += 2; continue; }
+        out += src[i];
+        i++;
+      }
+      if (i < n) { out += src[i]; i++; }
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
+check('G1-09a config-store loadConfig 在飞编辑保护：before 留底 + mergePreservedEdits 合并 + 返回 preservedFields（剥注释后匹配）', () => {
+  const stripped = stripComments(configStore);
+  const blk = stripped.slice(stripped.indexOf('async loadConfig()'), stripped.indexOf('async loadStorageInfo()'));
+  assert.ok(blk.includes('const before = JSON.parse(JSON.stringify(this.config))'), 'loadConfig 缺请求前序列化留底 before（慢回包覆写在飞编辑的根因未堵）');
+  assert.ok(blk.includes('const merged = mergePreservedEdits(before, this.config, loaded)'), 'loadConfig 缺 mergePreservedEdits 合并（回包无条件整对象赋值回归）');
+  assert.ok(blk.includes('this.config = merged.config'), '回包赋值未改为 merged.config（保护链断裂）');
+  assert.ok(blk.includes('return merged.preservedFields'), 'loadConfig 未返回 preservedFields（页面收口无从感知保留集）');
+  assert.ok(!/this\.config\s*=\s*await window\.claudeLink\.getConfig\(\)/.test(blk), 'loadConfig 仍存在回包无条件整对象赋值（R3-P2-01 根因回归）');
+  // IR1-P3-01（Round 1 P3）：单调递增请求序号代际守卫——每次请求前 ++ 取号，回包处理前校验
+  // 「本回包取号 === 当前最新号」，过期回包（早发晚回）整体丢弃。取号形态允许模块级 let 计数
+  // 或 store state 字段两种等价写法（纯行为由 G1-09e 独立钉死），但 ++ 必须发生在 getConfig
+  // 之前、守卫必须在回包之后 / merge 之前（剥注释后匹配）。
+  const reqRe = /const (\w+) = \+\+(?:this\.\w+|\w+);/;
+  const reqM = reqRe.exec(blk);
+  assert.ok(reqM, 'loadConfig 缺 ++ 取号（单调请求序号发起点）');
+  const seqVar = reqM![1];
+  const guardRe = new RegExp(`if \\(${seqVar} !== (?:this\\.\\w+|\\w+)\\) return \\[\\];`);
+  const guardM = guardRe.exec(blk);
+  assert.ok(guardM, `loadConfig 回包前缺「${seqVar} !== 最新序号 → 丢弃（return []）」代际守卫（早发晚回污染 config）`);
+  // 模块级 let 计数形态：确认 ++ 的计数源在 loadConfig 外有 let 声明（防止取一个恒为局部的伪计数）。
+  const seqSource = reqM![0].slice(reqM![0].indexOf('++') + 2).replace(/;$/, '');
+  if (!seqSource.startsWith('this.')) {
+    assert.ok(new RegExp(`let ${seqSource} = 0;`).test(configStore), `++ 计数源 ${seqSource} 缺模块级 let 声明（伪计数）`);
+  }
+  const reqAt = blk.search(reqRe);
+  const guardAt = blk.search(guardRe);
+  const respAt = blk.indexOf('window.claudeLink.getConfig()');
+  const mergeAt = blk.indexOf('mergePreservedEdits(');
+  assert.ok(reqAt !== -1 && guardAt !== -1 && respAt > reqAt && guardAt > respAt && mergeAt > guardAt, 'loadConfig 代际守卫顺序错误（须：++ 取号 → 发起 getConfig → 回包后 merge 前校验序号）');
+});
+check('G1-09e 行为：loadConfig 并发乱序回包丢弃旧代际（真实 useConfigStore + 受控 Promise 替身，IR1-P3-01）', async () => {
+  // 两次 loadConfig 交叠：请求 1 先发、请求 2 后发；回包按 2→1 乱序到达。断言旧回包（1）被
+  // 整体丢弃：不覆盖 config、不参与 preserved 合并、不触发任何快照联动（loadingConfig 也不被
+  // 旧回包的 finally 提前清掉——由最后一个 settle 负责）；另覆盖 catch 路径不破坏序号语义。
+  setActivePinia(createPinia());
+  type AnyRec = Record<string, unknown>;
+  const base: AnyRec = { provider: 'anthropic', defaultModel: 'model-a', permissionMode: 'default', maxTurns: 200 };
+  const reply1: AnyRec = { ...base, defaultModel: 'reply-1', permissionMode: 'plan', maxTurns: 101 };
+  const reply2: AnyRec = { ...base, defaultModel: 'reply-2', permissionMode: 'bypassPermissions', maxTurns: 102 };
+  const g = globalThis as unknown as { window: Record<string, unknown> | undefined };
+  const pendings: Array<{ resolve: (v: AnyRec) => void; reject: (e: Error) => void }> = [];
+  const fakeApi: Record<string, unknown> = {
+    getConfig: () => new Promise<AnyRec>((resolve, reject) => { pendings.push({ resolve, reject }); }),
+  };
+  const prevWindow = g.window;
+  g.window = { claudeLink: fakeApi };
+  try {
+    const store = useConfigStore();
+    store.config = JSON.parse(JSON.stringify(base)) as typeof store.config;
+    const p1 = store.loadConfig();
+    const p2 = store.loadConfig();
+    assert.strictEqual(pendings.length, 2, '两次 loadConfig 未各发起一次 getConfig');
+    assert.strictEqual(store.loadingConfig, true, '两次请求在飞时 loadingConfig 必须为 true');
+    // 乱序回包：先发的请求 1（过期）先回，后发的请求 2 仍在飞。
+    pendings[0].resolve(reply1);
+    const r1 = await p1;
+    assert.deepEqual(r1, [], '过期回包 preservedFields 必须为空（不得参与 preserved 合并）');
+    assert.strictEqual(store.loadingConfig, true, '过期回包先结束时不得清除 loadingConfig（最新请求仍在飞）');
+    assert.strictEqual(store.config.defaultModel, 'model-a', '过期回包覆盖了尚未回包的初始 config（代际守卫失效）');
+    // 后发的请求 2 最后回：整体采纳并清 loading。
+    pendings[1].resolve(reply2);
+    const r2 = await p2;
+    assert.deepEqual(r2, [], '最新回包 preservedFields 应为空（对照组：无在飞编辑）');
+    assert.strictEqual(store.config.defaultModel, 'reply-2', '最新回包未被采纳（新回包路径须与现逻辑一致）');
+    assert.strictEqual(store.config.maxTurns, 102, '最新回包未整体采纳');
+    assert.strictEqual(store.config.permissionMode, 'bypassPermissions', '过期回包覆盖了最新 config（代际守卫失效）');
+    assert.strictEqual(store.loadingConfig, false, '最新请求 resolve 后必须清除 loadingConfig');
+    // catch 路径不破坏序号语义：请求 3 在飞期间发请求 4；请求 3 抛错被吞，
+    // 请求 4 正常回包须被采纳，其后迟到的请求 3 不得影响任何状态。
+    store.config = JSON.parse(JSON.stringify(base)) as typeof store.config;
+    const p3 = store.loadConfig();
+    const p4 = store.loadConfig();
+    assert.strictEqual(pendings.length, 4, 'catch 对照组发起次数异常');
+    assert.strictEqual(store.loadingConfig, true, '请求 3/4 在飞时 loadingConfig 必须为 true');
+    pendings[2].reject(new Error('stale failure'));
+    const r3 = await p3;
+    assert.deepEqual(r3, [], '抛错请求返回 preservedFields 空数组');
+    assert.strictEqual(store.loadingConfig, true, '过期拒绝先结束时不得清除 loadingConfig（最新请求仍在飞）');
+    pendings[3].resolve(reply2);
+    await p4;
+    assert.strictEqual(store.loadingConfig, false, '最新请求 resolve 后必须清除 loadingConfig');
+    assert.strictEqual(store.config.defaultModel, 'reply-2', 'catch 路径破坏了后续最新回包的采纳');
+    assert.strictEqual(store.error, null, '过期抛错污染了最新回包的 error（catch 代际守卫缺失）');
+    // 最新请求 reject 也必须清 loading（独立第五/六次请求对）。
+    const p5 = store.loadConfig();
+    const p6 = store.loadConfig();
+    assert.strictEqual(pendings.length, 6, 'reject 对照组发起次数异常');
+    pendings[4].resolve(reply2); // 旧请求先回
+    await p5;
+    assert.strictEqual(store.loadingConfig, true, '旧 resolve 先回时 loadingConfig 不应被清');
+    pendings[5].reject(new Error('latest failure')); // 最新请求 reject
+    await p6;
+    assert.strictEqual(store.loadingConfig, false, '最新请求 reject 后必须清除 loadingConfig');
+  } finally {
+    g.window = prevWindow;
+  }
+});
+check('G1-09b 行为：loadConfig 慢回包不覆写装载期编辑（真实 useConfigStore + 受控 Promise 替身）', async () => {
+  // pinia 行为面（参考既有运行时行为卷形态）：受控 Promise 替身替换 window.claudeLink.getConfig，
+  // 装载在飞期间改一个可编辑字段，回包 B 后断言该字段保留、其余取 B、preservedFields 记录该字段。
+  setActivePinia(createPinia());
+  type AnyRec = Record<string, unknown>;
+  const baselineA: AnyRec = {
+    provider: 'anthropic', defaultModel: 'model-a', permissionMode: 'default',
+    maxTurns: 200, themePaletteId: 'inkstone', fontScale: 'medium',
+    advancedJson: '{}', skillOverrides: {}, mcpServers: [], notifyOnLeave: true,
+  };
+  const loadedB: AnyRec = {
+    provider: 'anthropic', defaultModel: 'model-b', permissionMode: 'plan',
+    maxTurns: 100, themePaletteId: 'dark-zcode', fontScale: 'large',
+    advancedJson: '{"env":{}}', skillOverrides: { demo: 'off' }, mcpServers: [], notifyOnLeave: true,
+  };
+  // 替身：挂到 globalThis.window.claudeLink（store 读形为 window.claudeLink.getConfig），用后
+  // 清理。getConfig 替身返回受控 Promise——② 调 loadConfig 不 await，③ 在飞期间编辑，④ resolve。
+  const g = globalThis as unknown as { window: Record<string, unknown> | undefined };
+  let pending: { resolve: (v: AnyRec) => void } | null = null;
+  let callCount = 0 as number;
+  const fakeApi: Record<string, unknown> = {
+    getConfig: () => new Promise<AnyRec>((resolve) => {
+      callCount++;
+      pending = { resolve };
+    }),
+  };
+  const prevWindow = g.window;
+  g.window = { claudeLink: fakeApi };
+  try {
+    const store = useConfigStore();
+    // ① store.config 置基线 A（模拟「已装载一次后的再装载」——编辑保护对该形态生效）。
+    store.config = JSON.parse(JSON.stringify(baselineA)) as typeof store.config;
+    // ② 调 loadConfig 但不 await（在飞窗口）。
+    const loadPromise = store.loadConfig();
+    assert.ok(callCount === 1, `getConfig 替身未被调用（替身接线失效；callCount=${callCount}）`);
+    // ③ 在飞期间编辑一个可编辑字段。
+    store.config.defaultModel = 'user-edit-x';
+    // ④ 以主进程值 B resolve 替身。
+    pending!.resolve(loadedB);
+    const preserved = await loadPromise;
+    // ⑤ 断言：编辑字段保留为 X；其余字段等于 B；preservedFields 含该字段。
+    assert.strictEqual(store.config.defaultModel, 'user-edit-x', '装载期编辑被慢回包覆写（R3-P2-01 回归）');
+    assert.strictEqual(store.config.permissionMode, 'plan', '未编辑字段未取回包 B（合并面漂移）');
+    assert.strictEqual(store.config.maxTurns, 100, '未编辑字段未取回包 B（合并面漂移）');
+    assert.strictEqual(store.config.fontScale, 'large', '未编辑字段未取回包 B（合并面漂移）');
+    assert.ok(preserved.includes('defaultModel'), `preservedFields 缺 defaultModel（实得 ${JSON.stringify(preserved)}）`);
+    // 对照组：不做编辑 → 结果等于 B、preservedFields 为空。
+    store.config = JSON.parse(JSON.stringify(baselineA)) as typeof store.config;
+    pending = null;
+    const p2 = store.loadConfig();
+    assert.ok((callCount as number) === 2, '对照组 getConfig 替身未被调用');
+    pending!.resolve(loadedB);
+    const preserved2 = await p2;
+    assert.strictEqual(store.config.defaultModel, 'model-b', '无编辑时回包未整体采纳');
+    assert.strictEqual(store.config.permissionMode, 'plan', '无编辑时回包未整体采纳');
+    assert.strictEqual(preserved2.length, 0, `无编辑时 preservedFields 应为空（实得 ${JSON.stringify(preserved2)}）`);
+  } finally {
+    g.window = prevWindow;
+  }
+});
+check('G1-09c mergePreservedEdits 纯函数三态（改一字段只保该字段 / 无编辑等于回包 / 改回原值不算编辑）', async () => {
+  const { mergePreservedEdits, CONFIG_PERSISTED_FIELDS } = await import('../src/shared/config-editable-fields');
+  assert.ok(CONFIG_PERSISTED_FIELDS.length >= 20, 'CONFIG_PERSISTED_FIELDS 清单非原样上移（元素数异常）');
+  assert.ok(CONFIG_PERSISTED_FIELDS.includes('defaultModel' as never) && CONFIG_PERSISTED_FIELDS.includes('permissionMode' as never) && CONFIG_PERSISTED_FIELDS.includes('webAccess' as never), 'CONFIG_PERSISTED_FIELDS 关键字段缺失');
+  // ① 改一个字段 → 只保留该字段，其余取 loaded。
+  const r1 = mergePreservedEdits(
+    { fontScale: 'medium', maxTurns: 200 },
+    { fontScale: 'large', maxTurns: 200 },
+    { fontScale: 'small', maxTurns: 100 },
+  );
+  assert.strictEqual(r1.config.fontScale, 'large', '被改字段未保留 current 值');
+  assert.strictEqual(r1.config.maxTurns, 100, '未改字段未取 loaded');
+  assert.deepEqual(r1.preservedFields, ['fontScale'], 'preservedFields 应恰含 fontScale');
+  // ② 无编辑 → 等于回包，preserved 为空。
+  const cur: Record<string, unknown> = { fontScale: 'medium', maxTurns: 200 };
+  const r2 = mergePreservedEdits({ fontScale: 'medium', maxTurns: 200 }, cur, { fontScale: 'small', maxTurns: 100 });
+  assert.strictEqual(r2.config.fontScale, 'small', '无编辑时应整体取 loaded');
+  assert.strictEqual(r2.config.maxTurns, 100, '无编辑时应整体取 loaded');
+  assert.strictEqual(r2.preservedFields.length, 0, '无编辑时 preservedFields 应为空');
+  // ③ 改回原值（序列化相等）→ 不算编辑。
+  const r3 = mergePreservedEdits({ skillOverrides: { a: 'off' } }, { skillOverrides: { a: 'off' } }, { skillOverrides: {} });
+  assert.strictEqual(r3.config.skillOverrides && JSON.stringify(r3.config.skillOverrides), '{}', '改回原值应视为未编辑（取 loaded）');
+  assert.strictEqual(r3.preservedFields.length, 0, '改回原值不应入 preservedFields');
+});
+check('G1-09d ConfigPage PERSISTED_FIELDS 单源改挂 shared（const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;）且 shared 清单含全部原字段', () => {
+  const scriptSection = cp.slice(cp.indexOf('<script setup'), cp.indexOf('</script>'));
+  assert.ok(scriptSection.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;'), 'ConfigPage 未改挂 shared 单源清单');
+  assert.ok(scriptSection.includes("import { CONFIG_PERSISTED_FIELDS } from '../../shared/config-editable-fields';"), 'ConfigPage 缺 shared 清单导入');
+  // IR1-P3-06（Round 1 P3）：直接 import 运行态清单逐成员断言（源码文本匹配对注释掉的字段行
+  // 照样命中——注释欺骗型假绿）；原字段清单保留，另加数组长度/无重复一致性钉，强度只增不减。
+  // M-3（round-001 备忘 3）：测试名称称「全部字段」，逐成员表只钉 18 个——把余下 10 个
+  // 逐值补齐，使运行态集合与 28 元素清单 1:1（等长替换任一成员即红，注释掉字段行也红）。
+  for (const f of [
+    'provider', 'apiKey', 'advancedJson', 'permissionMode', 'maxTurns', 'queueEnabled', 'taskDelayMinutes', 'themePaletteId', 'fontScale', 'defaultThinkingLevel', 'notifyOnLeave', 'minimizeToTray', 'autoRetryReasoningReplay', 'skillOverrides', 'skillAutoSync', 'subagentAlwaysBackground', 'webAccess', 'translation',
+    'providerName', 'providerNote', 'apiBaseUrl', 'defaultModel', 'disableAutoMemory', 'disableBackgroundTasks', 'disableCron', 'disableFeedbackSurvey', 'disableTelemetry', 'disableNonessentialTraffic',
+  ]) {
+    assert.ok(CONFIG_PERSISTED_FIELDS.includes(f as never), `CONFIG_PERSISTED_FIELDS 运行态成员缺 '${f}'（原数组字面上移缩水）`);
+  }
+  assert.strictEqual(CONFIG_PERSISTED_FIELDS.length, 28, `CONFIG_PERSISTED_FIELDS 元素数 ${CONFIG_PERSISTED_FIELDS.length} ≠ 28（原数组字段增删/注释掉字段行）`);
+  assert.strictEqual(new Set(CONFIG_PERSISTED_FIELDS).size, CONFIG_PERSISTED_FIELDS.length, 'CONFIG_PERSISTED_FIELDS 存在重复字段');
+});
+
 console.log('\n── G1-08 检测状态源与进页时机不变（保全钉，转写即绿属预期）──');
 check('G1-08a config-store detectCli 形态不重写', () => {
   const blk = configStore.slice(configStore.indexOf('async detectCli()'), configStore.indexOf('async detectCli()') + 700);
@@ -321,8 +565,15 @@ check('G1-08a config-store detectCli 形态不重写', () => {
   assert.ok(blk.includes('finally {') && blk.includes('this.detectingCli = false;'), 'finally 复位漂移');
   assert.ok(blk.includes("error instanceof Error ? error.message : '检测 Claude Code CLI 失败'"), 'error 兜底漂移');
 });
-check('G1-08b performInit 进页检测链不动（loadConfig → detectCli 顺序保持）', () => {
-  assert.ok(/await store\.loadConfig\(\);\s*\n\s*await store\.detectCli\(\);/.test(cp), '进页检测调用链漂移');
+check('G1-08b performInit 进页检测链不动（loadConfig → detectCli 顺序保持；round-004 G1/R3-P3-02 收紧：两 await 之间只允许注释行与装载基线取值一行——顺序契约不变，不再允许任意 ≤400 字符代码）', () => {
+  // 收紧钉（round-004 G1，R3-P3-02；取代改前「[\s\S]{0,400}?」任意代码宽容正则）：两 await 之间只允许——
+  //   ① 行注释行（// 开头）；② 空行；③ 装载基线取值一行 const loadedSnapshot = configSnapshot();
+  // 其余任何代码（新增调用/赋值/控制流）均视为顺序契约破坏。同时要求 loadConfig 调用形态为
+  // preservedDuringLoad 接收（round-004 G1 R3-P2-01 收口补存的输入半边）。
+  const m = /const preservedDuringLoad = await store\.loadConfig\(\);\s*\n([\s\S]*?)await store\.detectCli\(\);/.exec(cp);
+  assert.ok(m, 'loadConfig→detectCli 切片提取失败（缺 preservedDuringLoad 接收或顺序漂移）');
+  const codeLines = m[1].split('\n').map((l) => l.trim()).filter((l) => l.length > 0 && !l.startsWith('//'));
+  assert.deepEqual(codeLines, ['const loadedSnapshot = configSnapshot();'], `两 await 之间出现契约外代码行：${JSON.stringify(codeLines)}`);
 });
 check('G1-08c store.detectingCli 消费点仅横幅三分支体系（v-if + 钮 disabled，恰 2 处）', () => {
   assert.strictEqual(countOccurrences(template, 'store.detectingCli'), 2, `detectingCli 模板消费点 ${countOccurrences(template, 'store.detectingCli')} 处 ≠ 2`);
@@ -646,11 +897,23 @@ check('G3-04d desc code 标记保持（--max-turns <code> 包裹）+ section-tit
   assert.ok(behaviorSlice.includes('<code>--max-turns</code>'), '--max-turns code 标记漂移');
   assert.ok(behaviorSlice.includes('<h3 class="section-title">行为</h3>'), '行为 section-title 漂移');
 });
-check('G3-04e 负断言：切片内「分组方式」归零（勿按原型新增分组项）+ select option 计数 10', () => {
+check('G3-04e 负断言：切片内「分组方式」归零（勿按原型新增分组项）+ select option 计数 10 + 去括号文案与不变枚举值（2026-12-05 A5 同步：原括号说明字面钉退役）', () => {
   assert.strictEqual(countOccurrences(behaviorSlice, '分组方式'), 0, '出现「分组方式」项（原型重排污染）');
   assert.strictEqual(countOccurrences(behaviorSlice, '<option'), 10, `select option 计数 ${countOccurrences(behaviorSlice, '<option')} ≠ 10（思考 6 + 权限 4）`);
-  assert.ok(behaviorSlice.includes('>中（平衡，默认）</option>'), '思考档 option 文案漂移');
-  assert.ok(behaviorSlice.includes('>工作流（xhigh + 动态工作流，Beta）</option>'), '工作流 option 文案漂移');
+  // A5（D7/D11/R7）：可见文案去括号，真实 <option value> 底层枚举零改动——逐项 value=文案 双钉。
+  const opts = [...behaviorSlice.matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)].map((m) => `${m[1]}=${m[2]}`);
+  assert.deepEqual(
+    opts,
+    [
+      'low=低', 'medium=中', 'high=高', 'xhigh=超高', 'max=极限', 'ultracode=工作流',
+      'default=默认模式', 'plan=规划模式', 'acceptEdits=代理模式', 'bypassPermissions=自动模式',
+    ],
+    `option value/文案漂移：${opts.join(', ')}`,
+  );
+  for (const [, text] of [...behaviorSlice.matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)]) {
+    assert.ok(!text.includes('（') && !text.includes('('), `选项「${text}」残留括号解释`);
+  }
+  assert.ok(!behaviorSlice.includes('（平衡，默认）') && !behaviorSlice.includes('（xhigh + 动态工作流'), '旧括号说明字面残留（A5 应去净）');
 });
 
 console.log('── G3-05 自动保存/存储与诊断/深链保全（防倒退钉；P4 ui-v2 同步：徽标/立即保存随横向 Tab 栏撤除，报错改 Toast，存储与诊断迁 CLI 弹窗）──');
@@ -663,11 +926,12 @@ check('G3-05a 保存状态机保留 + 失败可见 Toast（P4：投影失败/cat
   assert.ok(/catch\s*\{[\s\S]*?saveStatus\.value = 'error';[\s\S]*?showToast\(/.test(sched), 'catch 失败缺错误 Toast');
   assert.ok(!template.includes('save-badge'), '保存徽标残留（P4 已撤除，防回潮）');
 });
-check('G3-05b PERSISTED_FIELDS 自动保存链含 fontScale/themePaletteId', () => {
-  const m = cpScript.match(/const PERSISTED_FIELDS = \[[\s\S]*?\] as const;/);
-  assert.ok(m, 'PERSISTED_FIELDS 形态漂移');
-  assert.ok(m[0].includes("'fontScale'"), 'PERSISTED_FIELDS 缺 fontScale');
-  assert.ok(m[0].includes("'themePaletteId'"), 'PERSISTED_FIELDS 缺 themePaletteId');
+check('G3-05b PERSISTED_FIELDS 自动保存链含 fontScale/themePaletteId（round-004 G1/J4 同步：单源改挂 shared CONFIG_PERSISTED_FIELDS——清单在 shared 配置面逐字段钉）', () => {
+  const m = cpScript.match(/const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;/);
+  assert.ok(m, 'PERSISTED_FIELDS 未改挂 shared 单源（const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS; 漂移）');
+  // IR1-P3-06（Round 1 P3）：同样改为运行态成员断言（彻底消除源码文本匹配）。
+  assert.ok(CONFIG_PERSISTED_FIELDS.includes('fontScale'), 'CONFIG_PERSISTED_FIELDS 运行态成员缺 fontScale');
+  assert.ok(CONFIG_PERSISTED_FIELDS.includes('themePaletteId'), 'CONFIG_PERSISTED_FIELDS 运行态成员缺 themePaletteId');
 });
 check('G3-05c 「立即保存」已移除（handleSave/@click 接线负断言，防回潮）', () => {
   assert.ok(!template.includes('@click="handleSave"'), 'handleSave 接线残留');
@@ -852,5 +1116,8 @@ check('注册 · tsconfig.tdd.json include 含本脚本', () => {
   assert.ok(tsconfigTdd.includes('scripts/tdd-config-core-g1-g5-verify.ts'), 'tsconfig.tdd.json include 未登记');
 });
 
-console.log(`\n[G 配置页核心契约 · G1+G2+G3+G4+G5] 通过 ${pass} / 失败 ${fail}`);
-process.exit(fail === 0 ? 0 : 1);
+void (async () => {
+  await checkChain;
+  console.log(`\n[G 配置页核心契约 · G1+G2+G3+G4+G5] 通过 ${pass} / 失败 ${fail}`);
+  process.exit(fail === 0 ? 0 : 1);
+})();

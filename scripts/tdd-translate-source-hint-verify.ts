@@ -4,7 +4,7 @@
 // C2-1~C2-7、02-测试用例清单.md C2 节 32 条 + N1 定值钉）。
 //
 // 用例映射（check 计数，失败 exit 1）：
-//   C2-N1..N5 不含汉字段五引擎请求源语言=N1 定值（qq='en' 回落非自动识别；loopback 真实适配器）
+//   C2-N1..N5 不含汉字段五引擎请求源语言=N1 定值（火山='detect' 表定值；loopback 真实适配器）
 //   C2-N6..N8 含汉字段必应/阿里/腾讯沿用 en 提示（回归钉）
 //   C2-N9 含汉字段只送到三引擎（bing 失败→阿里接管）     C2-N10 不含汉字段仍走五引擎降级链
 //   C2-N11 两类段目标语言字段都保持简中（回归钉）        C2-N12 待翻原文逐字进入请求（回归钉）
@@ -23,9 +23,8 @@
 //
 // 断言口径（出卷 §C2 约定）：「自动识别标记集合」= {字段缺席, 空串, 'auto', 'auto-detect'}（不区分
 // 大小写），凡具体语言代码（en/ja/zh…）即红——具体字面由真网探测定值（C2-7），本卷另以 C2-PIN
-// 表驱动钉住定值。qq-transmart 按回路裁决 2026-11-24 改表驱动定值钉口径（qq='en' 回落结论，
-// 03 §0.3 裁决 12 方向）——C2-N3/C2-B8 对该引擎不再按「自动识别标记集合」断言、改钉 N1 定值，
-// 其余四引擎口径不变。请求形态观测走 loopback 真实适配器（复用 tdd-engine-expansion-verify.ts 的五引擎
+// 表驱动钉住定值。2026-12-01 P1：qq-transmart（停服整链移除）换载 volcengine-web（火山翻译）
+// ——noHan='detect' 表驱动定值钉口径不变（N1 定值钉）；其余四引擎口径不变。请求形态观测走 loopback 真实适配器（复用 tdd-engine-expansion-verify.ts 的五引擎
 // 环回夹具手法：自签证书 + tls/https 垫片 + 出厂域定向重写，零外网出站）；引擎集合/跳过/粘性/冷却
 // 观测走服务边界传输替身（照 tdd-translate-zh-skip-verify.ts 的 loadService：整模块 vm 装载 +
 // __setTranslationTransportForTest 短路真实 HTTP）；C2-B6 为源码契约。
@@ -90,6 +89,7 @@ function assertAutoDetect(value: string | undefined, label: string): void {
 // 夹具手法复用 tdd-engine-expansion-verify.ts：自签证书（测试专用非敏感）内嵌 PEM、
 // node:tls.connect / node:https.request 环回目标注入 CA、出厂域 → 环回端口定向重写（零外网出站）。
 
+// TEST-ONLY FIXTURE（M-9）：本地自签测试证书/私钥 PEM，仅供本卷环回 TLS；非生产凭据。
 const C2_TEST_CERT = [
   '-----BEGIN CERTIFICATE-----',
   'MIIDJTCCAg2gAwIBAgIUJwWkvz0YNRjKtYy6fVNEeH/UuAIwDQYJKoZIhvcNAQEL',
@@ -356,34 +356,18 @@ function makeAlibabaLoopback(): LoopHandler {
   };
 }
 
-function makeQqLoopback(): LoopHandler {
+function makeVolcengineLoopback(): LoopHandler {
   return (req, res, body) => {
-    if (req.url === '/' || req.url === '' || req.url === undefined) {
-      res.writeHead(200, { 'Content-Type': 'text/html', 'Set-Cookie': 'c2qq=warm; Path=/' });
-      res.end('<html>warm</html>');
-      return;
-    }
-    if (req.url?.startsWith('/api/imt')) {
-      let parsed: { header?: { fn?: unknown }; text?: unknown; source?: { text_list?: unknown } };
+    if (req.url?.startsWith('/crx/translate/v1')) {
+      let payload: { source_language?: unknown; target_language?: unknown; text?: unknown };
       try {
-        parsed = JSON.parse(body) as typeof parsed;
+        payload = JSON.parse(body) as typeof payload;
       } catch {
         res.writeHead(400);
         res.end('bad json');
         return;
       }
-      if (parsed.header?.fn === 'text_analysis') {
-        const text = typeof parsed.text === 'string' ? parsed.text : '';
-        replyJson(res, 200, JSON.stringify({ text, sentence_list: [{ start: 0, len: text.length }] }));
-        return;
-      }
-      if (parsed.header?.fn === 'auto_translation') {
-        const list = Array.isArray(parsed.source?.text_list) ? (parsed.source.text_list as string[]) : [];
-        replyJson(res, 200, JSON.stringify({ ret_code: 'succ', auto_translation: list }));
-        return;
-      }
-      res.writeHead(400);
-      res.end('unknown fn');
+      replyJson(res, 200, JSON.stringify({ base_resp: { status_code: 0 }, translation: payload.text ?? '' }));
       return;
     }
     res.writeHead(404);
@@ -434,13 +418,15 @@ function makeYoudaoLoopback(): LoopHandler {
   };
 }
 
-type EngineKind5 = 'bing-web' | 'alibaba-web' | 'qq-transmart' | 'sogou-web' | 'youdao-web';
-const FIVE_KINDS: EngineKind5[] = ['bing-web', 'alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web'];
+type EngineKind5 = 'bing-web' | 'alibaba-web' | 'volcengine-web' | 'sogou-web' | 'youdao-web';
+const FIVE_KINDS: EngineKind5[] = ['bing-web', 'alibaba-web', 'volcengine-web', 'sogou-web', 'youdao-web'];
 
-/** 各引擎出站恒定出厂域 → 环回端口定向重写映射（bing 除外——endpoint 直环回）。 */
-const ENGINE_REDIRECT_HOSTS: Record<Exclude<EngineKind5, 'bing-web'>, string[]> = {
+/** 各引擎出站恒定出厂域 → 环回端口定向重写映射（P2 撞钉同步：bing 硬锁 cn.bing.com
+ *  不再消费 entry.endpoint——改经同款出厂域重写定向环回，与其余四引擎机制统一）。 */
+const ENGINE_REDIRECT_HOSTS: Record<EngineKind5, string[]> = {
+  'bing-web': ['cn.bing.com'],
   'alibaba-web': ['translate.alibaba.com'],
-  'qq-transmart': ['transmart.qq.com'],
+  'volcengine-web': ['translate.volcengine.com'],
   'sogou-web': ['fanyi.sogou.com'],
   'youdao-web': ['fanyi.youdao.com', 'dict.youdao.com', 'shared.ydstatic.com'],
 };
@@ -457,29 +443,23 @@ async function driveEngine(kind: EngineKind5, segment: string): Promise<DriveRes
   const handler: LoopHandler =
     kind === 'bing-web' ? makeBingLoopback()
       : kind === 'alibaba-web' ? makeAlibabaLoopback()
-        : kind === 'qq-transmart' ? makeQqLoopback()
+        : kind === 'volcengine-web' ? makeVolcengineLoopback()
           : kind === 'sogou-web' ? makeSogouLoopback()
             : makeYoudaoLoopback();
   const fix = await makeTlsLoopbackServer(handler);
-  if (kind !== 'bing-web') {
-    const hosts = ENGINE_REDIRECT_HOSTS[kind];
+  const hosts = ENGINE_REDIRECT_HOSTS[kind];
     for (const h of hosts) c2RedirectState.map.set(h, fix.port);
-  }
   try {
     const enginesMod = loadEnginesReal();
     const group = (
       enginesMod as { createWebMtEngineGroup: (c: unknown) => { translateSegment: (s: string, sig: AbortSignal) => Promise<{ ok: boolean; text?: string; error?: string }> } }
     ).createWebMtEngineGroup({
-      engines: [kind === 'bing-web'
-        ? { id: 'c2-bing', kind, enabled: true, order: 0, endpoint: `127.0.0.1:${fix.port}` }
-        : { id: `c2-${kind}`, kind, enabled: true, order: 0 }],
+      engines: [{ id: `c2-${kind}`, kind, enabled: true, order: 0 }],
     });
     const r = await group.translateSegment(segment, new AbortController().signal);
     return { ...r, captured: fix.captured };
   } finally {
-    if (kind !== 'bing-web') {
-      for (const h of ENGINE_REDIRECT_HOSTS[kind as Exclude<EngineKind5, 'bing-web'>]) c2RedirectState.map.delete(h);
-    }
+    for (const h of ENGINE_REDIRECT_HOSTS[kind]) c2RedirectState.map.delete(h);
     await fix.close();
   }
 }
@@ -495,17 +475,13 @@ function capturedSourceHint(kind: EngineKind5, captured: TlsLoopbackCapture[]): 
     const post = captured.find((c) => (c.path ?? '').startsWith('/api/translate/text'));
     return { value: post ? multipartFieldValue(post.body, 'srcLang') : undefined, where: 'multipart 字段 srcLang' };
   }
-  if (kind === 'qq-transmart') {
-    const posts = captured.filter((c) => (c.path ?? '').startsWith('/api/imt'));
-    for (const p of posts) {
-      try {
-        const parsed = JSON.parse(p.body) as { header?: { fn?: string }; source?: { lang?: unknown } };
-        if (parsed.header?.fn === 'auto_translation') {
-          return { value: typeof parsed.source?.lang === 'string' ? parsed.source.lang : undefined, where: 'auto_translation source.lang' };
-        }
-      } catch { /* 跳过非 JSON 帧 */ }
-    }
-    return { value: undefined, where: 'auto_translation source.lang' };
+  if (kind === 'volcengine-web') {
+    const post = captured.find((c) => (c.path ?? '').startsWith('/crx/translate/v1'));
+    try {
+      const parsed = post ? (JSON.parse(post.body) as { source_language?: unknown }) : undefined;
+      return { value: typeof parsed?.source_language === 'string' ? parsed.source_language : undefined, where: 'payload source_language' };
+    } catch { /* 跳过非 JSON 帧 */ }
+    return { value: undefined, where: 'payload source_language' };
   }
   if (kind === 'sogou-web') {
     const post = captured.find((c) => (c.path ?? '').startsWith('/api/transpc/text/result'));
@@ -527,16 +503,12 @@ function capturedTargetLang(kind: EngineKind5, captured: TlsLoopbackCapture[]): 
     const post = captured.find((c) => (c.path ?? '').startsWith('/api/translate/text'));
     return post ? multipartFieldValue(post.body, 'tgtLang') : undefined;
   }
-  if (kind === 'qq-transmart') {
-    const posts = captured.filter((c) => (c.path ?? '').startsWith('/api/imt'));
-    for (const p of posts) {
-      try {
-        const parsed = JSON.parse(p.body) as { header?: { fn?: string }; target?: { lang?: unknown } };
-        if (parsed.header?.fn === 'auto_translation') {
-          return typeof parsed.target?.lang === 'string' ? parsed.target.lang : undefined;
-        }
-      } catch { /* 跳过 */ }
-    }
+  if (kind === 'volcengine-web') {
+    const post = captured.find((c) => (c.path ?? '').startsWith('/crx/translate/v1'));
+    try {
+      const parsed = post ? (JSON.parse(post.body) as { target_language?: unknown }) : undefined;
+      return typeof parsed?.target_language === 'string' ? parsed.target_language : undefined;
+    } catch { /* 跳过 */ }
     return undefined;
   }
   if (kind === 'sogou-web') {
@@ -557,20 +529,12 @@ function capturedRequestText(kind: EngineKind5, captured: TlsLoopbackCapture[]):
     const post = captured.find((c) => (c.path ?? '').startsWith('/api/translate/text'));
     return post ? multipartFieldValue(post.body, 'query') : undefined;
   }
-  if (kind === 'qq-transmart') {
-    const posts = captured.filter((c) => (c.path ?? '').startsWith('/api/imt'));
-    for (const p of posts) {
-      try {
-        const parsed = JSON.parse(p.body) as { header?: { fn?: string }; source?: { text_list?: unknown } };
-        if (parsed.header?.fn === 'auto_translation') {
-          const list = Array.isArray(parsed.source?.text_list) ? (parsed.source.text_list as string[]) : [];
-          const inner = [...list];
-          if (inner[0] === '') inner.shift();
-          if (inner[inner.length - 1] === '') inner.pop();
-          return inner.join('');
-        }
-      } catch { /* 跳过 */ }
-    }
+  if (kind === 'volcengine-web') {
+    const post = captured.find((c) => (c.path ?? '').startsWith('/crx/translate/v1'));
+    try {
+      const parsed = post ? (JSON.parse(post.body) as { text?: unknown }) : undefined;
+      return typeof parsed?.text === 'string' ? parsed.text : undefined;
+    } catch { /* 跳过 */ }
     return undefined;
   }
   if (kind === 'sogou-web') {
@@ -587,18 +551,18 @@ const H_SEG = '先运行 npm install 安装依赖，然后执行 npm run dev 启
 const SOURCE_HINT_WHERE: Record<EngineKind5, string> = {
   'bing-web': 'ttranslatev3 表单 fromLang',
   'alibaba-web': 'multipart 字段 srcLang',
-  'qq-transmart': 'auto_translation source.lang',
+  'volcengine-web': 'payload source_language',
   'sogou-web': 'result 表单 from',
   'youdao-web': 'webtranslate 表单 from',
 };
 
 /** N1 真网复测定值（2026-11-24；以重测为准）——五个引擎 noHan 定值，PIN/N3/B8/M1 共用。
- *  qq-transmart = 候选耗尽回落 'en'（'auto' 俄文确定性 ret_code≠succ / 'en' 纯假名日文原样返回），
- *  非自动识别形态——回路裁决 2026-11-24：C2-N3/C2-B8 改表驱动定值钉口径（03 §0.3 裁决 12 方向）。 */
+ *  volcengine-web（2026-12-01 P1 换载）= 'detect'（crx 网页接口原生自动识别字面，2026-11-24 真网
+ *  实测表口径延续）；原 qq-transmart 候选耗尽回落 'en' 定值随停服引擎移除。 */
 const N1_PINNED_NOHAN: Record<EngineKind5, string> = {
   'bing-web': 'auto-detect',
   'alibaba-web': 'auto',
-  'qq-transmart': 'en',
+  'volcengine-web': 'detect',
   'sogou-web': 'auto',
   'youdao-web': 'AUTO',
 };
@@ -742,7 +706,7 @@ function kindsFor(calls: EngineCall[], segment: string): string[] {
   return calls.filter((c) => c.segment === segment).map((c) => c.engineKind);
 }
 
-const THREE: EngineKind5[] = ['bing-web', 'alibaba-web', 'qq-transmart'];
+const THREE: EngineKind5[] = ['bing-web', 'alibaba-web', 'volcengine-web'];
 /** 同集的 string 形态（替身应答器按 kind: string 分流用——Set<string>.has 无型参窄化问题）。 */
 const THREE_IDS: ReadonlySet<string> = new Set<string>(THREE);
 
@@ -772,14 +736,14 @@ async function main(): Promise<void> {
     assertAutoDetect(value, `N2（${where}）`);
   });
 
-  await runCheck('C2-N3 不含汉字的段：腾讯请求源语言=N1 真网复测定值（表驱动钉：source.lang === \'en\'；qq=\'en\' 为候选耗尽回落结论，非自动识别形态——回路裁决 2026-11-24，03 §0.3 裁决 12 方向）', async () => {
-    const r = await driveEngine('qq-transmart', F_SEG);
+  await runCheck('C2-N3 不含汉字的段：火山请求源语言=N1 真网复测定值（表驱动钉：source_language === \'detect\'——crx 接口原生自动识别字面；2026-12-01 P1 换载）', async () => {
+    const r = await driveEngine('volcengine-web', F_SEG);
     assert.ok(r.ok, `N3：环回全链应出译文：${r.error}`);
-    const { value, where } = capturedSourceHint('qq-transmart', r.captured);
+    const { value, where } = capturedSourceHint('volcengine-web', r.captured);
     assert.equal(
       value,
-      N1_PINNED_NOHAN['qq-transmart'],
-      `N3（${where}）：源语言 ≠ N1 定值 'en'（${JSON.stringify(value)}）——表驱动定值钉口径（回路裁决 2026-11-24）`,
+      N1_PINNED_NOHAN['volcengine-web'],
+      `N3（${where}）：源语言 ≠ N1 定值 'detect'（${JSON.stringify(value)}）——表驱动定值钉口径`,
     );
   });
 
@@ -811,11 +775,11 @@ async function main(): Promise<void> {
     assert.equal(value, 'en', `N7：srcLang ≠ 'en'（${JSON.stringify(value)}）`);
   });
 
-  await runCheck('C2-N8 含汉字的段：腾讯沿用按英语处理的提示（回归钉：source.lang === \'en\'）', async () => {
-    const r = await driveEngine('qq-transmart', H_SEG);
+  await runCheck('C2-N8 含汉字的段：火山沿用按英语处理的提示（回归钉：source_language === \'en\'）', async () => {
+    const r = await driveEngine('volcengine-web', H_SEG);
     assert.ok(r.ok, `N8：环回全链应出译文：${r.error}`);
-    const { value } = capturedSourceHint('qq-transmart', r.captured);
-    assert.equal(value, 'en', `N8：source.lang ≠ 'en'（${JSON.stringify(value)}）`);
+    const { value } = capturedSourceHint('volcengine-web', r.captured);
+    assert.equal(value, 'en', `N8：source_language ≠ 'en'（${JSON.stringify(value)}）`);
   });
 
   await runCheck('C2-N9 含汉字的段只送到三引擎（替身 bing 失败其余成功：请求序列恰 [bing-web, alibaba-web]；done；译文为阿里应答）', async () => {
@@ -844,11 +808,11 @@ async function main(): Promise<void> {
     assert.strictEqual(st?.segments[0]?.translated, 'youdao-web→ok', 'N10：译文 ≠ 有道应答');
   });
 
-  await runCheck('C2-N11 两类段的目标语言字段都保持简体中文（回归钉：bing to=zh-Hans / 阿里 tgtLang=zh / 腾讯 target.lang=zh / 搜狗、有道 to=zh-CHS；H 段只跑三引擎）', async () => {
+  await runCheck('C2-N11 两类段的目标语言字段都保持简体中文（回归钉：bing to=zh-Hans / 阿里 tgtLang=zh / 火山 target_language=zh / 搜狗、有道 to=zh-CHS；H 段只跑三引擎）', async () => {
     const expectTarget: Record<EngineKind5, string> = {
       'bing-web': 'zh-Hans',
       'alibaba-web': 'zh',
-      'qq-transmart': 'zh',
+      'volcengine-web': 'zh',
       'sogou-web': 'zh-CHS',
       'youdao-web': 'zh-CHS',
     };
@@ -867,7 +831,7 @@ async function main(): Promise<void> {
     }
   });
 
-  await runCheck('C2-N12 待翻原文逐字进入请求（回归钉：F 段含假名/谚文/全角/表情各一 + H 段三引擎——text/query/i 严格等于段文本、text_list 拼接严格等于、汉字逐字保留）', async () => {
+  await runCheck('C2-N12 待翻原文逐字进入请求（回归钉：F 段含假名/谚文/全角/表情各一 + H 段三引擎——text/query/i/payload text 严格等于段文本、汉字逐字保留）', async () => {
     const fSamples = ['これはテストです', '안녕하세요', 'Ｈｅｌｌｏ Ｗｏｒｌｄ', 'emoji 😀 test'];
     for (const sample of fSamples) {
       for (const kind of FIVE_KINDS) {
@@ -922,7 +886,7 @@ async function main(): Promise<void> {
     assert.ok(r.ok, 'B3：START 被拒');
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, 'B3：未完成');
     assert.equal(kindsFor(loaded.calls, hPiece).join(','), 'bing-web', `B3：H 片请求序列不符（${kindsFor(loaded.calls, hPiece).join(',')}）`);
-    assert.equal(kindsFor(loaded.calls, fPiece).join(','), 'bing-web,alibaba-web,qq-transmart,sogou-web', `B3：F 片请求序列不符（${kindsFor(loaded.calls, fPiece).join(',')}）`);
+    assert.equal(kindsFor(loaded.calls, fPiece).join(','), 'bing-web,alibaba-web,volcengine-web,sogou-web', `B3：F 片请求序列不符（${kindsFor(loaded.calls, fPiece).join(',')}）`);
   });
 
   await runCheck('C2-B4 全角拉丁字母不算含汉字（Ｈｅｌｌｏ Ｗｏｒｌｄ；前四引擎失败有道成功：请求序列恰五引擎全序、译文为有道应答）', async () => {
@@ -954,7 +918,7 @@ async function main(): Promise<void> {
     assert.ok(blockEnd > blockStart, 'B6：常量块终止符缺失');
     // ① 表内出现的提示字面（noHan 各值 + 'en'）在全文的出现都必须落在常量块区间内
     const literals = new Set<string>();
-    const entryRe = /'(bing-web|alibaba-web|qq-transmart|sogou-web|youdao-web)':\s*\{\s*noHan:\s*'([^']*)',\s*hasHan:\s*'([^']*)'\s*\}/g;
+    const entryRe = /'(bing-web|alibaba-web|volcengine-web|sogou-web|youdao-web)':\s*\{\s*noHan:\s*'([^']*)',\s*hasHan:\s*'([^']*)'\s*\}/g;
     let m: RegExpExecArray | null;
     while ((m = entryRe.exec(enginesSrc)) !== null) {
       literals.add(m[2]);
@@ -974,7 +938,7 @@ async function main(): Promise<void> {
     const negative: Array<[RegExp, string]> = [
       [/fromLang:\s*'/, 'bing fromLang 直接跟字符串字面'],
       [/\['srcLang',\s*'/, 'alibaba srcLang 直接跟字符串字面'],
-      [/source:\s*\{\s*lang:\s*'/, 'qq source.lang 直接跟字符串字面'],
+      [/source_language:\s*'/, 'volcengine source_language 直接跟字符串字面'],
       [/\['from',\s*'/, 'sogou/youdao from 直接跟字符串字面'],
       [/sogouSign\(\s*'/, 'sogouSign 首参直接跟字符串字面'],
     ];
@@ -984,7 +948,7 @@ async function main(): Promise<void> {
     const positive: Array<[RegExp, string]> = [
       [/fromLang:\s*translationSourceHint\(/, 'bing fromLang 查表调用缺失'],
       [/\['srcLang',\s*translationSourceHint\(/, 'alibaba srcLang 查表调用缺失'],
-      [/source:\s*\{\s*lang:\s*translationSourceHint\(/, 'qq source.lang 查表调用缺失'],
+      [/source_language:\s*translationSourceHint\(/, 'volcengine source_language 查表调用缺失'],
       [/\['from',\s*translationSourceHint\(/, 'sogou/youdao from 查表调用缺失'],
       [/sogouSign\(translationSourceHint\(/, 'sogouSign 首参查表调用缺失'],
     ];
@@ -1006,7 +970,7 @@ async function main(): Promise<void> {
     assert.equal(form.s, expected, `B7：sign 与表单 from 不联动（form.from=${form.from}，sign 按别的字面算过）`);
   });
 
-  await runCheck('C2-B8 非英语外语的请求源语言取值与英文段相同且等于该引擎 N1 定值（表驱动定值钉：日/韩/法各一 × 五引擎——五引擎 noHan 段取值恒定，base 钉 N1 定值，qq=\'en\' 为候选耗尽回落结论——回路裁决 2026-11-24，03 §0.3 裁决 12 方向；日文样本取纯假名句——含日文汉字的输入按 C2-1 属含汉字段、走 hasHan 提示，与 C2-B1 裁决同向，原 02 清单样本「これは日本語のテキストです。」含汉字「日本語」自相矛盾，已换纯假名句）', async () => {
+  await runCheck('C2-B8 非英语外语的请求源语言取值与英文段相同且等于该引擎 N1 定值（表驱动定值钉：日/韩/法各一 × 五引擎——五引擎 noHan 段取值恒定，base 钉 N1 定值（火山=\'detect\' 表定值——2026-12-01 P1 换载）；日文样本取纯假名句——含日文汉字的输入按 C2-1 属含汉字段、走 hasHan 提示，与 C2-B1 裁决同向，原 02 清单样本「これは日本語のテキストです。」含汉字「日本語」自相矛盾，已换纯假名句）', async () => {
     const inputs = ['こんにちは、これはかんたんなテストです。', '안녕하세요 반갑습니다', 'Bonjour, comment allez-vous ?'];
     for (const kind of FIVE_KINDS) {
       const en = await driveEngine(kind, F_SEG);
@@ -1069,7 +1033,7 @@ async function main(): Promise<void> {
     assert.ok((st?.error ?? '').includes('支持中英混排的引擎均在冷却或不可用'), `E2：兜底语不符（${st?.error}）`);
   });
 
-  await runCheck('C2-E3 三引擎部分可用时含汉字段在可用引擎内接管（bing 429 冷却 + alibaba 失败 + qq 成功：序列恰 [alibaba-web, qq-transmart]、done、译文为腾讯应答）', async () => {
+  await runCheck('C2-E3 三引擎部分可用时含汉字段在可用引擎内接管（bing 429 冷却 + alibaba 失败 + 火山成功：序列恰 [alibaba-web, volcengine-web]、done、译文为火山应答）', async () => {
     const loaded = loadService({
       // C3 落地夹具同步（编排器扩圈批准 2026-11-24）：H 段腾讯应答回显原文，不触发中文保全校验。
       manual: makeAutoTransport((kind, seg) => {
@@ -1077,7 +1041,7 @@ async function main(): Promise<void> {
         if (hasHanChars(seg)) {
           if (kind === 'bing-web') return undefined; // 冷却跳过——不应被调
           if (kind === 'alibaba-web') return { ok: false, error: '引擎不可达' };
-          if (kind === 'qq-transmart') return seg;
+          if (kind === 'volcengine-web') return seg;
           return undefined; // 两引擎不应被调（跳过）
         }
         return `${kind}→ok`;
@@ -1094,9 +1058,9 @@ async function main(): Promise<void> {
       const st = loaded.mod.getTranslationStates(SID).find((x) => x.translationId === (s2.ok ? s2.translationId : ''));
       return st?.status === 'done';
     }, 4000, 'E3：H 段未完成');
-    assert.equal(kindsFor(loaded.calls, h).join(','), 'alibaba-web,qq-transmart', `E3：请求序列不符（${kindsFor(loaded.calls, h).join(',')}）`);
+    assert.equal(kindsFor(loaded.calls, h).join(','), 'alibaba-web,volcengine-web', `E3：请求序列不符（${kindsFor(loaded.calls, h).join(',')}）`);
     const st = loaded.mod.getTranslationStates(SID).find((x) => x.translationId === (s2.ok ? s2.translationId : ''));
-    assert.strictEqual(st?.segments[0]?.translated, h, 'E3：译文 ≠ 腾讯应答');
+    assert.strictEqual(st?.segments[0]?.translated, h, 'E3：译文 ≠ 火山应答');
   });
 
   await runCheck('C2-E4 被跳过的引擎不计入尝试数（接 E1：error 文案匹配 /全部引擎不可用（3\\/5 引擎失败/——分母按配置序引擎总数计）', () => {
@@ -1113,7 +1077,7 @@ async function main(): Promise<void> {
       const st = e1Loaded.mod.getTranslationStates(SID).find((x) => x.translationId === (r.ok ? r.translationId : ''));
       return st?.status === 'done';
     }, 4000, 'E5：未完成');
-    assert.equal(kindsFor(e1Loaded.calls, f).join(','), 'bing-web,alibaba-web,qq-transmart,sogou-web', `E5：请求序列不符（${kindsFor(e1Loaded.calls, f).join(',')}）`);
+    assert.equal(kindsFor(e1Loaded.calls, f).join(','), 'bing-web,alibaba-web,volcengine-web,sogou-web', `E5：请求序列不符（${kindsFor(e1Loaded.calls, f).join(',')}）`);
     const st = e1Loaded.mod.getTranslationStates(SID).find((x) => x.translationId === (r.ok ? r.translationId : ''));
     assert.strictEqual(st?.segments[0]?.translated, 'sogou-web→ok', 'E5：译文 ≠ 搜狗应答');
   });
@@ -1190,8 +1154,8 @@ async function main(): Promise<void> {
     const r = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm-s1' }, `${f1}\n\n${f2}\n\n${h}`);
     assert.ok(r.ok, 'S1：START 被拒');
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, 'S1：未完成');
-    assert.equal(kindsFor(loaded.calls, f1).join(','), 'bing-web,alibaba-web,qq-transmart,sogou-web', `S1：F1 段请求序列不符（${kindsFor(loaded.calls, f1).join(',')}）`);
-    assert.equal(kindsFor(loaded.calls, f2).join(','), 'bing-web,alibaba-web,qq-transmart,sogou-web', `S1：F2 段请求序列不符（${kindsFor(loaded.calls, f2).join(',')}）`);
+    assert.equal(kindsFor(loaded.calls, f1).join(','), 'bing-web,alibaba-web,volcengine-web,sogou-web', `S1：F1 段请求序列不符（${kindsFor(loaded.calls, f1).join(',')}）`);
+    assert.equal(kindsFor(loaded.calls, f2).join(','), 'bing-web,alibaba-web,volcengine-web,sogou-web', `S1：F2 段请求序列不符（${kindsFor(loaded.calls, f2).join(',')}）`);
     assert.equal(kindsFor(loaded.calls, h).join(','), 'bing-web', `S1：H 段请求序列不符（粘性搜狗未跳过：${kindsFor(loaded.calls, h).join(',')}）`);
     const st = loaded.mod.getTranslationStates(SID)[0];
     assert.equal(st?.status, 'done', 'S1：status ≠ done');
@@ -1213,7 +1177,7 @@ async function main(): Promise<void> {
     assert.ok(r.ok, 'S2：START 被拒');
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, 'S2：未完成');
     assert.equal(kindsFor(loaded.calls, h).join(','), 'bing-web', `S2：H 段请求序列不符（${kindsFor(loaded.calls, h).join(',')}）`);
-    assert.equal(kindsFor(loaded.calls, f).join(','), 'bing-web,alibaba-web,qq-transmart,sogou-web', `S2：F 段请求序列不符（${kindsFor(loaded.calls, f).join(',')}）`);
+    assert.equal(kindsFor(loaded.calls, f).join(','), 'bing-web,alibaba-web,volcengine-web,sogou-web', `S2：F 段请求序列不符（${kindsFor(loaded.calls, f).join(',')}）`);
     for (const seg of [h, f]) {
       const kinds = kindsFor(loaded.calls, seg);
       assert.equal(new Set(kinds).size, kinds.length, `S2：段「${seg.slice(0, 12)}…」出现同引擎重复请求`);
@@ -1283,17 +1247,17 @@ async function main(): Promise<void> {
   // ── M 组（备忘：已知限制留证） ──
   console.log('=== M 组（备忘：已知限制留证） ===');
 
-  // 本组只钉请求形态、不判译文质量：qq-transmart noHan='en'（N1 回落定值）意味着纯假名等非英文
-  // 不含汉字段按英文提示送翻，译文可能原样返回——已知限制由 06 实施报告「需用户裁决/已知限制」
-  // 节承载（p15 汇编）；N1 真网日文样本 same-as-source 已实证。
-  await runCheck('C2-M1 已知限制留证：qq-transmart noHan=\'en\'（N1 回落定值）→ 纯假名等非英文不含汉字段按英文提示送翻，译文可能原样返回（06 报告需用户裁决节承载；N1 日文样本 same-as-source 实证）', async () => {
-    const r = await driveEngine('qq-transmart', 'こんにちは、これはかんたんなテストです。');
+  // 本组只钉请求形态、不判译文质量：volcengine-web noHan='detect'（N1 表定值，2026-12-01 P1 换载）
+  // ——纯假名等非英文不含汉字段按自动识别提示送翻（crx 接口原生 detect 形态钉；原 qq-transmart
+  // noHan='en' 回落已知限制随停服引擎移除）。
+  await runCheck('C2-M1 形态钉：volcengine-web noHan=\'detect\'（N1 表定值）→ 纯假名等非英文不含汉字段按自动识别提示送翻（crx 接口原生 detect；2026-12-01 P1 换载）', async () => {
+    const r = await driveEngine('volcengine-web', 'こんにちは、これはかんたんなテストです。');
     assert.ok(r.ok, `M1：环回全链应出译文：${r.error}`);
-    const { value, where } = capturedSourceHint('qq-transmart', r.captured);
+    const { value, where } = capturedSourceHint('volcengine-web', r.captured);
     assert.equal(
       value,
-      N1_PINNED_NOHAN['qq-transmart'],
-      `M1（${where}）：纯假名句的源语言提示 ≠ 'en'（${JSON.stringify(value)}）——已知限制留证（形态钉）失效`,
+      N1_PINNED_NOHAN['volcengine-web'],
+      `M1（${where}）：纯假名句的源语言提示 ≠ 'detect'（${JSON.stringify(value)}）——形态钉失效`,
     );
   });
 

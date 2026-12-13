@@ -137,6 +137,22 @@ export const IPC_CHANNELS = {
   MESSAGE_GET_BY_SESSION: 'message:getBySession',
   CHAT_SEND: 'chat:send',
   CHAT_ABORT: 'chat:abort',
+  // P5（五项增强 2026-12-01）：运行中「中途引导（Steer）」——长开流 push priority:'next'
+  // 温和不中断注入（T1）；附件双轨门控（D-03：直传图片原生直通 / 未挂载非图片 fail-closed）。
+  CHAT_STEER: 'chat:steer',
+  // P5：前台工具「转后台」——显式带参 query.backgroundTasks(toolUseId)（D-04/T3：严禁无参，
+  // 未收 task_started 前无参调用会假阳返 true）。
+  CHAT_BACKGROUND_TASK: 'chat:backgroundTask',
+  // P8（五项增强 2026-12-01）：后台任务/子 Agent 独立长按 1 秒单任务停止——SDK
+  // Query.stopTask(taskId)（8s 有界超时 + 同任务在飞去重，零连坐）；桥接只读双拦截（D-10）。
+  CHAT_STOP_TASK: 'chat:stopTask',
+  // P6（五项增强 2026-12-01）：点胶囊 [×] 主动清除待桥接思考摘要（broadcast=true 推
+  // thinking_bridge_changed(bridge=null) 双端同步消失；幂等——无摘要时 no-op）。
+  CHAT_DISMISS_THINKING_BRIDGE: 'chat:dismissThinkingBridge',
+  // P7（五项增强 2026-12-01）：最后一条用户消息编辑重发与彻底撤回——原子 7 步（预检 →
+  // 停稳 → 可选 rewindFiles → CLI 截断/forkSession → 单事务清 DB+写本会话配置 → 广播
+  // session_rewound → 发新回合）；web 端超时 120s（见 web-bridge CHANNEL_TIMEOUT_MS）。
+  CHAT_EDIT_LAST_USER_MESSAGE: 'chat:editLastUserMessage',
   // 批次二 #3：运行中回合中途切权限档（streaming input 控制请求，setPermissionMode）。
   CHAT_SET_PERMISSION_MODE: 'chat:setPermissionMode',
   CHAT_EVENT: 'chat:event',
@@ -307,6 +323,9 @@ export interface SessionCreateSpec {
   thinkingLevel?: ThinkingLevel | null;
   /** 暂态期间无行暂存的附件 id：物化建行后绑定为 draft 记录。 */
   bindTransientAttachmentIds?: string[];
+  /** P3（2026-12-01）：暂态会话物化标记——为 true 时建行登记 newlyMaterializedTransientSessions，
+   *  CHAT_SEND 首次成功受理后消费该登记更新全局「最近使用」默认模型（唯一写入点）；缺省 false。 */
+  fromTransient?: boolean;
 }
 
 /** 粘贴/拖放入参：把 renderer 的 Blob bytes 交给主进程暂存（不传文件路径）。 */
@@ -567,3 +586,49 @@ export interface WebAccessInfoView {
   /** 首 URL 二维码 data URL（qrcode toDataURL；生成失败为 null，urls 仍可复制）。 */
   qrDataUrl: string | null;
 }
+
+// ── P7（五项增强 2026-12-01）：最后一条用户消息编辑重发与彻底撤回载荷（02-impl-design §3-P7-B）──
+
+/** CHAT_EDIT_LAST_USER_MESSAGE 载荷：编辑态提交的完整有序附件集与新配置。 */
+export interface EditLastUserMessagePayload {
+  /** 编辑目标 = 该会话最后一条真实用户消息 id（预检不符即 TARGET_STALE）。 */
+  targetMessageId: string;
+  /** 编辑后的新文本（trim 后与附件集并集不得全空）。 */
+  text: string;
+  /** 保留的原消息附件 ID（有序，与 newDraftAttachmentIds 按 orderedAttachmentIds 合并）。 */
+  keptOriginalAttachmentIds: string[];
+  /** 编辑态新上传的草稿附件 ID。 */
+  newDraftAttachmentIds: string[];
+  /** 最终提交的完整有序附件 ID 列表（元素集 === kept ∪ newDraft，允许混合穿插顺序）。 */
+  orderedAttachmentIds: string[];
+  /** 'rewind' = 对话 + 文件重置（先 rewindFiles 再截断）；'chat_only' = 仅重置对话。 */
+  workspaceMode: 'chat_only' | 'rewind';
+  providerOverride: string | null;
+  modelOverride: string | null;
+  thinkingLevel: ThinkingLevel | null;
+  permissionMode: PermissionMode | null;
+  /** 新消息的受校验 id（渲染层乐观消息与 DB 行共用同一 ID，重发载荷复用 CHAT_SEND 惯例）。 */
+  clientMessageId: string;
+}
+
+/** CHAT_EDIT_LAST_USER_MESSAGE 返回：ok 携新消息 id 与升格后附件摘要；失败码五类
+ *  （TARGET_STALE 目标已非最后一条 / VALIDATION_FAILED 预检不通过 / REWIND_FAILED 文件回滚
+ *  失败——DB 分毫未动 / FORK_FAILED CLI 截断失败 / SEND_FAILED 新回合发起失败）。 */
+export type EditLastUserMessageResult =
+  | { ok: true; messageId: string; attachments: AttachmentSummary[] }
+  | { ok: false; code: 'TARGET_STALE' | 'VALIDATION_FAILED' | 'REWIND_FAILED' | 'FORK_FAILED' | 'SEND_FAILED'; message: string };
+
+// ── P8（五项增强 2026-12-01）：后台任务/子 Agent 独立单任务停止（02-impl-design-p8 + 裁决 D-10/D-12）──
+
+/** stopRunningTask 结构化失败码（小写蛇形，D-10 统一收口；严禁大写蛇形）。 */
+export type StopRunningTaskErrorCode =
+  | 'invalid_task_id'
+  | 'bridge_readonly'
+  | 'no_active_session'
+  | 'stop_failed'
+  | 'timeout';
+
+/** CHAT_STOP_TASK 返回：ok=true（alreadyEnded=true 幂等已结束）/ ok=false（结构化失败，零未捕获异常）。 */
+export type StopRunningTaskResult =
+  | { ok: true; alreadyEnded?: boolean }
+  | { ok: false; code: StopRunningTaskErrorCode; message: string };

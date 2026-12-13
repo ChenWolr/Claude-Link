@@ -116,9 +116,11 @@ check('⑧ TM-01：前后台 meta 写均有 turnStartedAt 守卫；repo fallback
 });
 
 // ⑨ TM-03：空回合也写会话级 meta。
+// A4（2026-12-05）同步：attachResultMetadata 内新增 A4 边界注释与 R3 等改动使函数体长于旧
+// 3600 字符窗口（messageId:null 回退块被推出窗口）——窗口放宽至 5600，断言本体零弱化。
 check('⑨ TM-03：walk 未命中主流程 assistant 行时仍 recordTurnMeta(messageId:null)', () => {
   const attIdx = chat.indexOf('function attachResultMetadata');
-  const attBody = chat.slice(attIdx, attIdx + 3600);
+  const attBody = chat.slice(attIdx, attIdx + 5600);
   assert.match(attBody, /!hitAssistant && isSuccessfulCliResult\(event\)/, '缺空回合回退写');
   assert.match(attBody, /messageId: null,\s*\r?\n\s*costUsd: typeof cost/, '空回合回退缺 null messageId payload');
 });

@@ -17,9 +17,17 @@ import { useSessionStore } from '../../stores/session-store';
 import { useTranslationStore } from '../../stores/translation-store';
 import { useTranslationDisplay, type TranslationDisplayBlock } from '../../composables/use-translation-display';
 import TranslationChrome from './TranslationChrome.vue';
+import { isInterruptedThinking } from '../../utils/group-messages';
 import type { TranslationTarget } from '../../../shared/translation-core';
 
-const props = defineProps<{ content: string; streaming?: boolean; sealed?: boolean; defaultOpen?: boolean; exportMode?: boolean; messageId?: string }>();
+const props = defineProps<{ content: string; streaming?: boolean; sealed?: boolean; defaultOpen?: boolean; exportMode?: boolean; messageId?: string; interrupted?: boolean }>();
+// P6（五项增强 2026-12-01）：半截思考「（已中断）」标题标识——ProcessGroup 传
+// processKind==='thinking:interrupted' 判定结果（isInterruptedThinking，group-messages 单源），
+// 模板在 label 之后恒渲染（折叠/展开标题旁均可见）。
+// round-001 修复（2026-12-02）：ProcessGroup.vue 不在本点申报清单、其接线行按越界恢复回退后，
+// prop 缺省路径改为组件内自判定（sessionStore 声明后定义）——messageId 有值时在活动会话
+// store.messages 中按 id 查找本行并复用同一单源判定；子 agent 快照/流式挂载（无 messageId
+// 或 store 内无此行）恒 false 零误标。
 
 // 导出模式：思考详情保持默认闭合、不可展开。
 const open = ref(props.exportMode ? false : (props.defaultOpen ?? !!props.streaming));
@@ -52,6 +60,13 @@ const active = computed(() => props.streaming || props.sealed === false);
 // sessionId 取活动会话（本组件只在活动会话视图内渲染——主流程消息与子 agent 快照同会话）。
 const sessionStore = useSessionStore();
 const translationStore = useTranslationStore();
+// P6 round-001 修复（2026-12-02）：interrupted prop 缺省时的组件内自判定（定义置于
+// sessionStore 之后；判定单源 = group-messages.isInterruptedThinking，与 ProcessGroup 原接线同源）。
+const isInterruptedThinkingSelf = computed(() => {
+  if (props.interrupted !== undefined || !props.messageId) return false;
+  const row = sessionStore.messages.find((m) => m.id === props.messageId);
+  return !!row && isInterruptedThinking(row);
+});
 // TaskQueuePanel 子 agent 思考快照自别（该文件零改动的范围收窄落点）：挂载后 DOM 位置不变，
 // .task-panel 祖先判定一次即可；判定前的首帧窗口内入口可点性由后置渲染覆盖（亚帧级，无实感）。
 const rootEl = ref<HTMLElement | null>(null);
@@ -240,6 +255,11 @@ watch(open, async (v) => {
       <button type="button" class="think-row__head" :class="{ 'think-row__head--open': open, 'think-row__head--readonly': exportMode }" :aria-expanded="open" :aria-controls="bodyId" @click="toggle">
         <span class="think-row__icon">💭</span>
         <span class="think-row__label">{{ active ? '思考中' : '思考完成' }}</span>
+        <!-- P6：半截思考「（已中断）」标识（折叠/展开标题旁恒可见——被打断的思考行）。
+             interrupted prop 显式优先；缺省（round-001 越界恢复后 ProcessGroup 接线行回退，
+             该文件不在本点申报清单）时按 messageId 在活动会话 store.messages 内自判定
+             （isInterruptedThinking 单源，group-messages）——子 agent 快照（无 messageId）恒 false。 -->
+        <span v-if="interrupted || isInterruptedThinkingSelf" class="think-row__interrupted">（已中断）</span>
         <span v-if="active" class="think-row__dots" aria-hidden="true"><span></span><span></span><span></span></span>
         <span v-else-if="!open && preview" class="think-row__preview">{{ preview }}…</span>
         <span v-if="open && !exportMode" class="think-row__count">{{ charCount.toLocaleString('zh-CN') }} 字</span>
@@ -347,6 +367,14 @@ watch(open, async (v) => {
   font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+/* P6：半截思考「（已中断）」标识——warn 色轻量标注（折叠/展开标题旁恒可见）。 */
+.think-row__interrupted {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--color-warn);
 }
 
 /* R5（问题 1）：「思考中」用 3 个脉冲动画点取代静态「···」，让用户看到动态反馈。 */

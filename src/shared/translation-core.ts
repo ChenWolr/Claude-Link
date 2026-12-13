@@ -17,6 +17,8 @@
 // 直书）、两死端点常量删除、sanitize 增 W4 配置迁移三规则（死种子剔除/规范种子补齐/endpoint
 // 剥离）。p8：P1-B 代理面回撤——translation 节出站代理地址字段删除、存量键 sanitize 剥离
 // （T-迁-7）；useProxy 透传保留（机械休眠面，评审 P3-7：无出厂/UI 入口消费者，机械保留原样）。
+// 2026-12-01 五项增强批次 P2：endpoint 配置面全量回撤——5 引擎固定官方域，全部 kind（含
+// bing-web）endpoint 一律剥离（存量兼容只读废键），原按 kind 分流的剥离常量随之删除。
 //
 // 目标语言固定简体中文（03-实施计划.md 假设标注 #1：不引设置项，最小影响面；各内置引擎
 // 适配器各自映射本引擎的简中字面）。
@@ -124,10 +126,10 @@ export const TRANSLATION_ENGINE_429_COOLDOWN_MS = 60_000;
 /** 探测固定短文本（en→zh，不写段缓存）。 */
 export const TRANSLATION_PROBE_TEXT = 'Hello, world. This is a connectivity check.';
 
-// ── 出厂端点种子（§5.2.3 各适配器端点；引擎条目 endpoint 缺省即用此值，端点数据化的种子真相源。
-//  p7/W4 起 bing-web 为唯一可配端点（域名口径）；google/baidu 两端点常量随死引擎整链删除。 ──
+// ── bing-web 出厂域（§5.2.3 域名口径；P2 2026-12-01 起 endpoint 配置面全量回撤，此常量仅供
+//  makeBingWeb 装配层消费——5 引擎固定官方域，配置条目 endpoint 剥离后不再有配置态覆盖面）。 ──
 
-/** bing-web：域名口径（cn.bing.com ↔ www.bing.com 可换；页面/接口 URL 由适配器按域名拼装）。 */
+/** bing-web：出厂域（cn.bing.com；页面/接口 URL 由适配器按域名拼装，恒定不受配置影响）。 */
 export const DEFAULT_BING_WEB_DOMAIN = 'cn.bing.com';
 
 /** 出厂引擎种子（零配置开箱即译的组定义；p7/W4 终态五元序——bing 直连 LLM 形态打头，五个
@@ -136,7 +138,7 @@ export const DEFAULT_BING_WEB_DOMAIN = 'cn.bing.com';
 export const DEFAULT_TRANSLATION_ENGINES: TranslationEngineConfig[] = [
   { id: 'seed-bing-web', kind: 'bing-web', enabled: true, order: 0 },
   { id: 'seed-alibaba-web', kind: 'alibaba-web', enabled: true, order: 1 },
-  { id: 'seed-qq-transmart', kind: 'qq-transmart', enabled: true, order: 2 },
+  { id: 'seed-volcengine-web', kind: 'volcengine-web', enabled: true, order: 2 },
   { id: 'seed-sogou-web', kind: 'sogou-web', enabled: true, order: 3 },
   { id: 'seed-youdao-web', kind: 'youdao-web', enabled: true, order: 4 },
 ];
@@ -348,28 +350,26 @@ export function renderTemplateUrl(template: string, values: TemplateRenderValues
 
 // ── 纯函数：translation 节读路径 sanitize（§5.2.2 纪律；config-manager 消费，契约可单测） ──
 
-// 2026-11-22 扩容批次 p7/W4 终态五 kind（google-gtx/baidu-web 已随死引擎清理移出联合类型）。
+// 2026-11-22 扩容批次 p7/W4 终态五 kind（google-gtx/baidu-web 已随死引擎清理移出联合类型）；
+// 2026-12-01 P1：2026-11-24 停服下线的原第三位免费引擎移出、volcengine-web（火山翻译）接入。
 const ENGINE_KIND_WHITELIST: readonly TranslationEngineKind[] = [
   'bing-web',
   'alibaba-web',
-  'qq-transmart',
+  'volcengine-web',
   'sogou-web',
   'youdao-web',
 ];
 
-/** W4 配置迁移规则①（契约钉死，评审 P1-5/P1-6）：已删除引擎的出厂种子 id——存量配置含这两
+/** W4 配置迁移规则①（契约钉死，评审 P1-5/P1-6）：已删除引擎的出厂种子 id——存量配置含这三
  *  id 的条目整条剔除（kind 白名单外已覆盖其正常形态；此规则兜「同 seed id 配越集/漂移 kind」
- *  的存量残留）；seed-youdao-web 保留（kind 存活、走 V2 重写后协议）。用户自定义 id 不受影响。 */
-const DEAD_SEED_IDS: readonly string[] = ['seed-google-gtx', 'seed-baidu-web'];
+ *  的存量残留）；seed-youdao-web 保留（kind 存活、走 V2 重写后协议）。用户自定义 id 不受影响。
+ *  2026-12-01 P1 追加 2026-11-24 停服下线引擎的出厂种子 id（字面见数组内新增项，整链移除）。 */
+const DEAD_SEED_IDS: readonly string[] = ['seed-google-gtx', 'seed-baidu-web', 'seed-qq-transmart'];
 
-/** W4 配置迁移规则③（评审 P1-5）：endpoint 不消费面——四 kind 固定多主机协议，endpoint 一律
- *  剥离（含存量 youdao V1 脏值）；bing-web（域名口径）保留。 */
-const ENDPOINT_STRIP_KINDS: ReadonlySet<TranslationEngineKind> = new Set<TranslationEngineKind>([
-  'alibaba-web',
-  'qq-transmart',
-  'sogou-web',
-  'youdao-web',
-]);
+/** 2026-12-01 五项增强批次 P2：endpoint 配置面全量回撤——5 引擎固定官方域，endpoint 无任何
+ *  配置语义（存量兼容只读废键：类型字段保留供旧配置反序列化，读路径一律剥离）。原 W4 规则③
+ *  「四 kind 剥离 + bing-web 域名口径保留」随 bing 前端输入框拆除升级为全 kind 剥离，
+ *  按 kind 分流的剥离常量随之删除。 */
 
 /**
  * translation 节 sanitize（读路径恒产出该键；写路径不清洗；旧配置缺键读出种子不报错、
@@ -380,14 +380,17 @@ const ENDPOINT_STRIP_KINDS: ReadonlySet<TranslationEngineKind> = new Set<Transla
  * 2. W4 规则①：id ∈ DEAD_SEED_IDS 的条目整条剔除；
  * 3. W4 规则②规范种子补齐：五规范种子凡 config 中缺席者（按 id 判定，缺 id 才补）自动追加，
  *    order =（在场条目最大 order + 1）起递增殿后（评审 P1-6 读法 B 钉：存量 bing(1)/youdao(2)
- *    的存量配置补齐终序 [bing,youdao,alibaba,qq,sogou] 且 order 单调无撞号）；在场条目的
+ *    的存量配置补齐终序 [bing,youdao,alibaba,volcengine,sogou] 且 order 单调无撞号）；在场条目的
  *    启停/排序不覆盖（用户显式 enabled:false 的种子仅缺 id 时补）；
- * 4. W4 规则③：ENDPOINT_STRIP_KINDS 四 kind 的 endpoint 一律剥离（含存量 V1 脏值），
- *    bing-web endpoint 保留；
+ * 4. P2（2026-12-01）：endpoint 存量兼容只读废键——全部 kind（含 bing-web）一律剥离
+ *    （空白/域名/带协议脏值均剥离，不报错不误禁引擎；5 引擎固定官方域由适配器装配层消费）；
  * 5. useProxy 透传保留（机械休眠面，评审 P3-7 口径：无出厂/UI 入口消费者，机械保留原样，
  *    将来引擎加回即恢复消费）；
  * 6. P1-B 代理面回撤（p8/W4）：存量出站代理地址键一律剥离（任意值型——字段已删，它存在的
  *    唯一理由是 google，google 已剔除；出站代理仅剩 env > 系统代理链）。
+ * 7. D-07 order 归一（2026-12-01 P1）：规则②补齐（缺失种子按 maxOrder+1 递增殿后）后，再按
+ *    order 升序稳定排序并原地重赋连续 order = 0, 1, ..., n-1——100% 保持用户相对优先级不变，
+ *    满足「连续无跳号」契约；重复读取幂等（输入已连续时重赋为同值）。
  */
 export function sanitizeTranslationConfig(raw: unknown): TranslationConfig {
   const rawEngines =
@@ -408,18 +411,14 @@ export function sanitizeTranslationConfig(raw: unknown): TranslationConfig {
       const order = typeof e.order === 'number' && Number.isFinite(e.order) && Number.isInteger(e.order)
         ? e.order
         : engines.length;
-      // W4 规则③：四 kind 不消费 endpoint，一律剥离（空值兜底语义不变；bing-web 保留）。
-      const endpoint =
-        !ENDPOINT_STRIP_KINDS.has(kind) && typeof e.endpoint === 'string' && e.endpoint.trim() !== ''
-          ? e.endpoint.trim()
-          : undefined;
+      // P2（2026-12-01）：endpoint 存量兼容只读废键——全部 kind 一律剥离（含 bing-web），
+      // 产出条目不含 'endpoint' 键（空白/域名/带协议脏值均剥离且不报错不误禁引擎）。
       const useProxy = typeof e.useProxy === 'boolean' ? e.useProxy : undefined;
       engines.push({
         id,
         kind,
         enabled,
         order,
-        ...(endpoint !== undefined ? { endpoint } : {}),
         ...(useProxy !== undefined ? { useProxy } : {}),
       });
     }
@@ -436,6 +435,10 @@ export function sanitizeTranslationConfig(raw: unknown): TranslationConfig {
     if (presentIds.has(seed.id)) continue;
     engines.push({ ...seed, order: nextOrder++ });
   }
+  // D-07 order 归一（2026-12-01 P1）：按 order 升序稳定排序（Array.prototype.sort 稳定——同
+  // order 保持追加序）后原地重赋连续 0..n-1。在场条目启停与相对优先级 100% 不变；重复读取幂等。
+  engines.sort((a, b) => a.order - b.order);
+  for (let i = 0; i < engines.length; i += 1) engines[i]!.order = i;
   // P1-B 代理面回撤（p8/W4）：translation 节的出站代理地址字段整链删除——它存在的唯一理由是
   // google（已剔除）。存量键不透传（任意值型一律剥，重构造产物天然剥离）；评审 P3-7 口径：
   // 无出厂/UI 入口消费者，机械保留原样。useProxy 透传保留（上方字段面注释）。

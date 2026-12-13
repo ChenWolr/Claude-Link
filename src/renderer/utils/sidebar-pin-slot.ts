@@ -1,8 +1,10 @@
 // sidebar-pin-slot.ts
 // U8（2026-11-30 UI polish 八项，裁决 D5）：侧栏会话卡「标题左侧单一 16px leading 槽」5 态决策表。
 // 纯逻辑模块，不依赖 Vue、Pinia、Electron——Node 侧 100% 可直测（tdd-ui-polish-u8-single-pin-slot-verify.ts
-// A 组全枚举 80 组合），AppSidebar.vue 用同一状态机驱动模板 v-if 与语义类（--urgent 等），
-// CSS 只按语义类做零延迟互斥显隐（零 :has()）。
+// A 组全枚举 80 组合），AppSidebar.vue 用同一状态机驱动模板 v-if 与语义类（--urgent 等）。
+// CSS 显隐契约（A7 2026-12-05 同步）：零延迟互斥显隐走 :hover + :focus-visible +
+// :has(.session-card__pinbtn:focus-visible) 三路（键盘 Tab 聚焦可达；鼠标点击残留焦点不显形），
+// 左槽规则零 :focus-within（AppSidebar.vue 为该契约唯一事实源，本文件只描述不承载）。
 //
 // 对齐 ZCode TaskListItem（packages/ui/src/TaskListItem.tsx L516-624）：状态圆点与唯一置顶按钮
 // 复用同一 leading 槽、互斥显示；右侧操作区绝无第二个图钉（双置顶图标结构级根绝）。

@@ -68,7 +68,16 @@ export function resolveSessionModel(
         invalidOverride = true;
       }
     }
-    if (!modelId && lastUsed?.modelId && provider.models.some((m) => m.id === lastUsed.modelId)) {
+    // P3（五项增强 2026-12-01）：lastUsed.modelId 借用前严格校验归属——lastUsed.providerId
+    // 必须与当前解析出的 provider.id 同源，且模型确在该 provider 库内。缺 providerId 校验时，
+    // 跨供应商同名模型（如 A、B 库各有 'shared-m'，lastUsed 属 B）会被串用进 A 会话，
+    // 产出非法的 (A, B's-model) 混搭；不同源时一律回落 provider.models[0]。
+    if (
+      !modelId &&
+      lastUsed?.modelId &&
+      lastUsed.providerId === provider.id &&
+      provider.models.some((m) => m.id === lastUsed.modelId)
+    ) {
       modelId = lastUsed.modelId;
     }
     modelId ??= provider.models[0]?.id ?? null;

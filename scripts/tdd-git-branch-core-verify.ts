@@ -95,6 +95,42 @@ function symRefOrNull(cwd: string): string | null {
 // finally 递归删除。
 const CACHE_BASE = process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache');
 fs.mkdirSync(CACHE_BASE, { recursive: true });
+
+// F4（round-003 R2-M-05）启动清扫：缓存根下同前缀 `p4a-git-branch-*` 且 mtime 超过 2 小时
+// 的残留目录一律递归删除（历史残仓实证：Windows 文件占用竞态下 finally 重试后放弃，
+// 缓存根 12-05~12-07 累积 13 个残仓）。R3-P3-01 根修：阈值从 24h 收紧到 2h，使同一天内
+// 高频重跑留下的残仓也能在下一次启动时被兜底清扫。只删本脚本自己的前缀，其他目录一概不动；
+// 清扫失败与 finally 清理同语义——非致命，打印残留路径后继续，不影响退出码。
+const STALE_TEMP_REPO_MS = 2 * 60 * 60 * 1000;
+const TEMP_REPO_PREFIX = 'p4a-git-branch-';
+function sweepStaleTempRepos(): void {
+  let names: string[];
+  try {
+    names = fs.readdirSync(CACHE_BASE);
+  } catch {
+    return; // 缓存根不可读（极端环境）→ 跳过清扫，不影响主流程
+  }
+  const cutoffMs = Date.now() - STALE_TEMP_REPO_MS;
+  for (const name of names) {
+    if (!name.startsWith(TEMP_REPO_PREFIX)) continue;
+    const dir = path.join(CACHE_BASE, name);
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(dir);
+    } catch {
+      continue; // 并发竞态下已消失/暂不可读 → 跳过
+    }
+    if (!st.isDirectory() || st.mtimeMs > cutoffMs) continue;
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      console.log(`🧹 已清扫陈旧临时仓残留：${name}（mtime ${st.mtime.toISOString()}）`);
+    } catch (err) {
+      console.error(`⚠️ 陈旧临时仓清扫失败（非致命，残留于 ${dir}）：${String(err)}`);
+    }
+  }
+}
+sweepStaleTempRepos();
+
 const baseDir = fs.mkdtempSync(path.join(CACHE_BASE, 'p4a-git-branch-'));
 
 function makeRepo(name: string): string {
@@ -618,6 +654,14 @@ async function main(): Promise<void> {
       rejected = true;
     }
     const elapsed = Date.now() - t0;
+    // R3-P3-01 根修：git 的 600ms 超时只杀直接子进程 git.exe，钩子链 sh → sleep 5 作为遗孤
+    // 仍占用该临时仓约 5s；清理窗口必须覆盖遗孤生命周期，否则 finally 的 rmSync 撞 EBUSY
+    // 泄漏残仓。同步等满「本次 checkout 发起后 5600ms」（钩子 5s + 600ms 余量），
+    // 不等同于把 reject 的耗时断言放宽——elapsed 仍在等待前取值，语义零变化。
+    const sinceCheckout = Date.now() - t0;
+    if (sinceCheckout < 5600) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5600 - sinceCheckout);
+    }
     check('timeoutMs:600 命中 5s 慢钩子 → runGitRaw reject（写路径超时不静默吞）', rejected, '未拒绝');
     // 界取 2900ms（<3s 默认超时）：本机典型 ≈630ms，6 路满载实测稳定；只要 timeoutMs 选项未接通
     // （默认 3000ms）elapsed ≥3000 仍必红，判别力零损失，仅放大极端负载下的安全余量。
@@ -642,21 +686,53 @@ async function main(): Promise<void> {
     const envFile = path.join(repo, '.git', 'p4a-hook-env.txt');
     const golLine = (text: string): string =>
       (text.split('\n').find((l) => l.startsWith('GIT_OPTIONAL_LOCKS=')) ?? '(absent)');
-    // ① 带 optionalLocksZero: true → 子进程 env 注入 GIT_OPTIONAL_LOCKS=0
-    const withOpt = await runGitRaw(repo, ['checkout', 'feat-env'], { optionalLocksZero: true });
-    check('探针① checkout 本身成功（钩子可执行）', withOpt.code === 0, JSON.stringify(withOpt));
-    check('optionalLocksZero:true → 子进程 env 含 GIT_OPTIONAL_LOCKS=0',
-      fs.existsSync(envFile) && golLine(fs.readFileSync(envFile, 'utf8')) === 'GIT_OPTIONAL_LOCKS=0',
-      fs.existsSync(envFile) ? golLine(fs.readFileSync(envFile, 'utf8')) : 'hook env 文件未生成');
-    // ② 不带选项 → 子进程 env 不再含 GIT_OPTIONAL_LOCKS=0（模块加载全局钉入已移除；
-    //    旧实现顶层 process.env 钉入会经 {...process.env} 泄漏进每一次子进程 → 此断言必红）
-    fs.rmSync(envFile, { force: true });
-    const withoutOpt = await runGitRaw(repo, ['checkout', def]);
-    check('探针② checkout 本身成功', withoutOpt.code === 0, JSON.stringify(withoutOpt));
-    const absent = !fs.existsSync(envFile) || !/^GIT_OPTIONAL_LOCKS=0$/m.test(fs.readFileSync(envFile, 'utf8'));
-    check('未传 optionalLocksZero → 子进程 env 不含 GIT_OPTIONAL_LOCKS=0（全局钉入已移除）',
-      absent,
-      fs.existsSync(envFile) ? golLine(fs.readFileSync(envFile, 'utf8')) : 'hook env 文件未生成');
+    // ── P3-06 fixture：两次 checkout 探针前保存宿主 GIT_OPTIONAL_LOCKS、清空、finally 恢复 ──
+    // 探针②断言「未传 optionalLocksZero → 子进程 env 不含 GIT_OPTIONAL_LOCKS=0」；宿主预设该
+    // 变量时继承是现有实现语义（非全局钉入回潮），不隔离会让本卷在宿主预设下误报。清空仅
+    // 作用于本夹具窗，finally 严格恢复原值（含原变量不存在→删除），零污染后续段与宿主进程。
+    const hadHostGol = Object.prototype.hasOwnProperty.call(process.env, 'GIT_OPTIONAL_LOCKS');
+    const hostGol = process.env.GIT_OPTIONAL_LOCKS;
+    try {
+      delete process.env.GIT_OPTIONAL_LOCKS;
+      // ① 带 optionalLocksZero: true → 子进程 env 注入 GIT_OPTIONAL_LOCKS=0
+      const withOpt = await runGitRaw(repo, ['checkout', 'feat-env'], { optionalLocksZero: true });
+      check('探针① checkout 本身成功（钩子可执行）', withOpt.code === 0, JSON.stringify(withOpt));
+      check('optionalLocksZero:true → 子进程 env 含 GIT_OPTIONAL_LOCKS=0',
+        fs.existsSync(envFile) && golLine(fs.readFileSync(envFile, 'utf8')) === 'GIT_OPTIONAL_LOCKS=0',
+        fs.existsSync(envFile) ? golLine(fs.readFileSync(envFile, 'utf8')) : 'hook env 文件未生成');
+      // ② 不带选项 → 子进程 env 不再含 GIT_OPTIONAL_LOCKS=0（模块加载全局钉入已移除；
+      //    旧实现顶层 process.env 钉入会经 {...process.env} 泄漏进每一次子进程 → 此断言必红）
+      fs.rmSync(envFile, { force: true });
+      const withoutOpt = await runGitRaw(repo, ['checkout', def]);
+      check('探针② checkout 本身成功', withoutOpt.code === 0, JSON.stringify(withoutOpt));
+      const absent = !fs.existsSync(envFile) || !/^GIT_OPTIONAL_LOCKS=0$/m.test(fs.readFileSync(envFile, 'utf8'));
+      check('未传 optionalLocksZero → 子进程 env 不含 GIT_OPTIONAL_LOCKS=0（全局钉入已移除）',
+        absent,
+        fs.existsSync(envFile) ? golLine(fs.readFileSync(envFile, 'utf8')) : 'hook env 文件未生成');
+    } finally {
+      if (hadHostGol) process.env.GIT_OPTIONAL_LOCKS = hostGol;
+      else delete process.env.GIT_OPTIONAL_LOCKS;
+    }
+    // ③ 宿主继承独立一例：显式预设宿主 0，未传选项的子进程 env 应继承宿主 0
+    //（证「未传=继承宿主」为设计语义，非全局钉入回潮；与夹具窗内的清空断言互补）。
+    const inheritEnvFile = path.join(repo, '.git', 'p4a-hook-env-inherit.txt');
+    withTransientRetry(() =>
+      fs.writeFileSync(
+        path.join(repo, '.git', 'hooks', 'post-checkout'),
+        '#!/bin/sh\nenv > "$(git rev-parse --absolute-git-dir)/p4a-hook-env-inherit.txt"\n',
+        'utf8',
+      ));
+    try {
+      process.env.GIT_OPTIONAL_LOCKS = '0';
+      const inherited = await runGitRaw(repo, ['checkout', def]);
+      check('探针③ 宿主继承 checkout 本身成功', inherited.code === 0, JSON.stringify(inherited));
+      check('未传 optionalLocksZero 时继承宿主 GIT_OPTIONAL_LOCKS（非全局钉入）',
+        fs.existsSync(inheritEnvFile) && golLine(fs.readFileSync(inheritEnvFile, 'utf8')) === 'GIT_OPTIONAL_LOCKS=0',
+        fs.existsSync(inheritEnvFile) ? golLine(fs.readFileSync(inheritEnvFile, 'utf8')) : 'hook env 文件未生成');
+    } finally {
+      if (hadHostGol) process.env.GIT_OPTIONAL_LOCKS = hostGol;
+      else delete process.env.GIT_OPTIONAL_LOCKS;
+    }
   }
 
   // ── O. 源码结构契约（P4-E2 源码钉 + P3-11 真实实现断言 + Wave 边界）───────────────
@@ -866,18 +942,31 @@ async function main(): Promise<void> {
     fail += 1;
     console.error(`\n💥 未捕获异常：${err instanceof Error ? err.stack : String(err)}`);
   } finally {
-    // 清理尽力而为（闸门加固）：并发负载/杀软短暂占用导致 rmSync 失败时重试后放弃，
-    // 不得翻转本脚本退出码——残留仅发生在指定缓存根内，属可接受非致命态。
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      try {
-        fs.rmSync(baseDir, { recursive: true, force: true });
-        break;
-      } catch (err) {
-        if (attempt === 3) {
-          console.error(`\n⚠️ 临时仓清理失败（非致命，残留于 ${baseDir}）：${String(err)}`);
-          break;
+    // 清理尽力而为（闸门加固 + F4/R3-P3-01 根修）：并发负载/杀软短暂占用导致 rmSync 失败时
+    // 先用 Node 原生递归删除重试参数（maxRetries:10 × retryDelay:100ms，EBUSY/EPERM 类
+    // Windows 占用竞态专用），仍失败再手动退避重试 8 次 ×1000ms（共 8s；覆盖 hook 遗孤
+    // 5s 生命周期 + 600ms timeout 余量，也覆盖「目录被活进程作为 cwd 锁住」——该形态
+    // rmSync 0–2ms 即抛 EBUSY、原生重试救不回，由这里的手动重试窗口兜住）。之后放弃——
+    // 不得翻转本脚本退出码，但失败必须打印残留路径。残留路径下次运行由启动清扫兜底（mtime>2h）。
+    const rmTempRepo = (): void => {
+      fs.rmSync(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    };
+    try {
+      rmTempRepo();
+    } catch (firstErr) {
+      let removed = false;
+      let lastErr: unknown = firstErr;
+      for (let attempt = 1; attempt <= 8 && !removed; attempt += 1) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); // 同步休眠 1000ms 后退避重试
+        try {
+          rmTempRepo();
+          removed = true;
+        } catch (err) {
+          lastErr = err;
         }
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+      }
+      if (!removed) {
+        console.error(`\n⚠️ 临时仓清理失败（非致命，残留于 ${baseDir}）：${String(lastErr)}`);
       }
     }
   }

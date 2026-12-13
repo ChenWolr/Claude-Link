@@ -113,6 +113,10 @@ const defaultConfig: StoredConfig = {
   disableFeedbackSurvey: true,
   disableTelemetry: true,
   disableNonessentialTraffic: true,
+  // 子 Agent 默认后台运行（2026-12-05 七项修复 A3，决策 D1/D8）：默认开（D1 用户定案）。
+  // 开启时压过 disableBackgroundTasks 的禁用注入（绝不赋 '0'，启用=不注入该禁用键）；
+  // 存量配置显式 false 仍优先（读路径 ?? true 只兜空值）。
+  subagentAlwaysBackground: true,
   // 失焦系统通知默认开（保留既有「完成/中断时弹通知」行为）；后台运行默认关（保持「关闭即退出」）。
   notifyOnLeave: true,
   minimizeToTray: false,
@@ -134,7 +138,7 @@ const defaultConfig: StoredConfig = {
   // 字段定义保留仅为兼容存量 config.json——watcher 侧无条件跳过自动 CLI 重探
   //（src/main/index.ts triggerGlobalProbe 恒 () => true），旧配置残留 true 亦不触发。
   skillAutoSync: false,
-  // AI 回复翻译引擎组（2026-11-20 第三轮 R6）：出厂种子五条（bing-web/alibaba-web/qq-transmart/
+  // AI 回复翻译引擎组（2026-11-20 第三轮 R6）：出厂种子五条（bing-web/alibaba-web/volcengine-web/
   // sogou-web/youdao-web，全 enabled 全直连）——零配置零 key 零费用开箱即译。种子常量单一真相源
   // 在 shared/translation-core.ts（与渲染层共用）；读路径 sanitize（getConfig →
   // sanitizeTranslationConfig）兜底脏值（越集 kind 条目静默剔除），写路径不清洗
@@ -358,6 +362,9 @@ export function getConfig(): AppConfig {
     disableFeedbackSurvey: config.disableFeedbackSurvey ?? true,
     disableTelemetry: config.disableTelemetry ?? true,
     disableNonessentialTraffic: config.disableNonessentialTraffic ?? true,
+    // 子 Agent 默认后台运行（A3）：老配置缺键读出默认开（?? true 双保险，与 electron-store
+    // defaults 兜底同语义）；用户显式 false 优先不被覆盖。
+    subagentAlwaysBackground: config.subagentAlwaysBackground ?? true,
     lastUsedProviderId: config.lastUsedProviderId ?? null,
     lastUsedModelId: config.lastUsedModelId ?? null,
     notifyOnLeave: config.notifyOnLeave ?? true,

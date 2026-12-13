@@ -12,7 +12,7 @@
 //   P1A-T2  假代理对 CONNECT 应答 500；bing-web(useProxy 出厂域) + loopback bing 接管
 //           → bing 尝试确实发生（CONNECT 目标 = cn.bing.com:443 捕获）且失败形态结束、组降级
 //           loopback bing 接管出译文、done、无 error 推送（T25-a 断言在隧道失败输入下成立）。
-//           RB-P1-P1A-T2（p7/W4 载体 re-base）：受害者换 bing-web；接管面因 alibaba/qq/sogou/
+//           RB-P1-P1A-T2（p7/W4 载体 re-base；2026-12-01 P1 换载）：受害者换 bing-web；接管面因 alibaba/volcengine/sogou/
 //           youdao 均不消费 endpoint（P1-5），真实传输路径下用第二个 bing-web（loopback TLS）——
 //           与清单字面「alibaba 接管」的偏差已申报
 //   P1A-T2b（F-r1-12 收口钉，载体 bing-web）CONNECT 200 交付后隧道 socket 立即 destroy（失败源
@@ -111,6 +111,7 @@ process.env.CLAUDE_LINK_TEST_USERDATA = P1_TEMP_DIR;
 // ── TLS 环回自签证书（openssl 预生成内嵌；CN=127.0.0.1、SAN=IP:127.0.0.1,DNS:localhost；
 //  仅测试卷使用，非敏感材料） ──
 
+// TEST-ONLY FIXTURE（M-9）：本地自签测试证书/私钥 PEM，仅供本卷环回 TLS；非生产凭据。
 const P1_TEST_CERT = [
   '-----BEGIN CERTIFICATE-----',
   'MIIDJTCCAg2gAwIBAgIUJwWkvz0YNRjKtYy6fVNEeH/UuAIwDQYJKoZIhvcNAQEL',
@@ -287,7 +288,10 @@ function runInVm(js: string, extraGlobals: Record<string, unknown>, requireShim:
 }
 
 /** node:tls 垫片：注入测试 CA（本卷引擎全部环回 TLS 目标；SNI 可能为 ''（IP 直连无 SNI 形态），
- *  故不按 servername 键控，恒注入——本卷无任何非环回 TLS 出站）。 */
+ *  故不按 servername 键控，恒注入——本卷无任何非环回 TLS 出站）。
+ *  2026-12-01 P2 随动：endpoint 配置面回撤后 makeBingWeb 恒用出厂域 cn.bing.com——隧道内
+ *  TLS 握手目标主机 = cn.bing.com（自签证书 SAN 仅 IP:127.0.0.1/DNS:localhost），故对 connect
+ *  选项补 checkServerIdentity 恒过（夹具注入面；生产 checkServerIdentity 路径零触碰）。 */
 const tlsShim: typeof tls = (() => {
   const real = require('node:tls') as typeof tls;
   const shim = { ...real } as { -readonly [K in keyof typeof tls]: typeof tls[K] } & typeof tls;
@@ -295,6 +299,7 @@ const tlsShim: typeof tls = (() => {
     const opts = args[0];
     if (opts && typeof opts === 'object' && !Array.isArray(opts)) {
       (opts as Record<string, unknown>).ca = [P1_TEST_CERT];
+      (opts as Record<string, unknown>).checkServerIdentity = () => undefined;
       return (real.connect as (...a: unknown[]) => tls.TLSSocket)(...(args as Parameters<typeof real.connect>));
     }
     return (real.connect as (...a: unknown[]) => tls.TLSSocket)(...(args as Parameters<typeof real.connect>));
@@ -306,22 +311,34 @@ const tlsShim: typeof tls = (() => {
  *  RB-P1-P1C-T4（p7 收口）定向重写：alibaba-web 为固定多主机协议不消费 endpoint（评审 P1-5，
  *  适配器 URL 恒出厂域 translate.alibaba.com）——P1C-T4 载体改 alibaba 后经垫片把该域的请求
  *  重写进环回 TLS 端点（alibabaRedirectPort 非 null 时生效，用例 finally 复位），否则放行原样
- *  （其余用例零影响）。重写后 hostname ∈ 环回集 → CA 注入分支照常生效。 */
+ *  （其余用例零影响）。重写后 hostname ∈ 环回集 → CA 注入分支照常生效。
+ *  2026-12-01 P2 随动：endpoint 配置面回撤后 bing 出站恒 cn.bing.com（默认 agent 直连路径），
+ *  校验主机名 ≠ 证书 SAN——环回集判定补 cn.bing.com（测试专用域），命中时注入 ca +
+ *  checkServerIdentity 恒过（夹具注入面；生产校验路径零触碰）。 */
 let alibabaRedirectPort: number | null = null;
+/** 2026-12-01 P2 随动：bing 出站恒出厂域 cn.bing.com（endpoint 回撤）——直连路径的环回定向
+ *  端口（bingRedirectPort 非 null 时把该域请求重写进环回 TLS 端点；用例 try/finally 复位）。
+ *  隧道路径目标 = cn.bing.com:443 CONNECT（假代理捕获面不动，tlsUpstreamPort 已接环回）。 */
+let bingRedirectPort: number | null = null;
 const httpsShim: typeof https = (() => {
   const real = require('node:https') as typeof https;
-  const loopback = new Set(['127.0.0.1', 'localhost', '::1']);
+  const loopback = new Set(['127.0.0.1', 'localhost', '::1', 'cn.bing.com']);
   const shim = { ...real } as { -readonly [K in keyof typeof https]: typeof https[K] } & typeof https;
   (shim as { request: unknown }).request = (...args: unknown[]) => {
     const first = args[0];
     if (typeof first === 'object' && first !== null && !(first instanceof URL)) {
-      const opts = first as { hostname?: unknown; port?: unknown; ca?: unknown };
+      const opts = first as { hostname?: unknown; port?: unknown; ca?: unknown; checkServerIdentity?: unknown };
       if (alibabaRedirectPort !== null && opts.hostname === 'translate.alibaba.com') {
         opts.hostname = '127.0.0.1';
         opts.port = String(alibabaRedirectPort);
       }
+      if (bingRedirectPort !== null && opts.hostname === 'cn.bing.com' && !opts.agent) {
+        opts.hostname = '127.0.0.1';
+        opts.port = String(bingRedirectPort);
+      }
       if (loopback.has(String(opts.hostname ?? '')) && opts.ca === undefined) {
         opts.ca = [P1_TEST_CERT];
+        opts.checkServerIdentity = () => undefined;
       }
     }
     return (real.request as (...a: unknown[]) => http.ClientRequest)(...(args as Parameters<typeof real.request>));
@@ -444,8 +461,9 @@ function firstStatus(loaded: LoadedService, sessionId: string): string | undefin
   return loaded.mod.getTranslationStates(sessionId)[0]?.status;
 }
 
-// RB-P1 卷随动（2026-11-22 扩容批次 p7/W4 re-base）：夹具种子换终态五序（bing→alibaba→qq→
-// sogou→youdao，order 0..4）——google-gtx/baidu-web 死引擎剔除（00 计划 W4），夹具不得残留
+// RB-P1 卷随动（2026-11-22 扩容批次 p7/W4 re-base；2026-12-01 P1 换载）：夹具种子换终态五序
+//（bing→alibaba→volcengine→sogou→youdao，order 0..4）——google-gtx/baidu-web 死引擎剔除（00 计划 W4）、
+// 2026-11-24 停服腾讯引擎整链移除，夹具不得残留
 // 死 kind；消费面 P1B-T4（resolveOutboundProxy 单测）与 P1B-T6（探测行数/engines 落盘计数断言
 // 随动 4→5）。p8（P1-B 代理面回撤）：T6 翻转（落盘载荷无 proxyUrl 键）、T7 夹具 proxyUrl 键删
 // （断言随剥离形态改）、T8 翻转不存在钉、T10 env 载体改写 + 接线字面零命中、INV 结构收口翻转；
@@ -454,7 +472,7 @@ function seedEngines(): Array<{ id: string; kind: string; enabled: boolean; orde
   return [
     { id: 'bing-web', kind: 'bing-web', enabled: true, order: 0 },
     { id: 'alibaba-web', kind: 'alibaba-web', enabled: true, order: 1 },
-    { id: 'qq-transmart', kind: 'qq-transmart', enabled: true, order: 2 },
+    { id: 'volcengine-web', kind: 'volcengine-web', enabled: true, order: 2 },
     { id: 'sogou-web', kind: 'sogou-web', enabled: true, order: 3 },
     { id: 'youdao-web', kind: 'youdao-web', enabled: true, order: 4 },
   ];
@@ -687,12 +705,16 @@ async function main(): Promise<void> {
 
   // RB-P1-P1A-T2（p7/W4 载体 re-base）：受害者换 bing-web（useProxy=true、出厂域 cn.bing.com →
   // CONNECT 目标 = cn.bing.com:443 捕获）；接管面按清单语义为「loopback 接管出译文」——alibaba/
-  // qq/sogou/youdao 均为固定多主机协议不消费 endpoint（评审 P1-5），真实传输路径下唯一可指向
+  // volcengine/sogou/youdao 均为固定主机协议不消费 endpoint（评审 P1-5），真实传输路径下唯一可指向
   // loopback 的存活引擎是 bing-web（域名口径 endpoint），故接管条目用第二个 bing-web（loopback
   // TLS 域名替换）。与清单字面（alibaba 接管）的偏差在此申报，降级语义本身不变。
   await runCheck('P1A-T2（载体 bing-web）假代理 CONNECT 500：bing 尝试确实发生（CONNECT 目标 = cn.bing.com:443）且失败、组降级 loopback bing 接管、done、无 error 推送', async () => {
     const proxy500 = await makeConnectProxy({ rejectWithStatus: 500 });
     const tlsFix = await makeTlsLoopbackServer(makeBingHandler('隧道降级译文'));
+    // 2026-12-01 P2 随动：endpoint 回撤后两 bing 条目出站主机恒 cn.bing.com——接管条目（无 agent
+    // 直连路径）经 bingRedirectPort 重写进环回；受害者（agent 隧道路径）不重写，CONNECT 目标
+    // 保持出厂域字面（断言面不变）。
+    bingRedirectPort = tlsFix.port;
     try {
       const engines = [
         { id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, useProxy: true },
@@ -718,6 +740,7 @@ async function main(): Promise<void> {
       assert.ok(st?.segments[0]?.translated === '隧道降级译文', `降级接管译文不符：${st?.segments[0]?.translated}`);
       assert.ok(!loaded.pushes.some((p) => p.payload.kind === 'error'), '降级吸收后不得呈现 error 推送');
     } finally {
+      bingRedirectPort = null;
       await proxy500.close();
       await tlsFix.close();
     }
@@ -736,6 +759,9 @@ async function main(): Promise<void> {
     process.on('unhandledRejection', onUncaught);
     const proxyKill = await makeConnectProxy({ destroyAfter200: true });
     const tlsFix = await makeTlsLoopbackServer(makeBingHandler('TLS层降级译文'));
+    // 2026-12-01 P2 随动（同 P1A-T2）：接管条目直连路径经 bingRedirectPort 重写进环回；
+    // 受害者隧道路径不重写（CONNECT 目标断言保持出厂域字面）。
+    bingRedirectPort = tlsFix.port;
     try {
       const engines = [
         { id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, useProxy: true },
@@ -770,6 +796,7 @@ async function main(): Promise<void> {
       assert.ok(!loaded.pushes.some((p) => p.payload.kind === 'error'), '降级吸收后不得呈现 error 推送');
       assert.deepEqual(uncaught, [], `TLS 失败路径产生未捕获异常/未处置拒绝：${uncaught.join(' | ')}`);
     } finally {
+      bingRedirectPort = null;
       process.removeListener('uncaughtException', onUncaught);
       process.removeListener('unhandledRejection', onUncaught);
       await proxyKill.close();
@@ -780,6 +807,7 @@ async function main(): Promise<void> {
   await runCheck('P1A-T3（载体 bing-web）env 全空 + resolveProxy DIRECT + 哨兵代理在场：直连命中 loopback TLS、哨兵零 CONNECT', async () => {
     const sentinel = await makeConnectProxy({});
     const tlsFix = await makeTlsLoopbackServer(makeBingHandler('直连译文'));
+    bingRedirectPort = tlsFix.port; // P2 随动：直连路径出站恒 cn.bing.com → 环回重写
     try {
       const engines = [
         { id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${tlsFix.port}`, useProxy: true },
@@ -800,6 +828,7 @@ async function main(): Promise<void> {
       const st = loaded.mod.getTranslationStates(SID)[0];
       assert.ok(st?.segments[0]?.translated === '直连译文', `直连译文不符：${st?.segments[0]?.translated}`);
     } finally {
+      bingRedirectPort = null;
       await sentinel.close();
       await tlsFix.close();
     }
@@ -808,6 +837,7 @@ async function main(): Promise<void> {
   await runCheck('P1A-T4 env 指哨兵 + bing(useProxy=false)：bing 照常成功、哨兵零 CONNECT、resolveOutboundProxy(false) 恒 null', async () => {
     const sentinel = await makeConnectProxy({});
     const tlsFix = await makeTlsLoopbackServer(makeBingHandler('直连必应译文'));
+    bingRedirectPort = tlsFix.port; // P2 随动：直连路径出站恒 cn.bing.com → 环回重写
     try {
       const engines = [
         { id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${tlsFix.port}` },
@@ -826,6 +856,7 @@ async function main(): Promise<void> {
       const st = loaded.mod.getTranslationStates(SID)[0];
       assert.ok(st?.segments[0]?.translated === '直连必应译文', `bing 译文不符：${st?.segments[0]?.translated}`);
     } finally {
+      bingRedirectPort = null;
       await sentinel.close();
       await tlsFix.close();
     }
@@ -1029,6 +1060,7 @@ async function main(): Promise<void> {
     // resolveOutboundProxy(false, …) 位置实参承载（休眠机械面第二参签名保留）。
     const sentinel = await makeConnectProxy({});
     const tlsFix = await makeTlsLoopbackServer(makeBingHandler('配置代理直连译文'));
+    bingRedirectPort = tlsFix.port; // P2 随动：直连路径出站恒 cn.bing.com → 环回重写
     try {
       const engines = [
         { id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${tlsFix.port}` },
@@ -1050,6 +1082,7 @@ async function main(): Promise<void> {
       const st = loaded.mod.getTranslationStates(SID)[0];
       assert.ok(st?.segments[0]?.translated === '配置代理直连译文', `bing 译文不符：${st?.segments[0]?.translated}`);
     } finally {
+      bingRedirectPort = null;
       await sentinel.close();
       await tlsFix.close();
     }
@@ -1075,8 +1108,11 @@ async function main(): Promise<void> {
     // 无独立保存按钮/IPC 通道。块解析定位（p8 随动申报：原 [\s\S]{0,400} 距离窗被批外交织条目
     // （skillOverrides/webAccess 注释块）撑破——'translation' 距声明 779 字符，p7 基线绿跑后
     // 被撑破，非本点引入；语义 = translation ∈ PERSISTED_FIELDS 块，窗口化改块化定位更稳）。
-    const pfStart = configPageSrc.indexOf('const PERSISTED_FIELDS');
-    const pfBlock = pfStart >= 0 ? configPageSrc.slice(pfStart, configPageSrc.indexOf('] as const', pfStart)) : '';
+    // round-004 G1 单源上移（J4 最小同步）：页面挂单源——pfBlock 改读 shared 清单。
+    const pfBlock = configPageSrc.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;')
+      ? ((read('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+        .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, ''))
+      : (() => { const pfStart = configPageSrc.indexOf('const PERSISTED_FIELDS'); return pfStart >= 0 ? configPageSrc.slice(pfStart, configPageSrc.indexOf('] as const', pfStart)) : ''; })();
     assert.ok(pfBlock.includes("'translation'"), 'translation 不在自动保存链 PERSISTED_FIELDS 内');
     for (const [name, src] of [['ipc.ts', ipcConst], ['preload/api.ts', preloadApi], ['web-bridge.ts', webBridge]] as const) {
       assert.ok(!/TRANSLATE_[A-Z_]*PROXY/.test(src), `${name} 出现代理专用 IPC 通道（违例：应走既有整节自动保存）`);
@@ -1122,6 +1158,7 @@ async function main(): Promise<void> {
 
   await runCheck('P1C-T1（载体 bing-web，RB-P1-P1C-T1 p7/W4）loopback TLS 捕获 bing 两请求头：User-Agent = 统一 UA 字面', async () => {
     const tlsFix = await makeTlsLoopbackServer(makeBingHandler('UA捕获译文'));
+    bingRedirectPort = tlsFix.port; // P2 随动：直连路径出站恒 cn.bing.com → 环回重写
     try {
       const engines = [
         { id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${tlsFix.port}`, useProxy: false },
@@ -1138,6 +1175,7 @@ async function main(): Promise<void> {
       assert.equal(v3.ua, BROWSER_UA_LITERAL, `bing 翻译请求 UA 不符：${v3.ua}`);
       assert.ok(v3.contentType?.includes('application/x-www-form-urlencoded'), '既有 Content-Type 头被 UA 注入破坏');
     } finally {
+      bingRedirectPort = null;
       await tlsFix.close();
     }
   });
@@ -1162,10 +1200,11 @@ async function main(): Promise<void> {
     // bing 两请求上下文一致（fetchBingToken 与 bingOneChunk 均引用统一常量）
     const uaRefs = enginesSrc.match(/'User-Agent': BROWSER_UA/g) ?? [];
     assert.ok(uaRefs.length >= 3, `bing 显式 UA 引用数异常（fetchBingToken + bingOneChunk ≥ 2）：${uaRefs.length}`);
-    // 全引擎唯一 HTTP 出口：bing/alibaba/qq/sogou/youdao 五适配器全部经 httpRequest
-    // （p7/W4 re-base：google/baidu 删除后 15 个调用点；RB-P1-P1C-T2 调用点计数随适配器集合重定标）
+    // 全引擎唯一 HTTP 出口：bing/alibaba/volcengine/sogou/youdao 五适配器全部经 httpRequest
+    // （p7/W4 re-base：google/baidu 删除后 15 个调用点；2026-12-01 P1：停服腾讯适配器 3 处删除、
+    // 火山单步协议 1 处新增 → 13；RB-P1-P1C-T2 调用点计数随适配器集合重定标）
     const callSites = enginesSrc.match(/await httpRequest\(/g) ?? [];
-    assert.ok(callSites.length >= 15, `httpRequest 调用点数异常（全引擎唯一 HTTP 出口被旁路）：${callSites.length}`);
+    assert.ok(callSites.length >= 13, `httpRequest 调用点数异常（全引擎唯一 HTTP 出口被旁路）：${callSites.length}`);
     assert.ok(!/fetch\s*\(\s*['"`]https?:/.test(enginesSrc), '出现 fetch 直连旁路（绕过 httpRequest）');
   });
 

@@ -399,8 +399,22 @@ await check('B14 Enter 首按 preventDefault 启动；holding 中 repeat 帧 pre
 
 console.log('\n=== C 组 · 中断钮组件（AbortHoldButton.vue，U2 迁入自 SessionToolbar）接入契约 ===');
 
-await check('C1 title 常驻「长按 1 秒中断」', () => {
-  assert.ok(toolbarSrc!.includes('title="长按 1 秒中断"'), '中断按钮缺常驻 title');
+await check('C1 title/aria 动态绑定（A4 裁决 R1 同步）：getAbortTitleText(0) === 常驻「长按 1 秒中断」、getAbortTitleText(2) 含连带中止提示、按钮 :title/:aria-label 动态绑定', async () => {
+  // A4（2026-12-05 裁决 R1）：title 从静态字面改动态绑定（backgroundTaskCount>0 时诚实连带
+  // 中止提示）；0 后台任务时 getAbortTitleText(0) 与原静态字面逐字一致（零回归）。
+  const composerUi = readIfExists('../src/shared/composer-ui.ts');
+  assert.ok(composerUi, 'src/shared/composer-ui.ts 不存在');
+  assert.ok(composerUi.includes('中止主回合将同时中止运行中的') && composerUi.includes("n > 0") && composerUi.includes("getAbortTitleText"), 'getAbortTitleText 缺裁决 R1 双分支形态');
+  // 行为断言：真实函数 0/2 两档输出（0=原字面零回归；2=含连带中止提示）。
+  // R1-P3-02（round-002 修复）：旧写法 `void import(...).then(async assert)` 是孤儿 Promise——
+  // then 回调内的断言失败逃逸 check 计数（C1 仍显 ✅）。改在 await check 的 async 回调内
+  // await import（对齐 tdd-ui-v2-p3-input-footer-verify.ts P3-T4 形态），断言失败进 check → 退出码。
+  const m = await import('../src/shared/composer-ui');
+  assert.equal(m.getAbortTitleText(0), '长按 1 秒中断');
+  assert.equal(m.getAbortTitleText(2), '长按 1 秒中断（中止主回合将同时中止运行中的 2 个后台子任务）');
+  assert.ok(toolbarSrc!.includes(':title="abortTitle"'), '中断按钮 title 未动态绑定 abortTitle');
+  assert.ok(toolbarSrc!.includes(':aria-label="abortAriaLabel"'), '中断按钮 aria-label 未动态绑定 abortAriaLabel');
+  assert.ok(toolbarSrc!.includes('backgroundTaskCount?: number'), 'AbortHoldButton 缺 backgroundTaskCount 可选 prop');
 });
 
 await check('C2 指针五件套 + 键盘两件接入；pointerdown 带 .prevent 抑制默认行为，click 仍派发（阻冒泡由调用方 @click.stop 承担）', () => {
@@ -514,12 +528,12 @@ await check('D7 选择器 document 级 Esc preventDefault 双保险（review R3-
   const pmSrc = readIfExists('../src/renderer/components/chat/ProviderModelSelector.vue');
   assert.ok(tlSrc, 'ThinkingLevelSelector.vue 不存在');
   assert.ok(pmSrc, 'ProviderModelSelector.vue 不存在');
-  const tlFn = tlSrc!.match(/function handleEscape[\s\S]{0,400}?\n\}/)?.[0] ?? '';
+  const tlFn = tlSrc!.match(/function handleEscape[\s\S]{0,600}?\r?\n\}/)?.[0] ?? '';
   assert.ok(
     /event\.preventDefault\(\)/.test(tlFn) && /showMenu\.value = false/.test(tlFn),
     'ThinkingLevelSelector handleEscape 消费 Esc 时未 preventDefault（菜单开时 Esc 应标记已消费，双保险急停避让）',
   );
-  const pmFn = pmSrc!.match(/function handleEscape[\s\S]{0,400}?\n\}/)?.[0] ?? '';
+  const pmFn = pmSrc!.match(/function handleEscape[\s\S]{0,600}?\r?\n\}/)?.[0] ?? '';
   assert.ok(
     /event\.preventDefault\(\)/.test(pmFn) && /close\(\)/.test(pmFn),
     'ProviderModelSelector handleEscape 消费 Esc 时未 preventDefault（菜单开时 Esc 应标记已消费，双保险急停避让）',

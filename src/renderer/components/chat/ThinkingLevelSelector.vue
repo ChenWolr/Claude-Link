@@ -5,11 +5,18 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useSessionStore } from '../../stores/session-store';
 import { useConfigStore } from '../../stores/config-store';
+// P7（五项增强 2026-12-01）：编辑态思考档委托——读/写仅走 composer-edit-store 内存
+// editConfig，绝不提前写 DB（§3.3-P7「编辑态工具栏配置隔离」）。
+import { useComposerEditStore } from '../../stores/composer-edit-store';
 import type { ThinkingLevel } from '../../../shared/types/thinking';
 
 const props = withDefaults(defineProps<{ disabled?: boolean }>(), { disabled: false });
 const sessionStore = useSessionStore();
 const configStore = useConfigStore();
+const composerEditStore = useComposerEditStore();
+const editingEdit = computed(() =>
+  sessionStore.activeSession ? composerEditStore.activeEdit(sessionStore.activeSession.id) : undefined,
+);
 const showMenu = ref(false);
 const menuRef = ref<HTMLElement | null>(null);
 
@@ -35,7 +42,9 @@ const LEVELS: ThinkingOption[] = [
 const CHECK_PATH = 'M20 6 9 17l-5-5';
 
 // 当前档位：会话 thinkingLevel（null→'auto'）。'auto' 时 tooltip 追加全局默认档名。
-const activeValue = computed<ThinkingLevel>(() => sessionStore.activeSession?.thinkingLevel ?? 'auto');
+// P7：编辑态读 editConfig.thinkingLevel（仅内存，不读 DB）。
+const activeValue = computed<ThinkingLevel>(() =>
+  editingEdit.value ? editingEdit.value.editConfig.thinkingLevel ?? 'auto' : sessionStore.activeSession?.thinkingLevel ?? 'auto');
 const activeOption = computed<ThinkingOption>(
   () => LEVELS.find((l) => l.value === activeValue.value) ?? LEVELS[0],
 );
@@ -66,6 +75,11 @@ const lastEffortLabel = computed(() => {
 
 async function onSelect(level: ThinkingLevel) {
   showMenu.value = false;
+  // P7：编辑态写 editConfig（不写 DB）；非编辑态照常走会话存档。
+  if (editingEdit.value) {
+    composerEditStore.patchEditConfig(editingEdit.value.sessionId, { thinkingLevel: level });
+    return;
+  }
   await sessionStore.setActiveSessionThinkingLevel(level);
 }
 
@@ -75,8 +89,11 @@ function handleClickOutside(event: MouseEvent) {
   }
 }
 function handleEscape(event: KeyboardEvent) {
-  // 消费 Esc 关菜单时 preventDefault：与 ChatInput 斜杠菜单同口径，给 Esc 急停的
-  // defaultPrevented 让位加双保险（不再单靠 escConsumerOpen 的 DOM 探测兜底）。
+  // P3（五项增强 2026-12-01，裁决 D-02）：先按 event.key 严格早退——仅 Escape 才走关菜单
+  // 分支；其他一切按键（普通字符、Space、Tab、方向键、Enter 等）不被本监听吞掉或误关菜单
+  //（修复旧版漏判 event.key 导致任意 keydown 都误关菜单）。消费 Esc 关菜单时 preventDefault：
+  // 与 ChatInput 斜杠菜单同口径，给 Esc 急停的 defaultPrevented 让位加双保险。
+  if (event.key !== 'Escape') return;
   if (showMenu.value) {
     event.preventDefault();
     showMenu.value = false;

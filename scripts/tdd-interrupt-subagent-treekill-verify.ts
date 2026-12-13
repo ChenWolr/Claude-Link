@@ -77,15 +77,17 @@ function spawnAssert(script: string): void {
 
 console.log('=== UI13-P7 T7 用户中断打断 subagent 契约钉 ===');
 
-console.log('\n--- T7-A user 中断两段式（interrupt 优先 ≤1500ms → abort 兜底） ---');
+console.log('\n--- T7-A user 中断两段式（interrupt 优先 ≤4500ms → abort 兜底；P6 D-05① 优雅窗增强） ---');
 check('T7-A1 twoPhaseReasons 三族定义在位', () => {
   assert.match(backend, /const twoPhaseReasons = reason === 'watchdog' \|\| reason === 'upstream_fatal' \|\| reason === 'queue';/);
 });
 check('T7-A2 user 并入两段式分支（query && (twoPhaseReasons || user)）', () => {
   assert.match(backend, /if \(query && \(twoPhaseReasons \|\| reason === 'user'\)\) \{/);
 });
-check('T7-A3 user 短窗 1500 常量（graceMs 三元）+ deadline 用 graceMs', () => {
-  assert.match(backend, /const graceMs = reason === 'user' \? 1500 : 5000;/);
+// P6（2026-12-01 五项增强，裁决 D-05①）最小同步：user 优雅窗 1500 → 4500（半截思考落库与
+// 桥接摘要登记留足窗口；watchdog 族 5000ms 与超时兜底硬杀不变）。
+check('T7-A3 user 优雅窗 4500 常量（graceMs 三元）+ deadline 用 graceMs', () => {
+  assert.match(backend, /const graceMs = reason === 'user' \? 4500 : 5000;/);
   assert.match(backend, /const deadline = Date\.now\(\) \+ graceMs;/);
 });
 check('T7-A4 interrupt 先行：优雅窗 race 以 query.interrupt() 起手、waitUntil(graceMs) 有界', () => {
@@ -206,8 +208,8 @@ check('T7-G1 user 中断 aborted 终态补发链保留（forwardEvent aborted + 
 check('T7-G2 tdd-subagent-verify 全绿（连带回归钉）', () => spawnAssert('scripts/tdd-subagent-verify.ts'));
 
 console.log('\n--- T7-H 三路径不回归（watchdog/upstream_fatal/queue 仍 5000 优雅窗） ---');
-check('T7-H1 watchdog 族优雅窗仍 5000（graceMs 非 user 分支）+ forceKill 幂等句柄', () => {
-  assert.match(backend, /reason === 'user' \? 1500 : 5000/);
+check('T7-H1 watchdog 族优雅窗仍 5000（graceMs 非 user 分支；P6 D-05① 同步 user 4500）+ forceKill 幂等句柄', () => {
+  assert.match(backend, /reason === 'user' \? 4500 : 5000/);
   assert.match(backend, /entry\.forceKill = finishKill;/);
 });
 check('T7-H2 tdd-stall-watchdog-verify 全绿（现状 F1/R6 形态钉不破）', () => spawnAssert('scripts/tdd-stall-watchdog-verify.ts'));

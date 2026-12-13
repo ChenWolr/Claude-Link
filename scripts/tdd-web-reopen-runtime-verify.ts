@@ -65,7 +65,7 @@ check('noteTurnEndedServer 全文件恰 1 处 action 定义（另 2 处为 use-c
 
 // ── 2. G4 概览对账：applyRunningOverview skip 条件 + G3 serverNow 透传 ──
 console.log('=== 2) G3+G4：applyRunningOverview serverNow 透传 + endedAt 对账 skip ===');
-const overviewSeg = actionSeg(storeSrc, 'applyRunningOverview(list: TurnRunningOverviewEntry[])');
+const overviewSeg = actionSeg(storeSrc, 'applyRunningOverview(list: TurnRunningOverviewEntry[], seqSnapshot?: Record<string, number>)');
 check('applyRunningOverview 函数段提取非空', overviewSeg !== '');
 check('G3：透传 entry.serverNow 给 markRunning 第三参',
   overviewSeg.includes('this.markRunning(entry.sessionId, entry.startedAt, entry.serverNow);'));
@@ -86,14 +86,16 @@ check('G3 依赖：markRunning 第三参 serverNow 签名存在',
 console.log('=== 3) G2：switchSession running 条件快照拉取 + 竞态守卫 ===');
 const switchSeg = actionSeg(storeSrc, 'async switchSession(session: Session)');
 check('switchSession 函数段提取非空', switchSeg !== '');
-check('G2：running 条件门（this.runningSessions.includes(session.id)）',
-  switchSeg.includes('if (this.runningSessions.includes(session.id))'));
+// 撞钉最小同步（dwfq-4b8bf5fa-4 扩圈裁定）：B4/R1-P1-05 快照水合改造将 switchSession 门控
+// 从 running-includes 改为 !session.transient（附着态空闲会话同样拉取），仅同步锚字面、断言语义不变。
+check('G2：快照拉取条件门（!session.transient，B4 后取代 running-includes）',
+  switchSeg.includes('if (!session.transient)'));
 check('G2：getRuntimeSnapshot(session.id) 调用',
   switchSeg.includes('window.claudeLink.getRuntimeSnapshot(session.id)'));
 check('G2：IPC 往返竞态守卫（this.activeSession?.id === session.id 才采用快照）',
-  switchSeg.includes('this.activeSession?.id === session.id) this.applyRuntimeSnapshot(snap);'));
+  switchSeg.includes('this.activeSession?.id === session.id) this.applyRuntimeSnapshot(snap, residencySeq)'));
 check('G2：try 包裹（投影恢复失败不致命，overview 路径兜底）',
-  /if \(this\.runningSessions\.includes\(session\.id\)\) \{\s*try \{[\s\S]*?getRuntimeSnapshot\(session\.id\)[\s\S]*?\} catch \{/.test(switchSeg));
+  /if \(!session\.transient\) \{\s*try \{[\s\S]*?getRuntimeSnapshot\(session\.id\)[\s\S]*?\} catch \{/.test(switchSeg));
 check('G2：位于 turnStartIndex 计算（computeTurnStartIndex）之后',
   switchSeg.indexOf('computeTurnStartIndex(this.messages)') !== -1 &&
   switchSeg.indexOf('computeTurnStartIndex(this.messages)') <

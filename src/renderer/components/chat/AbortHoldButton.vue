@@ -10,7 +10,7 @@
 // 转 false（回合自然结束/中断完成）或变 true 前的槽位切换（队列模式粘贴/打字切入队态、
 // 切会话）都会立即清零 rAF/doneTimer，绝不迟发幽灵 abort。
 import { computed, watch } from 'vue';
-import { getAbortHintText, isAbortChargeMidpoint } from '../../../shared/composer-ui';
+import { getAbortHintText, getAbortTitleText, isAbortChargeMidpoint } from '../../../shared/composer-ui';
 import { useHoldAction } from '../../composables/use-hold-action';
 
 const props = withDefaults(defineProps<{
@@ -19,7 +19,11 @@ const props = withDefaults(defineProps<{
    * 时 sending 恒 true（per-active-session getter）、watch(sending) 不触发——以本 prop 变更
    * 为清零通道，杜绝满 1s 的 abort 落在新激活会话上。 */
   sessionKey?: string;
-}>(), { sending: false });
+  /** A4（2026-12-05 裁决 R1）：当前会话运行中后台子任务数（ChatPage 传
+   * store.activeBackgroundTaskCount）。>0 时悬停 title/aria-label 与充能提示诚实告知
+   * 「中止主回合将同时中止运行中的 N 个后台子任务」；0（缺省）与现状逐字一致。 */
+  backgroundTaskCount?: number;
+}>(), { sending: false, backgroundTaskCount: 0 });
 
 const emit = defineEmits<{
   abort: [];
@@ -44,7 +48,11 @@ const {
 
 // UI-v2 点 P3：中断钮悬停/按住提示文案（静息=操作提示；按住=实时充能百分比，钳制取整
 // 在 shared/composer-ui 单源）。
-const abortHint = computed(() => getAbortHintText(abortHolding.value, abortHoldProgress.value));
+// A4 裁决 R1：第 3 参传 backgroundTaskCount——有活跃后台子任务时静息提示诚实告知连带中止。
+const abortHint = computed(() => getAbortHintText(abortHolding.value, abortHoldProgress.value, props.backgroundTaskCount));
+// A4 裁决 R1：title/aria-label 动态绑定（0 后台任务时与原静态字面逐字一致）。
+const abortTitle = computed(() => getAbortTitleText(props.backgroundTaskCount));
+const abortAriaLabel = computed(() => (props.backgroundTaskCount > 0 ? abortTitle.value : '长按 1 秒中断回复'));
 
 // P2 补做：长按进行中回合自然结束（sending 翻 false）时按钮被 v-if 卸载，但 composable 的
 // rAF/doneTimer 仍在跑，最迟 1s 后会迟发一次幽灵 abort 落在空闲会话上（组件级
@@ -73,8 +81,8 @@ watch(() => props.sessionKey, () => { resetAbortHold(); });
       type="button"
       class="ctl__btn ctl__btn--abort"
       :class="{ 'ctl__btn--abort-holding': abortHolding, 'ctl__btn--abort-mid': isAbortChargeMidpoint(abortHoldProgress) }"
-      title="长按 1 秒中断"
-      aria-label="长按 1 秒中断回复"
+      :title="abortTitle"
+      :aria-label="abortAriaLabel"
       @pointerdown.prevent="onAbortPointerDown"
       @pointermove="onAbortPointerMove"
       @pointerup="onAbortPointerUp"

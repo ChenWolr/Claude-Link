@@ -480,8 +480,8 @@ check('E3-07 LEVELS 七档顺序/value 不变（auto→low→medium→high→xhi
 check('E3-08 权限触发钮 title 全文逐字（null/非 null 双分支 + 生效时机）', () => {
   const tpl = buttonSliceByAnchor(st, 'data-testid="permission-trigger"', '权限触发钮');
   const expected =
-    `:title="\`本会话 Claude Code 权限模式（\${activeSession.permissionMode === null ` +
-    `? \`跟随全局默认：\${globalDefaultPermissionLabel}\` : activePermission.label}）；运行中切换即时生效\`"`;
+    `:title="\`本会话 Claude Code 权限模式（\${effectivePermissionMode === null ` +
+    `? \`跟随全局默认：\${globalDefaultPermissionLabel}\` : permissionTriggerLabel}）；运行中切换即时生效\`"`;
   assert.ok(tpl.includes(expected), '权限触发钮 title 全文被动');
 });
 check('E3-08 思考触发钮 title 全文逐字（三段式：档名 + 说明/跟随全局默认 + 生效时机）', () => {

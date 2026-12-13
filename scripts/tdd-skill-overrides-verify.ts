@@ -222,9 +222,9 @@ const versionOf = (d: { prepare: (sql: string) => { get: () => unknown } }): num
   try { runMigrations(d); runMigrations(d); } catch (e) { threw = errMsg(e); }
   const hasCol = cols(d, 'sessions').includes('skill_overrides');
   const ver = versionOf(d);
-  check('⑤', '全新临时库 runMigrations×2：不抛错；sessions 含 skill_overrides；版本=当前 16（V16 落地后同步）',
-    threw === '' && hasCol && ver === 16,
-    [threw ? `抛错：${threw.slice(0, 120)}` : '', hasCol ? '' : '缺 skill_overrides 列', ver !== 16 ? `版本=${ver}` : ''].filter(Boolean).join('; '));
+  check('⑤', '全新临时库 runMigrations×2：不抛错；sessions 含 skill_overrides；版本=当前 17（P7 2026-12-01 V17 落地同步）',
+    threw === '' && hasCol && ver === 17,
+    [threw ? `抛错：${threw.slice(0, 120)}` : '', hasCol ? '' : '缺 skill_overrides 列', ver !== 17 ? `版本=${ver}` : ''].filter(Boolean).join('; '));
   d.close();
 }
 
@@ -273,9 +273,9 @@ function seedLegacySchema12Db(): ReturnType<typeof openMemoryDb> {
   try { runMigrations(d); } catch (e) { threw = errMsg(e); }
   const hasCol = cols(d, 'sessions').includes('skill_overrides');
   const ver = versionOf(d);
-  check('⑥', '老 schema-12 库跑迁移：skill_overrides 列补上；版本升到 16（当前生效版本）',
-    threw === '' && hasCol && ver === 16,
-    [threw ? `抛错：${threw.slice(0, 120)}` : '', hasCol ? '' : '缺 skill_overrides 列（自愈块未覆盖）', ver !== 16 ? `版本=${ver}` : ''].filter(Boolean).join('; '));
+  check('⑥', '老 schema-12 库跑迁移：skill_overrides 列补上；版本升到 17（当前生效版本）',
+    threw === '' && hasCol && ver === 17,
+    [threw ? `抛错：${threw.slice(0, 120)}` : '', hasCol ? '' : '缺 skill_overrides 列（自愈块未覆盖）', ver !== 17 ? `版本=${ver}` : ''].filter(Boolean).join('; '));
   d.close();
 }
 
@@ -413,7 +413,11 @@ console.log('\n=== 组3 源形契约（regex 源码检查） ===');
   if (!/type TabId\s*=\s*SettingsTabId;/.test(src)) sub.push('TabId 未单源化 SettingsTabId（P4 形态）');
   if (!bridgeSrc.includes("'skill'")) sub.push("SETTINGS_TAB_IDS 白名单缺 'skill'（use-settings-nav-bridge 单源）");
   if (!src.includes('data-testid="skill-manage-section"')) sub.push('缺 data-testid="skill-manage-section"');
-  if (!/PERSISTED_FIELDS\s*=\s*\[[\s\S]{0,800}?'skillOverrides'/.test(src)) sub.push("PERSISTED_FIELDS 数组缺 'skillOverrides'");
+  // round-004 G1 单源上移（J4 最小同步）：页面挂单源 CONFIG_PERSISTED_FIELDS——等强度改钉
+  // 「页面挂单源 + shared 清单含 skillOverrides」。
+  const sharedEditableFields = (readRel('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  if (!src.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;') || !sharedEditableFields.includes("'skillOverrides',")) sub.push("PERSISTED_FIELDS 数组缺 'skillOverrides'");
   if (!src.includes("!== 'off'")) sub.push("缺开关绑定形态 !== 'off'（启用语义 checked = 未禁用）");
   check('⑮', "ConfigPage.vue：TabId=SettingsTabId（含 'skill' 白名单单源）；skill-manage-section testid；PERSISTED_FIELDS 含 skillOverrides；开关绑定 !== 'off'",
     sub.length === 0, sub.join('; ') + (sub.length ? '（RED 预期）' : ''));

@@ -42,8 +42,9 @@ check('① chat-send-locks 模块：isChatSendLocked/acquire/release 三导出�
 
 // ② 谓词。
 check('② 引擎谓词 isUserTurnInFlight：chatSendLocks ∪ pendingFirstPrompt ∪ active entry', () => {
-  assert.match(engine, /function isUserTurnInFlight\(sessionId: string\): boolean \{/, '缺谓词');
-  const idx = engine.indexOf('function isUserTurnInFlight');
+  // P4（2026-12-01 五项增强）：谓词更名 hasForegroundTurnInFlight（三分量逐字保留同源）。
+  assert.match(engine, /function hasForegroundTurnInFlight\(sessionId: string\): boolean/, '缺谓词');
+  const idx = engine.indexOf('function hasForegroundTurnInFlight');
   const body = engine.slice(idx, engine.indexOf('\n}', idx));
   assert.match(body, /isChatSendLocked\(sessionId\)/, '谓词缺锁');
   assert.match(body, /hasPendingFirstPrompt\(sessionId\)/, '谓词缺 pending');
@@ -66,7 +67,8 @@ check('③ mainTimer 归零：直发在飞命中 → ~1s 短延迟重试重排�
 check('④ runTaskNow 守卫纳入谓词', () => {
   const idx = engine.indexOf('export function runTaskNow');
   const body = engine.slice(idx, engine.indexOf('\n}', idx));
-  assert.match(body, /isUserTurnInFlight\(task\.sessionId\)/, 'runTaskNow 缺谓词');
+  // P4（2026-12-01）：runTaskNow 手动插队守卫改经 isForegroundTurnInFlight（不含后台任务）。
+  assert.match(body, /isForegroundTurnInFlight\(task\.sessionId\)/, 'runTaskNow 缺谓词');
 });
 
 console.log(`\nverify 结果：${pass} passed, ${fail} failed`);

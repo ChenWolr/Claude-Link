@@ -155,9 +155,11 @@ check('⑦ MessageBubble：脚注门控仅 durationMs + 模板无 costUsd/$ + �
 });
 
 // ⑧ TurnTimer 保持不变（用户明确要求：当前回合的结束时间与耗时展示不动）。
+// A4（2026-12-05）同步：完成态分支叠加 && !showBackgroundIndicator（A4 R1 护栏形态；
+// 后台指示消失时完成态照常接棒，「本次回复/结束于/耗时」全保留——正则放宽至 lastMeta 开头）。
 check('⑧ TurnTimer 不回退：本次回复 label + lastMeta 完成态 + 结束于 仍在（需求要求保持不变）', () => {
   assert.match(turnTimer, /本次回复/, 'TurnTimer 缺「本次回复」label（不得被本次改动波及）');
-  assert.match(turnTimer, /v-else-if="lastMeta"/, 'TurnTimer 完成态分支丢失');
+  assert.match(turnTimer, /v-else-if="lastMeta/, 'TurnTimer 完成态分支丢失');
   assert.match(turnTimer, /结束于 \{\{ endClockText \}\}/, 'TurnTimer 完成态「结束于」丢失');
   assert.match(turnTimer, /formatDurationMs\(lastMeta\.durationMs\)/, 'TurnTimer 完成态耗时展示丢失');
 });
@@ -174,13 +176,13 @@ check('⑨ 真库：fresh 迁移含 ended_at；老库（去列）自愈补列且
   assert.ok(cols(fresh).includes('ended_at'), 'fresh 库迁移后 messages 缺 ended_at');
   const versionOf = (db: import('better-sqlite3').Database): number =>
     (db.prepare('SELECT version FROM schema_version LIMIT 1').get() as { version: number }).version;
-  assert.equal(versionOf(fresh), 16, 'fresh 库版本应为当前版本（V16 落地后=16）');
+  assert.equal(versionOf(fresh), 17, 'fresh 库版本应为当前版本（P7 2026-12-01 V17 落地后=17；V16 先例 5db45f7）');
 
   // b) 老库模拟：先迁移出今日 schema，DROP COLUMN 模拟 B3 之前的库，再迁移 → 自愈补列、版本不升。
   fresh.exec('ALTER TABLE messages DROP COLUMN ended_at');
   runMigrations(fresh);
   assert.ok(cols(fresh).includes('ended_at'), '去列老库二次迁移未自愈补列');
-  assert.equal(versionOf(fresh), 16, '自愈重放不得再升版本（V16 下重放保持 16）');
+  assert.equal(versionOf(fresh), 17, '自愈重放不得再升版本（P7 V17 下重放保持 17）');
 
   // c) 行为：提取 repo 源中的 UPDATE 字面 SQL，在迁移后 schema 上执行——列存在、SQL 合法、守卫生效。
   const sqlMatch = messageRepo.match(/UPDATE messages SET cost_usd = \?, duration_ms = \?, ended_at = \? WHERE id = \? AND session_id = \?/);

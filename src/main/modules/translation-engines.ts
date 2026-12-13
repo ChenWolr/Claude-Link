@@ -1,6 +1,6 @@
 // 【连接面声明】本模块是主进程 HTTP 直连白名单成员（契约：scripts/regression-tests.ts 连接面
 // 白名单断言 B，2026-11-20 第三轮 R6 免费网页 MT 引擎组登记）。AI 回复翻译引擎层：
-// 五种引擎适配器（bing-web / alibaba-web / qq-transmart / sogou-web / youdao-web）+
+// 五种引擎适配器（bing-web / alibaba-web / volcengine-web / sogou-web / youdao-web）+
 // WebMtEngineGroup 组逻辑（order 升序 + enabled 过滤实例化、失败逐引擎降级
 // 全耗尽 → 段级失败、429 冷却表、单引擎尝试 10s 超时）+ 出站代理接线（env HTTPS_PROXY 优先 →
 // CONNECT 隧道 agent；env 缺失回落 session.defaultSession.resolveProxy；仅 useProxy 引擎应用）。
@@ -22,7 +22,8 @@
 //
 // 已知技术边界（对用户言明，01 §5.2.3；2026-11-22 09 报告勘误）：带签名算法的引擎（bing/有道）
 // 协议逻辑固定于代码适配器（有道 V2 重写后为固定多主机协议不消费 endpoint——2026-11-22
-// 扩容批次评审 P1-5；bing 仅域名可配；alibaba/qq/sogou 同为固定多主机协议）；厂商改版 →
+// 扩容批次评审 P1-5；bing 域名恒出厂装配 cn.bing.com——2026-12-01 P2 起五引擎 endpoint 配置面
+// 全量回撤，alibaba/volcengine/sogou 同为固定多主机协议）；厂商改版 →
 // 该引擎确定性失败降级，组内其余引擎
 // 接管（探测结果表可见）。勘误（09-bing复活发现与修复方案 §4/§5）：bing 不再是确定性失败边界
 // ——params_AbusePreventionHelper 的 key/token 语义修正（key=数组[0] 时间戳位、token=数组[1]；
@@ -407,12 +408,12 @@ const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
  *  noHan = 段内不含汉字（纯外语）→ 引擎自动识别；
  *  hasHan = 段内含汉字（中英混排）→ 按英语处理：引擎保留中文、把英文译成中文。
  *  noHan 值为 2026-11-24 真网探测定值（探测表见实施报告，以重测为准）；适配器在调用时查表。
- *  qq-transmart 为候选耗尽回落：auto 写法对俄文确定性 ret_code≠succ、en 写法对纯假名日文
- *  原样返回（两者各 8/9），按 N1 复测规则回落现状 en——该引擎的日/俄语种仍译不出，组内降级接管。 */
+ *  volcengine-web（2026-12-01 P1 接入）：crx 网页接口原生 source_language 支持 auto 自动识别
+ *  （noHan 字面 detect），含汉字段沿用 en 英语提示（保留中文、英文译入中文）。 */
 export const TRANSLATION_SOURCE_HINT: Record<TranslationEngineConfig['kind'], { noHan: string; hasHan: string }> = {
   'bing-web': { noHan: 'auto-detect', hasHan: 'en' },
   'alibaba-web': { noHan: 'auto', hasHan: 'en' },
-  'qq-transmart': { noHan: 'en', hasHan: 'en' },
+  'volcengine-web': { noHan: 'detect', hasHan: 'en' },
   'sogou-web': { noHan: 'auto', hasHan: 'en' },
   'youdao-web': { noHan: 'AUTO', hasHan: 'en' },
 };
@@ -600,8 +601,12 @@ async function bingOneChunk(
 }
 
 function makeBingWeb(ctx: AdapterCtx): RealAdapter {
+  // ctx.entry.endpoint 不消费（2026-12-01 五项增强批次 P2：endpoint 配置面全量回撤——5 引擎
+  // 固定官方域，bing-web 域名恒 DEFAULT_BING_WEB_DOMAIN 出厂装配；sanitize 对全部 kind 的
+  // endpoint 一律剥离，此处的硬锁是绕过 sanitize 直建组的双保险）。
+  void ctx;
   return async (segment, signal, agent) => {
-    const host = ctx.entry.endpoint?.trim() || DEFAULT_BING_WEB_DOMAIN;
+    const host = DEFAULT_BING_WEB_DOMAIN;
     const chunks = segment.length > 1000 ? splitBySentence(segment, 1000) : [segment];
     let text = '';
     for (const chunk of chunks) {
@@ -821,262 +826,115 @@ function makeAlibabaWeb(ctx: AdapterCtx): RealAdapter {
   };
 }
 
-// ── qq-transmart（腾讯交互翻译；transmart.qq.com 三步：①GET 首页预热取会话 cookie →
-//  ②自造 client_key（`browser-firefox-110.0.0-Windows 10-{uuid}-{ts}`：uuid 每会话一个——
-//  模块级会话缓存一次 build 终局复用、ts=毫秒时间戳），后续 /api/imt 请求以
-//  Cookie: client_key=…（值 encodeURIComponent——client_key 含空格）携带、预热 cookie 同头随行
-//  → ③POST /api/imt body fn=text_analysis 分句（响应 sentence_list 的 start/len 切原 text 得
-//  分句；sentence_list 缺失/空时整段作单句兜底——契约钉）→ ④POST /api/imt body fn=auto_translation
-//  （source.text_list=['']+分句+[''] 首尾空串、source.lang=按段落类型、target.lang=zh）→ ⑤响应
-//  auto_translation 数组去首尾空串后拼接为译文。失败形态：ret_code≠succ / auto_translation
-//  缺失/空 → 引擎失败降级。固定多主机协议不消费 entry.endpoint（评审 P1-5，sanitize 剥离在后点
-//  统一做）；>5000 字符防御性子切（评审 P3-2：正常路径不可达——上游切段硬顶 1200）。会话缓存
-//  与 csrf/密钥缓存同形态（模块级变量）；预热并发单飞（in-flight promise 共享，防并发双预热
-//  漂移出两份 client_key）。一律走既有 httpRequest 传输层（连接面白名单语义不变）。协议事实 =
-//  2026-11-22 实测配方（mt-probe transmart-test.ts 预热→client_key→text_analysis→auto_translation
-//  200 出译文；translators-server.py QQTranSmart 节只读采纳，TS 独立实现，零 GPL 代码入仓）。 ──
+// ── volcengine-web（火山翻译免费网页接口；translate.volcengine.com/crx/translate/v1/ 单步：
+//  POST JSON body {source_language: 按段落类型查 TRANSLATION_SOURCE_HINT（C2：纯外语 detect
+//  自动识别、含汉字 en 英语提示）、target_language: zh（目标语言字面恒钉）、text: 原文}
+//  → 响应 {base_resp: {status_code}, translation}；status_code===0 且 translation 非空非纯空白
+//  → 成功，否则 parse 失败降级（空译文绝不放行）。失败分类复用既有映射：429 → rate-limit 入
+//  60s 冷却、其他 4xx → http-4xx、5xx/超时/断连 → network（statusFailure/networkFailure 同源）。
+//  >5000 字符（VOLCENGINE_WEB_MAX_CHARS，裁决 D-01 单源常量）句末标点子切（splitBySentence）
+//  顺序拼接，任一分片失败立刻整段判败返回该失败 attempt——绝不拼残缺译文（裁决 D-01/TC17 面）。
+//  端点末尾 '/' 必须保留：缺尾斜杠上游返 HTTP 307 重定向（非 200 失败面），VOLCENGINE_WEB_ENDPOINT
+//  单源字面锁死。固定单端点协议不消费 entry.endpoint（评审 P1-5 口径，sanitize 剥离在后点统一做）；
+//  零会话/预热/签名状态（无 cookie、无 client_key、无 csrf——单请求无状态协议）。2026-12-01
+//  五项增强批次 P1 接入，替代 2026-11-24 停服下线的原第三位免费引擎（其适配器整链移除，
+//  存量条目经 sanitize 读路径剔除——死符号字面零残留口径沿 p7/W4 先例，本注释不引用）。 ──
 
-const QQ_TRANSMART_HOST = 'https://transmart.qq.com';
-/** 上游单请求字面硬顶（translators QQTranSmart input_limit=5e3 同口径；本仓库正常路径不可达
- *  ——segmentSourceText 段硬顶 1200，此子切仅为适配器直调/上游回归面防御兜底）。 */
-const QQ_TRANSMART_MAX_CHARS = 5_000;
+/** 火山翻译 crx 网页接口端点（单源字面；末尾 '/' 必须保留——缺尾斜杠上游 307 重定向失败面）。 */
+export const VOLCENGINE_WEB_ENDPOINT = 'https://translate.volcengine.com/crx/translate/v1/';
+/** 火山单次请求字符上限（裁决 D-01：实测 5000 字符 200 通过且留安全余量；>5000 走 splitBySentence
+ *  句末子切顺序拼接）。 */
+export const VOLCENGINE_WEB_MAX_CHARS = 5_000;
 
-/**
- * client_key 装配（可测纯函数）：`browser-firefox-110.0.0-Windows 10-{uuid}-{ts}` 字面模板
- * （实测配方；uuid 每会话一个由调用方注入、ts=毫秒时间戳）。模板字面漂移 = 真网风控拒绝面。
- */
-export function buildQqClientKey(uuid: string, tsMs: number): string {
-  return `browser-firefox-110.0.0-Windows 10-${uuid}-${tsMs}`;
-}
-
-/**
- * text_analysis 分句请求装配（可测纯函数）：header.fn=text_analysis + client_key 双面透传、
- * type=plain、normalize.merge_broken_line='false'（实测配方字面——漂移即风控/格式异常面）。
- */
-export interface QqSplitPayload {
-  header: { fn: string; client_key: string };
-  type: string;
+/** 火山翻译请求载荷（可测纯函数产物形状；source_language/target_language/text 三键）。 */
+export interface VolcengineTranslatePayload {
+  source_language: string;
+  target_language: 'zh';
   text: string;
-  normalize: { merge_broken_line: string };
 }
 
-export function qqSplitPayload(segment: string, clientKey: string): QqSplitPayload {
+/**
+ * 请求装配（可测纯函数）：source_language 按段落类型查 TRANSLATION_SOURCE_HINT（C2——纯外语
+ * detect 自动识别、含汉字 en 英语提示）；target_language 恒 zh（目标语言字面钉）；
+ * text 原文逐字透传。
+ */
+export function buildVolcenginePayload(text: string): VolcengineTranslatePayload {
   return {
-    header: { fn: 'text_analysis', client_key: clientKey },
-    type: 'plain',
-    text: segment,
-    normalize: { merge_broken_line: 'false' },
+    source_language: translationSourceHint('volcengine-web', text),
+    target_language: 'zh',
+    text,
   };
 }
 
 /**
- * 分句响应解析（可测纯函数，零网络零缓存副作用）：响应 {text, sentence_list:[{start,len}]}
- * 按 [start, start+len) 逐条目切原 text 得分句（实测配方：逐条目切片、句间缺口不并入）。
- * sentence_list 缺失/空数组/text 缺失/要素残缺（start/len 非有限数字或 len<0）→ null
- * （调用方整段作单句兜底——契约钉，不发畸形请求不静默空值）。
+ * 译文提取（可测纯函数，零网络零缓存副作用）：parsed 非 null 对象、base_resp 为对象且
+ * base_resp.status_code === 0、translation 为非空非纯空白字符串才返回译文；其余全形态
+ * （base_resp 缺失/非对象、status_code≠0、translation 缺失/非串/空串/纯空白）→ null
+ * （调用方 parseFailure 降级——空译文绝不当作成功，契约 TC15 面）。
  */
-export function parseQqSentenceList(parsed: unknown): string[] | null {
+export function extractVolcengineTranslation(parsed: unknown): string | null {
   if (typeof parsed !== 'object' || parsed === null) return null;
-  const o = parsed as { text?: unknown; sentence_list?: unknown };
-  if (typeof o.text !== 'string') return null;
-  if (!Array.isArray(o.sentence_list) || o.sentence_list.length === 0) return null;
-  const sentences: string[] = [];
-  for (const item of o.sentence_list) {
-    if (typeof item !== 'object' || item === null) return null;
-    const start = (item as { start?: unknown }).start;
-    const len = (item as { len?: unknown }).len;
-    if (typeof start !== 'number' || !Number.isFinite(start)) return null;
-    if (typeof len !== 'number' || !Number.isFinite(len) || len < 0) return null;
-    sentences.push(o.text.slice(start, start + len));
-  }
-  return sentences;
+  const o = parsed as { base_resp?: unknown; translation?: unknown };
+  if (typeof o.base_resp !== 'object' || o.base_resp === null) return null;
+  if ((o.base_resp as { status_code?: unknown }).status_code !== 0) return null;
+  if (typeof o.translation !== 'string' || o.translation.trim().length === 0) return null;
+  return o.translation;
 }
 
-/**
- * auto_translation 请求装配（可测纯函数）：source.text_list=['']+分句+['']（首尾各一个空串
- * ——实测配方契约钉）、source.lang=按段落类型（整段一次判定，C2）、target.lang=zh（目标语言
- * 字面钉）、model_category=normal。
- */
-export interface QqAutoTranslationPayload {
-  header: { fn: string; client_key: string };
-  type: string;
-  model_category: string;
-  source: { lang: string; text_list: string[] };
-  target: { lang: string };
-}
-
-export function qqAutoTranslationPayload(sentences: string[], clientKey: string): QqAutoTranslationPayload {
-  return {
-    header: { fn: 'auto_translation', client_key: clientKey },
-    type: 'plain',
-    model_category: 'normal',
-    source: { lang: translationSourceHint('qq-transmart', sentences.join('')), text_list: ['', ...sentences, ''] },
-    target: { lang: 'zh' },
-  };
-}
-
-/**
- * 译文提取（可测纯函数）：ret_code≠succ（含空串；键缺省不钉失败面——只钉失败形态判定面，
- * 对齐 alibaba success 键先例）/ auto_translation 缺失、非数组、含非字符串元素 → null；
- * 去首尾空串后拼接为译文（评审 P2-6：非全量 filter——正文逐字保全）；拼接结果空串 → null
- * （全空串拼接 ≠ 成功态）。
- */
-export function extractQqTranslation(parsed: unknown): string | null {
-  if (typeof parsed !== 'object' || parsed === null) return null;
-  const o = parsed as { ret_code?: unknown; auto_translation?: unknown };
-  if (typeof o.ret_code === 'string' && o.ret_code !== 'succ') return null;
-  if (!Array.isArray(o.auto_translation)) return null;
-  const pieces = o.auto_translation as unknown[];
-  let start = 0;
-  let end = pieces.length;
-  while (start < end && pieces[start] === '') start += 1;
-  while (end > start && pieces[end - 1] === '') end -= 1;
-  let text = '';
-  for (let i = start; i < end; i += 1) {
-    const piece = pieces[i];
-    if (typeof piece !== 'string') return null;
-    text += piece;
-  }
-  return text.length > 0 ? text : null;
-}
-
-interface QqSessionCache {
-  /** 首页预热 Set-Cookie 会话 cookie（/api/imt 请求随 Cookie 头与 client_key 同行）。 */
-  cookie: string;
-  /** 自造 client_key（uuid 每会话一个 + ts=构造时毫秒时间戳；一次 build 终局复用）。 */
-  clientKey: string;
-  fetchedAt: number;
-}
-let qqSessionCache: QqSessionCache | null = null;
-/** 预热并发单飞（in-flight promise）：并发首译共享同一预热，防漂移出两份 client_key。 */
-let qqSessionFetch: Promise<QqSessionCache> | null = null;
-
-async function fetchQqSession(signal: AbortSignal, agent: https.Agent | undefined): Promise<QqSessionCache> {
-  // ① 首页预热（取会话 cookie；非 200 = 服务异常 → 确定性失败）。
-  const page = await httpRequest(QQ_TRANSMART_HOST, {
-    method: 'GET',
-    headers: { Referer: QQ_TRANSMART_HOST },
-    signal,
-    agent,
-  });
-  if (page.status !== 200) throw new Error(`预热 HTTP ${page.status}`);
-  // ② 自造 client_key（uuid 每会话一个 + ts=毫秒时间戳；会话级一次 build 终局复用）。
-  const cached: QqSessionCache = {
-    cookie: cookieHeaderFromResponse(page.headers),
-    clientKey: buildQqClientKey(crypto.randomUUID(), Date.now()),
-    fetchedAt: Date.now(),
-  };
-  qqSessionCache = cached;
-  return cached;
-}
-
-/** 会话缓存获取（缓存命中直返；未命中走并发单飞预热——EX-P2B-8/9 契约面：client_key 会话级
- *  复用、预热恰 1 次）。预热失败（网络/非 200）→ throw，调用方 networkFailure 降级。 */
-async function getQqSession(signal: AbortSignal, agent: https.Agent | undefined): Promise<QqSessionCache> {
-  if (qqSessionCache) return qqSessionCache;
-  if (!qqSessionFetch) {
-    qqSessionFetch = fetchQqSession(signal, agent).finally(() => {
-      qqSessionFetch = null;
-    });
-  }
-  return qqSessionFetch;
-}
-
-/** /api/imt 请求头面（Origin/Referer/JSON + Cookie：client_key 主体（值 encodeURIComponent
- *  ——模板含空格）+ 预热 cookie 同头随行）。 */
-function qqApiHeaders(session: QqSessionCache): Record<string, string> {
-  const cookie = `client_key=${encodeURIComponent(session.clientKey)}`;
-  return {
-    'Content-Type': 'application/json',
-    Origin: QQ_TRANSMART_HOST,
-    Referer: QQ_TRANSMART_HOST,
-    Cookie: session.cookie ? `${cookie}; ${session.cookie}` : cookie,
-  };
-}
-
-async function qqOnce(
+/** 单请求（无状态协议——无会话/预热/签名；失败分类复用既有 statusFailure/parseFailure/networkFailure）。 */
+async function volcengineOnce(
   chunk: string,
   signal: AbortSignal,
   agent: https.Agent | undefined,
 ): Promise<TranslationEngineAttempt> {
-  let session: QqSessionCache;
+  let res: RawHttpResponse;
   try {
-    session = await getQqSession(signal, agent);
-  } catch (err) {
-    return networkFailure('腾讯交互翻译', err);
-  }
-  const url = `${QQ_TRANSMART_HOST}/api/imt`;
-  try {
-    // ③ text_analysis 分句（sentence_list start/len 切原 text；缺失 → 整段单句兜底契约钉）。
-    const splitRes = await httpRequest(url, {
+    res = await httpRequest(VOLCENGINE_WEB_ENDPOINT, {
       method: 'POST',
-      headers: qqApiHeaders(session),
-      body: JSON.stringify(qqSplitPayload(chunk, session.clientKey)),
+      headers: { 'Content-Type': 'application/json', 'User-Agent': BROWSER_UA },
+      body: JSON.stringify(buildVolcenginePayload(chunk)),
       signal,
       agent,
     });
-    if (splitRes.status !== 200) return statusFailure('腾讯交互翻译', splitRes.status);
-    let splitParsed: unknown;
-    try {
-      splitParsed = JSON.parse(splitRes.body);
-    } catch {
-      return parseFailure('腾讯交互翻译', '分句响应非 JSON');
-    }
-    const sentences = parseQqSentenceList(splitParsed) ?? [chunk];
-    // ④ auto_translation（text_list=['']+分句+[''] 首尾空串、source.lang=按段落类型、target.lang=zh）。
-    const res = await httpRequest(url, {
-      method: 'POST',
-      headers: qqApiHeaders(session),
-      body: JSON.stringify(qqAutoTranslationPayload(sentences, session.clientKey)),
-      signal,
-      agent,
-    });
-    if (res.status !== 200) return statusFailure('腾讯交互翻译', res.status);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(res.body);
-    } catch {
-      return parseFailure('腾讯交互翻译', '响应非 JSON');
-    }
-    // ⑤ auto_translation 去首尾空串拼接；ret_code≠succ / auto_translation 缺失 → 失败降级。
-    const text = extractQqTranslation(parsed);
-    if (text === null) {
-      return parseFailure('腾讯交互翻译', 'ret_code≠succ 或 auto_translation 缺失/空（接口改版）');
-    }
-    return { ok: true, text };
   } catch (err) {
-    return networkFailure('腾讯交互翻译', err);
+    return networkFailure('火山翻译', err);
   }
+  if (res.status !== 200) return statusFailure('火山翻译', res.status);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(res.body);
+  } catch {
+    return parseFailure('火山翻译', '响应非 JSON');
+  }
+  const text = extractVolcengineTranslation(parsed);
+  if (text === null) {
+    return parseFailure('火山翻译', 'base_resp.status_code≠0 或 translation 缺失/空（接口改版）');
+  }
+  return { ok: true, text };
 }
 
-function makeQqTransmart(ctx: AdapterCtx): RealAdapter {
-  // ctx.entry.endpoint 不消费（评审 P1-5：固定多主机协议无单端点语义，URL 恒出厂域；
+function makeVolcengineWeb(ctx: AdapterCtx): RealAdapter {
+  // ctx.entry.endpoint 不消费（评审 P1-5：固定单端点协议，URL 恒 VOLCENGINE_WEB_ENDPOINT 出厂字面；
   // sanitize 对该 kind 的 endpoint 剥离在后点统一做）。
   void ctx;
   return async (segment, signal, agent) => {
-    // >5000 字符防御性子切（评审 P3-2：正常路径不可达——上游 segmentSourceText 段硬顶 1200；
-    // 本切仅为适配器直调/上游回归面兜底，子段译文按序拼接）。
-    const chunks = segment.length > QQ_TRANSMART_MAX_CHARS
-      ? splitBySentence(segment, QQ_TRANSMART_MAX_CHARS)
+    // >5000 字符句末标点子切（裁决 D-01；正常路径不可达——上游 segmentSourceText 段硬顶 1200，
+    // 本切仅为适配器直调/上游回归面兜底）。逐片顺序请求拼接；任一片失败立刻返回该失败 attempt
+    // ——整段判败降级，绝不拼残缺译文（TC17 面：失败后剩余片零请求）。
+    const chunks = segment.length > VOLCENGINE_WEB_MAX_CHARS
+      ? splitBySentence(segment, VOLCENGINE_WEB_MAX_CHARS)
       : [segment];
     let text = '';
     for (const chunk of chunks) {
-      let attempt = await qqOnce(chunk, signal, agent);
-      // 会话面失败自愈（复审 P3-7，对齐 bing/alibaba/youdao chunk 级重取先例）：清会话缓存 +
-      // 置空 in-flight 单飞槽 → 恰重试一次，仍败才返回失败（恰 2 次不放大）。重试语义对并发第二
-      // 调用者有效的原因：传染源是首调用者绑进共享槽的私有 AbortSignal（如 10s 超时 abort），
-      // 第二调用者自身 signal 未 abort，重试以其自身 signal 重建新会话槽。
-      if (!attempt.ok) {
-        qqSessionCache = null;
-        qqSessionFetch = null;
-        attempt = await qqOnce(chunk, signal, agent);
-      }
+      const attempt = await volcengineOnce(chunk, signal, agent);
       if (!attempt.ok) return attempt;
       text += attempt.text;
     }
     return { ok: true, text };
   };
 }
+
+
 
 // ── sogou-web（fanyi.sogou.com 两步：①GET /text 预热取会话 cookie；②sign=md5(from+to+text+
 //  secretCode)（页面 CONFIG.secretCode 常量内建——同 translators 硬编码先例，改版失效即确定性
@@ -1655,7 +1513,7 @@ function buildEngine(entry: TranslationEngineConfig): BuiltEngine {
   const adapterFactory: ((ctx: AdapterCtx) => RealAdapter) | null =
     entry.kind === 'bing-web' ? makeBingWeb
     : entry.kind === 'alibaba-web' ? makeAlibabaWeb
-    : entry.kind === 'qq-transmart' ? makeQqTransmart
+    : entry.kind === 'volcengine-web' ? makeVolcengineWeb
     : entry.kind === 'sogou-web' ? makeSogouWeb
     : entry.kind === 'youdao-web' ? makeYoudaoWeb
     // 评审 P2-7 休眠面：p7/W4 死引擎清理后 dispatch 覆盖现存全部五 kind，此兜底

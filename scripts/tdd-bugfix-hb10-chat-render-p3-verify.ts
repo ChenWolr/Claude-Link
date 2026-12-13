@@ -66,6 +66,11 @@ check('① ProcessGroup：foldOpenState 模块级 reactive Map + manualClosed �
 
 // ①b CHR-03 行为级（hb13-v A3）：抽取真实模块级声明+声明链（foldable→foldKey→manualOpen→
 // manualClosed→open→toggle），以项目内 vue 的 computed/reactive 实跑——toggle 后 open 立即翻转。
+// A4（2026-12-05）同步：open 链新增 hasRunningBackgroundTool——组作用域判定只读上游
+// backgroundToolUseIds computed（背景任务集合由调用方按本组 messages 过滤后经 __deps 注入）。
+// M-4（round-001 备忘 4）清理：旧头注「读 store.activeBackgroundTasks」与 harness 中闲置的
+// store 注入均已失效（ProcessGroup.vue:85 链只依赖 backgroundToolUseIds）；清理后 ①b 仍
+// 须验证 false → true → false 三态，实跑面不弱化。
 check('①b ProcessGroup 行为级：toggle 后 open 立即翻转（reactive Map 触发 computed 重算）', () => {
   const declLine = pg.match(/^const foldOpenState = reactive\(new Map<string, boolean>\(\)\);$/m);
   assert.ok(declLine, '未找到模块级 foldOpenState 声明');
@@ -76,12 +81,16 @@ check('①b ProcessGroup 行为级：toggle 后 open 立即翻转（reactive Map
   const toggleEnd = pg.indexOf('\n}', toggleIdx);
   const chainSrc = `${declLine[0]}\n${pg.slice(chainIdx, toggleEnd + 2)}`;
   const js = ts.transpileModule(chainSrc, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  const wrapper = `(function(__deps){ const {computed, reactive, isFoldable, props} = __deps; ${js}; return { open, toggle }; })`;
+  const wrapper = `(function(__deps){ const {computed, reactive, isFoldable, props, backgroundToolUseIds} = __deps; ${js}; return { open, toggle }; })`;
   const harness = vm.runInNewContext(wrapper, vm.createContext({}))({
     computed: vueComputed,
     reactive: vueReactive,
     isFoldable,
     props: { messages: [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }], stats: {}, active: false, exportMode: false },
+    // IR1-P1-01（A4-05）：foldable→toggle 源码链新增 hasRunningBackgroundTool 依赖上游
+    // backgroundToolUseIds computed；注入空 Set（本组无后台运行中任务），保留 toggle/open
+    // 三态行为断言零弱化。M-4：闲置 store 注入已删。
+    backgroundToolUseIds: vueComputed(() => new Set<string>()),
   });
   assert.equal(harness.open.value, false, '初始态应为折叠（manualOpen 空 ?? (active=false || !foldable=false)）');
   harness.toggle();

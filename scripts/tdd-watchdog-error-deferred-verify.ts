@@ -109,7 +109,8 @@ check('⑥ regression:1755-1756 killProcess user/watchdog aborted 形态不破',
 check('⑦ regression:3585-3603 finishKill 迟到守卫形态不破', () => {
   assert.ok(/if \(wasCurrent\) cleanupSessionStall\(sessionId\);/.test(backend));
   assert.ok(/wasCurrent && \(reason === 'user' \|\| reason === 'watchdog'\)/.test(backend));
-  assert.ok(/wasCurrent && \(reason === 'user' \|\| reason === 'watchdog'\)[\s\S]{0,1300}schedulePostTurnProbe\(sessionId, mainWindow, entry\.queryInstance/.test(backend), '探针调度须在同步后窗口内（regression 契约已随 A13 扩 700→1300）');
+  // 撞钉最小同步（dwfq-4b8bf5fa-4 扩圈裁定）：B3 gotResult 字段化等申报改动撑破 1300 窗口，仅放大 1300→2200、语义零变化。
+  assert.ok(/wasCurrent && \(reason === 'user' \|\| reason === 'watchdog'\)[\s\S]{0,2200}schedulePostTurnProbe\(sessionId, mainWindow, entry\.queryInstance/.test(backend), '探针调度须在同步后窗口内（regression 契约已随 A13 扩 700→1300，R1-B3 撞钉同步扩 1300→2200）');
 });
 check('⑧ 两段式优雅窗机制不动（forceKill 挂账 + race 形态在位）', () => {
   assert.match(backend, /entry\.forceKill = finishKill;/, '缺 forceKill 挂账');
@@ -135,7 +136,8 @@ check('⑨ result 分支：interrupted result（error_during_execution）在 del
   assert.ok(delIdx > errIdx, '消费须先于 deleteEntry（主路径兑现根因：微任务 finishKill 届时 wasCurrent 恒 false）');
 });
 check('⑩ 流末兜底（出口②）：挂账在 deleteEntry 前消费、error 先于 aborted 合成', () => {
-  const streamAt = backend.indexOf('isCurrentEntry(sessionId, entry) && !gotResult');
+  // 撞钉最小同步（dwfq-4b8bf5fa-4 扩圈裁定）：B3/R1-P1-03 gotResult 字段化同步定位锚字面，语义零变化。
+  const streamAt = backend.indexOf('isCurrentEntry(sessionId, entry) && entry.gotResult !== true');
   const streamEnd = backend.indexOf('emitExit(null);', streamAt);
   assert.ok(streamAt > -1 && streamEnd > streamAt, '缺流末兜底定位锚');
   const seg = backend.slice(streamAt, streamEnd);

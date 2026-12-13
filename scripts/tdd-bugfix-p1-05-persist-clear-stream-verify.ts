@@ -54,8 +54,10 @@ check('⑤ 清累加器仅在主流程（isMainFlow 门控，子 Agent 落库不
 // ── 2. MessageList 去重谓词（已落库早段原位显示）──
 // N12 同步（先例 5db45f7）：谓词由「内容完全一致」升级为前缀匹配纯函数
 // shouldHidePersistedForStreaming（shared/turn-boundary），语义不变——已落库早段不被批量隐藏。
-check('⑥ MessageList 去重谓词存在（前缀匹配纯函数 + turnIds/turnStartIndex 契约标识）',
-  msgList.includes('turnIds') && msgList.includes('turnStartIndex') &&
+// A4（2026-12-05）同步：turnIds 起算改 computeStreamDedupStartIndex（真实 user 与唤醒触发头处
+// 均切界，护前序轮次已落库正文不被本回合批量隐藏）——契约标识 turnStartIndex → computeStreamDedupStartIndex。
+check('⑥ MessageList 去重谓词存在（前缀匹配纯函数 + turnIds/computeStreamDedupStartIndex 契约标识）',
+  msgList.includes('turnIds') && msgList.includes('computeStreamDedupStartIndex') &&
   /streamingContent/.test(msgList) &&
   /shouldHidePersistedForStreaming\([^)]*props\.streamingContent\)/.test(msgList),
   '需存在 shouldHidePersistedForStreaming(…, props.streamingContent) 形态的谓词');

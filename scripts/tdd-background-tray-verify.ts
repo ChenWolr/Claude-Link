@@ -50,7 +50,13 @@ check('config-store defaultConfig 含 notifyOnLeave: true', configStore.includes
 check('config-store defaultConfig 含 minimizeToTray: false', configStore.includes('minimizeToTray: false,'));
 
 console.log('\n=== 4) 设置页 UI：两个勾选项 + 自动保存字段 ===');
-check('PERSISTED_FIELDS 纳入 notifyOnLeave 与 minimizeToTray（自动保存）', configPage.includes("'notifyOnLeave', 'minimizeToTray',"));
+// round-004 G1 单源上移（J4 最小同步）：字段清单迁往 src/shared/config-editable-fields.ts，
+// 页面挂单源——等强度改钉「页面挂单源 + 去注释后真实数组块含相邻两字段」（字段仅留注释不算在场）。
+const pfArrTray = (readRel('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+  .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+check('PERSISTED_FIELDS 纳入 notifyOnLeave 与 minimizeToTray（自动保存）',
+  configPage.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;')
+  && pfArrTray.includes("'notifyOnLeave', 'minimizeToTray',"));
 check('通知开关 checkbox 绑定 store.config.notifyOnLeave', configPage.includes('v-model="store.config.notifyOnLeave"'));
 check('后台运行 checkbox 绑定 store.config.minimizeToTray', configPage.includes('v-model="store.config.minimizeToTray"'));
 check('通知开关文案「离开会话后通知」存在', configPage.includes('离开会话后通知'));

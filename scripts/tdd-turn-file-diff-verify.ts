@@ -150,7 +150,7 @@ const db = connectionMod.getConnection() as {
   const ver = versionOf(db);
   check('A①', '临时目录库 runMigrations×2：不抛错（幂等）', migrateThrew === '', migrateThrew.slice(0, 160));
   check('A②', 'turn_file_checkpoints 表存在', tableExists, '迁移后表缺失');
-  check('A③', '版本记录 = 16（V16 turn_file_git_baselines 落地后同步，2026-11-02 git 基线计划）', ver === 16, `实际=${String(ver)}`);
+  check('A③', '版本记录 = 17（P7 2026-12-01 V17 落地同步；V16 turn_file_git_baselines 先例 2026-11-02）', ver === 17, `实际=${String(ver)}`);
 }
 
 // 列集与索引、外键（建表 SQL 逐字契约的物理形态）。
@@ -222,8 +222,8 @@ function seedLegacyV14Db(): { prepare: (sql: string) => { run: (...args: unknown
   const legacySessionsIntact = tableCols(legacy, 'sessions').includes('id')
     && (legacy.prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number }).n === 0;
   const legacyVer = versionOf(legacy);
-  check('A⑦', '老库 v14 自动升级：不抛错；turn_file_checkpoints 补建；版本升 16；既有表不受损',
-    upgradeThrew === '' && newTableExists && legacySessionsIntact && legacyVer === 16,
+  check('A⑦', '老库 v14 自动升级：不抛错；turn_file_checkpoints 补建；版本升 17；既有表不受损',
+    upgradeThrew === '' && newTableExists && legacySessionsIntact && legacyVer === 17,
     [upgradeThrew ? `抛错：${upgradeThrew.slice(0, 120)}` : '',
       newTableExists ? '' : '新表未建',
       legacySessionsIntact ? '' : 'sessions 表受损',
@@ -2286,8 +2286,8 @@ async function runSegmentGB(): Promise<void> {
       Array<{ table: string; to: string; on_delete: string }>;
     const fkOk = fkGB.length === 1 && fkGB[0]!.table === 'sessions' && fkGB[0]!.to === 'id' && fkGB[0]!.on_delete === 'CASCADE';
     const verGB = versionOf(db);
-    check('F-mig⑦a', 'V16 迁移：共享临时库 runMigrations 再跑不抛错（幂等）；版本=16；turn_file_git_baselines 列集=[session_id,path_key,content]、复合主键(session_id,path_key)、sessions ON DELETE CASCADE',
-      reThrew === '' && verGB === 16 && colsOk && pkOk && fkOk,
+    check('F-mig⑦a', 'V16 迁移：共享临时库 runMigrations 再跑不抛错（幂等）；版本=17；turn_file_git_baselines 列集=[session_id,path_key,content]、复合主键(session_id,path_key)、sessions ON DELETE CASCADE',
+      reThrew === '' && verGB === 17 && colsOk && pkOk && fkOk,
       [reThrew ? `抛错：${reThrew.slice(0, 120)}` : '', `版本=${verGB}`, `cols=[${colsGB.join(',')}]`, `pk=${JSON.stringify(pkRows.map((c) => `${c.name}:${c.pk}`))}`, `fk=${JSON.stringify(fkGB)}`].filter(Boolean).join('; '));
 
     let upgradeThrew = '';
@@ -2296,8 +2296,8 @@ async function runSegmentGB(): Promise<void> {
     const ckKept = (legacy15.prepare('SELECT COUNT(*) AS n FROM turn_file_checkpoints').get() as { n: number }).n === 1;
     const newTable = tableCols(legacy15, 'turn_file_git_baselines').includes('path_key');
     const legacyVer = versionOf(legacy15);
-    check('F-mig⑦b', '老库 v15 升级：不抛错；版本 16；turn_file_checkpoints 行保留（1 行）；turn_file_git_baselines 补建',
-      upgradeThrew === '' && legacyVer === 16 && ckKept && newTable,
+    check('F-mig⑦b', '老库 v15 升级：不抛错；版本 17；turn_file_checkpoints 行保留（1 行）；turn_file_git_baselines 补建',
+      upgradeThrew === '' && legacyVer === 17 && ckKept && newTable,
       [upgradeThrew ? `抛错：${upgradeThrew.slice(0, 120)}` : '', `版本=${legacyVer}`, `ck保留=${String(ckKept)}`, `新表=${String(newTable)}`].filter(Boolean).join('; '));
     legacy15.close();
 

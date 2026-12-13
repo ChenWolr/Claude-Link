@@ -213,7 +213,7 @@ Claude Link 使用 Claude Agent SDK 的命令发现结果，不维护一份独�
 src/
 ├── main/                          # Electron 主进程
 │   ├── index.ts                   # 应用入口、窗口、托盘和数据库初始化
-│   ├── ipc-handlers.ts            # IPC handler 注册（99 个 regInvokeHandler，另 export-image-manager 2 个经注册表 + 7 个裸 handle，全进程共 108 个 invoke + 1 个单向 on）
+│   ├── ipc-handlers.ts            # IPC handler 注册（104 个 regInvokeHandler，另 export-image-manager 2 个经注册表 + 7 个裸 handle，全进程共 113 个 invoke + 1 个单向 on）
 │   ├── ipc-registry.ts            # invoke 注册表（ipcMain.handle 等价包装 + 网页端 invokeFromWeb 复用）
 │   ├── modules/
 │   │   ├── sdk-backend.ts         # Claude Agent SDK 聊天后端（约 5000 行）
@@ -244,8 +244,8 @@ src/
 │   │   ├── web-access/            # 局域网网页访问（HTTP 静态 + WS RPC + 令牌鉴权）
 │   │   ├── fs-picker.ts / interaction-prompts.ts / link-guard.ts / chat-backend.ts # 选择器元数据、交互弹窗队列、导航拦截、后端 re-export
 │   │   └── export-image-*.ts      # 长图导出与 PNG worker
-│   └── database/                  # SQLite 连接、迁移（V16）和 repositories
-├── preload/                       # contextBridge，主窗口 129 方法 + 导出窗口 9 方法
+│   └── database/                  # SQLite 连接、迁移（V17）和 repositories
+├── preload/                       # contextBridge，主窗口 134 方法 + 导出窗口 9 方法
 ├── renderer/                      # Vue 页面、组件、Pinia stores
 │   ├── pages/                     # ChatPage、ConfigPage（8 tab）、SessionsPage
 │   ├── components/                # 聊天、配置、供应商、任务、改动面板与 layout（含 UpdateDialog）
@@ -272,7 +272,7 @@ src/
 
 应用使用 Electron 的主进程、preload 和 renderer 三进程模型。主进程持有 SQLite、供应商密钥、附件绝对路径和 SDK query 句柄，renderer 只通过 preload 暴露的结构化 API 访问能力。
 
-数据库文件位于 Electron `userData` 目录的 `claude-link.db`（schema V16），附件位于同级 `attachments/` 目录。核心数据包括会话（含供应商/模型/权限/思考强度/Skill 停用覆盖与上下文缓存列）、消息、任务、附件、Claude 计划快照、回合文件改动快照与首改 git 基线、交互历史和 IM 桥接绑定（bridge_bindings）。
+数据库文件位于 Electron `userData` 目录的 `claude-link.db`（schema V17），附件位于同级 `attachments/` 目录。核心数据包括会话（含供应商/模型/权限/思考强度/Skill 停用覆盖与上下文缓存列）、消息、任务、附件、Claude 计划快照、回合文件改动快照与首改 git 基线、交互历史和 IM 桥接绑定（bridge_bindings）。
 
 ## 技术栈
 

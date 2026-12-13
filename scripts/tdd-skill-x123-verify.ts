@@ -196,7 +196,10 @@ async function main(): Promise<void> {
     if (dAt < 0 || !dBody.includes("skillScope.kind === 'global'")) sub.push('门控未按作用域收窄（项目条目不得被禁用）');
     // 开关写链回归（基线子断言：拨开关仍经 skillKey→setSkillEnabled，'off' 语义与自动保存链不动）
     if (!src.includes("!== 'off'")) sub.push("启用语义 !== 'off' 字面丢失（⑮ 基线回归）");
-    if (!/PERSISTED_FIELDS\s*=\s*\[[\s\S]{0,800}?'skillOverrides'/.test(src)) sub.push("PERSISTED_FIELDS 缺 'skillOverrides'（⑮ 基线回归）");
+    // round-004 G1 单源上移（J4 最小同步）：页面挂单源——等强度改钉「页面挂单源 + shared 清单含字段」。
+    const pfArrX123 = (readRel('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    if (!src.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;') || !pfArrX123.includes("'skillOverrides',")) sub.push("PERSISTED_FIELDS 缺 'skillOverrides'（⑮ 基线回归）");
     if (!/function skillKey\(/.test(src)) sub.push('缺 skillKey helper（⑰ 基线回归）');
     if (!/@change="handleSkillToggle\(skill, \$event\)"/.test(src)) sub.push('开关 @change 接线丢失（基线回归）');
     check('③', 'ConfigPage：全局开关 :disabled/:title 未就绪门控（项目条目豁免；W-2 :title 按 userDirNamesTimedOut 分化「读取超时/读取中」）+ 开关写链字面回归', sub.length === 0, sub.join('; '));

@@ -665,7 +665,12 @@ check('H4-01b 两态长文案与 v-model 零残留（skillAutoSync 开关绑定 
   assert.ok(!cpCodeNoCommentsH4.includes('v-model="store.config.skillAutoSync"'), 'skillAutoSync 开关 v-model 残留');
 });
 check('H4-01c 保全镜像（P6 反转）：PERSISTED_FIELDS 仍含 skillAutoSync（字段兼容存量保留，非 UI 承诺）', () => {
-  assert.ok(/'skillOverrides',\s*'skillAutoSync',/.test(cpFile), 'PERSISTED_FIELDS 缺 skillAutoSync（兼容存量字段应保留）');
+  // round-004 G1 单源上移（J4 最小同步）：页面挂单源——等强度改钉「页面挂单源 + 去注释后真实数组块含字段」。
+  const pfArrH4 = (read('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  assert.ok(cpFile.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;')
+    && /'skillOverrides',\s*'skillAutoSync',/.test(pfArrH4),
+    'PERSISTED_FIELDS 缺 skillAutoSync 或与 skillOverrides 不再相邻（兼容存量字段应保留；相邻约束同 HEAD 原钉）');
 });
 
 console.log('── H4-02 气泡样式零残留（.tip 族随 ⓘ 载体移除；hover-only 气泡规则不得孤立残留）──');

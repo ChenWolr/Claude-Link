@@ -4,8 +4,8 @@
 //   → 预置存量 legacy 四种子 translation 配置（google/bing/youdao/baidu + youdao V1 脏端点 + 旧
 //     customTemplates 键；只写隔离 profile）——SM-2「存量升级终态」场景：读路径 sanitize 归一
 //   → CDP 打开设置页→行为 Tab→翻译引擎节：
-//     A. 终态断言（P2-8）：引擎表恰五行且为 legacy 归一序 [bing,youdao,alibaba,qq,sogou]
-//        （序即分辨力护栏：证明确实消费的是预置 legacy 配置而非出厂默认序 [bing,alibaba,qq,sogou,youdao]）、
+//     A. 终态断言（P2-8）：引擎表恰五行且为 legacy 归一序 [bing,youdao,alibaba,volcengine,sogou]
+//        （序即分辨力护栏：证明确实消费的是预置 legacy 配置而非出厂默认序 [bing,alibaba,volcengine,sogou,youdao]）、
 //        无凭据/模板/代理/添加引擎残留控件（元素普查 + 文本反扫）、endpoint 输入仅 bing 行；
 //     B. 真网一键探测（「检查连通性」按钮）：五引擎行全 ok=true（bing 偶发 429 允许整轮重试一次，
 //        仍红 = 判不过；每引擎 8s 上限 × 5 串行 + youdao 引导链 → 单轮总超时 120s）；
@@ -188,7 +188,7 @@ const PROBE_STATE = `(() => {
 const NAME_TO_KIND = {
   'Bing（免费）': 'bing-web',
   '阿里翻译': 'alibaba-web',
-  '腾讯交互翻译': 'qq-transmart',
+  '火山翻译': 'volcengine-web',
   '搜狗翻译': 'sogou-web',
   '有道（免费）': 'youdao-web',
 };
@@ -277,35 +277,35 @@ async function main() {
   await waitFor(async () => evalExpr(ws, ENGINE_SECTION_STATE), 15_000);
 
   // ── A. 设置页终态断言（评审 P2-8；探测前做——探测结果错误文本可能含残留词，避免误判） ──
-  await check('A1 引擎表恰五行且为 legacy 归一序 [bing,youdao,alibaba,qq,sogou]（SM-2 分辨力护栏：序异于出厂默认序）', async () => {
+  await check('A1 引擎表恰五行且为 legacy 归一序 [bing,youdao,alibaba,volcengine,sogou]（SM-2 分辨力护栏：序异于出厂默认序）', async () => {
     const st = await evalExpr(ws, ENGINE_SECTION_STATE);
     if (!st) throw new Error('翻译引擎节不可见');
     if (st.rowCount !== 5) throw new Error(`引擎表行数=${st.rowCount}（期望恰五行）`);
-    const expected = ['Bing（免费）', '有道（免费）', '阿里翻译', '腾讯交互翻译', '搜狗翻译'];
+    const expected = ['Bing（免费）', '有道（免费）', '阿里翻译', '火山翻译', '搜狗翻译'];
     const actual = st.rows.map((r) => r.name);
     if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-      throw new Error(`归一序不符：${actual.join(',')}（期望 ${expected.join(',')}；出厂默认序为 bing,alibaba,qq,sogou,youdao——若等于默认序说明预置 legacy 配置未被消费）`);
+      throw new Error(`归一序不符：${actual.join(',')}（期望 ${expected.join(',')}；出厂默认序为 bing,alibaba,volcengine,sogou,youdao——若等于默认序说明预置 legacy 配置未被消费）`);
     }
     const notEnabled = st.rows.filter((r) => r.enabled !== true);
     if (notEnabled.length > 0) throw new Error(`存在非启用行：${notEnabled.map((r) => r.name).join(',')}`);
   });
 
-  await check('A2 endpoint 输入仅 bing 行（恰一个，且该行名为 Bing（免费）；评审 P1-5 收窄面）', async () => {
+  await check('A2 endpoint 输入零命中（P2 已删端点框：.tr-eng-endpoint 全节 0 个）', async () => {
     const st = await evalExpr(ws, ENGINE_SECTION_STATE);
-    if (st.endpointInputCount !== 1) throw new Error(`endpoint 输入数=${st.endpointInputCount}（期望仅 bing 行 1 个）`);
+    if (st.endpointInputCount !== 0) throw new Error(`endpoint 输入数=${st.endpointInputCount}（期望 0：端点框已删除）`);
     const epRows = st.rows.filter((r) => r.hasEndpoint);
-    if (epRows.length !== 1 || epRows[0].name !== 'Bing（免费）') {
-      throw new Error(`endpoint 行错位：${JSON.stringify(epRows)}`);
+    if (epRows.length !== 0) {
+      throw new Error(`endpoint 行残留：${JSON.stringify(epRows)}`);
     }
   });
 
-  await check('A3 无凭据/模板/代理/添加引擎残留控件（元素普查：0 select/0 textarea/6 input/5 checkbox/1 文本输入/12 按钮；文本反扫四词零命中）', async () => {
+  await check('A3 无凭据/模板/代理/添加引擎残留控件（元素普查：0 select/0 textarea/5 input/5 checkbox/0 文本输入/12 按钮；文本反扫四词零命中）', async () => {
     const st = await evalExpr(ws, ENGINE_SECTION_STATE);
     if (st.selects !== 0) throw new Error(`残留 select=${st.selects}（添加引擎下拉应整块删除）`);
     if (st.textareas !== 0) throw new Error(`残留 textarea=${st.textareas}（模板编辑区应整块删除）`);
     if (st.inputs.checkbox !== 5) throw new Error(`启用开关 checkbox=${st.inputs.checkbox}（期望 5）`);
-    if (st.inputs.text !== 1) throw new Error(`文本输入=${st.inputs.text}（期望仅 endpoint 1 个）`);
-    if (st.inputs.total !== 6) throw new Error(`input 总数=${st.inputs.total}（期望 5 checkbox + 1 endpoint = 6）`);
+    if (st.inputs.text !== 0) throw new Error(`文本输入=${st.inputs.text}（期望 0：端点框已删除）`);
+    if (st.inputs.total !== 5) throw new Error(`input 总数=${st.inputs.total}（期望 5 checkbox + 0 endpoint = 5）`);
     if (st.buttons !== 12) throw new Error(`button 总数=${st.buttons}（期望 5 行×上移下移 10 + 探测 2 = 12）`);
     if (st.residueHits.length > 0) throw new Error(`文本残留命中：${st.residueHits.join('、')}`);
   });

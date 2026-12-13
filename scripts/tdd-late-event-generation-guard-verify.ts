@@ -62,15 +62,17 @@ console.log('=== A1-S1 接管点与无新回合新 spawn 点均触发 entry 代�
 scheck('S1-1 createEntry 以 nextQueryInstance.value++ 产出代际（契约4 单调源）',
   ceBody.includes('queryInstance: nextQueryInstance.value++'),
   'createEntry 缺单调递增字面');
+// J4 最小同步（FG-R2-5）：createEntry 签名由无参改为 createEntry(sessionId)（BE-02：
+// sessionId 供 emitExit 闭包按所属 entry 结算队列挂账）。仅换锚定字面，递增/次序语义不变。
 scheck('S1-2 spawnForChat 强制接管（forceKill）之后经 createEntry 建新 entry（接管点递增）',
   spawnChatBody.includes('blocking.forceKill();') &&
-  spawnChatBody.indexOf('blocking.forceKill();') < spawnChatBody.indexOf('createEntry()'),
+  spawnChatBody.indexOf('blocking.forceKill();') < spawnChatBody.indexOf('createEntry(sessionId)'),
   '接管点未走 createEntry');
 scheck('S1-3 spawnForTask（无新回合的新 spawn 点）同样经 createEntry（递增不得只在接管一处）',
-  spawnTaskBody.includes('createEntry()'),
+  spawnTaskBody.includes('createEntry(sessionId)'),
   'spawnForTask 未走 createEntry');
-scheck('S1-4 isCurrentEntry 口径未变（entries 同一性 + 非 aborting）',
-  iceBody.includes("return entries.get(sessionId) === entry && entry.state !== 'aborting';"),
+scheck('S1-4 isCurrentEntry 口径未变（entries 同一性 + 非 aborting；P5 增排 finished——aborting/finished 均停止消费迟到事件，判定语义收窄不放宽）',
+  iceBody.includes("return entries.get(sessionId) === entry && entry.state !== 'aborting' && entry.state !== 'finished';"),
   'isCurrentEntry 判据漂移');
 
 console.log('=== A1-S2 result 钩子会话级副作用全部位于同一代际门后（无旁路） ===');
@@ -96,10 +98,72 @@ scheck('S2-4 四副作用调用点全在门计算之后（notify < naming < hook
     feBody.indexOf('noteTurnOutcome(sessionId, outcome, mainWindow);'),
   ].every((i) => i > gateCalcIdx),
   '存在门旁路的副作用调用点');
-scheck('S2-5 emitTurnEnded 调用留在门外且字面不变（内部自带幂等+代际门）',
-  feBody.includes('emitTurnEnded(sessionId, outcome, queryInstance ?? entries.get(sessionId)?.queryInstance, event.duration_ms);') &&
-  feBody.indexOf('emitTurnEnded(sessionId, outcome') > feBody.indexOf('noteTurnOutcome(sessionId, outcome, mainWindow);'),
-  'emitTurnEnded 位置/字面漂移');
+// FG-R4-4（P2-3 J4 锚收紧）：S2-5 改为「同一 result 判定块内的真实 CallExpression 确切五参」。
+// 变更动因（review-input-rereview3.md:32-38）：旧正则仅查首两参 + backgroundResiding 字面，
+// 镜像把第四参改 undefined、第三参改裸 queryInstance 时两卷仍绿（漏检时长/代际回退回归）。
+// 新锚五要素：①花括号配对截取 `if (event.type === 'result' && !resultGenerationStale) {` 同一块
+//（限定同块，块外调用一律红）；②行首缩进后紧接 emitTurnEnded( 的真实调用（注释行 // 排除）；
+// ③括号配对取完整调用体、顶层逗号切出确切五个实参并归一化空白（兼容换行/类型断言）；
+// ④逐参固定：代际回退 / duration_ms / backgroundResiding === true；
+// ⑤同块保留 noteTurnOutcome 先后次序（原序语义不删、不放松）。
+const RESULT_JUDGE = "if (event.type === 'result' && !resultGenerationStale) {";
+/** 花括号配对截取 anchor 起始的同一块（含首尾花括号）。 */
+function braceBlock(src: string, anchor: string): string {
+  const start = src.indexOf(anchor);
+  if (start < 0) return '';
+  const open = src.indexOf('{', start);
+  if (open < 0) return '';
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') { depth--; if (depth === 0) return src.slice(open, i + 1); }
+  }
+  return '';
+}
+/** 块内真实 emitTurnEnded CallExpression：归一化五参 + 调用在块内下标；注释/块外命中返回 null。 */
+function realEmitCall(block: string): { args: string[]; index: number } | null {
+  const re = /(?:^|\n)[ \t]*emitTurnEnded\(/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(block)) !== null) {
+    const open = m.index + m[0].length - 1; // '(' 位置
+    let depth = 0, close = -1;
+    for (let i = open; i < block.length; i++) {
+      if (block[i] === '(') depth++;
+      else if (block[i] === ')') { depth--; if (depth === 0) { close = i; break; } }
+    }
+    if (close < 0) return null;
+    const inner = block.slice(open + 1, close);
+    const args: string[] = [];
+    let d = 0, last = 0;
+    for (let i = 0; i < inner.length; i++) {
+      const c = inner[i];
+      if (c === '(' || c === '{' || c === '[') d++;
+      else if (c === ')' || c === '}' || c === ']') d--;
+      else if (c === ',' && d === 0) { args.push(inner.slice(last, i)); last = i + 1; }
+    }
+    const tail = inner.slice(last).trim();
+    if (tail) args.push(tail); // 末参无尾逗号时收口
+    return { args: args.map((a) => a.replace(/\s+/g, ' ').trim()), index: m.index };
+  }
+  return null;
+}
+const EXPECTED_EMIT_ARGS = [
+  'sessionId',
+  'outcome',
+  'queryInstance ?? entries.get(sessionId)?.queryInstance',
+  '(event as { duration_ms?: number }).duration_ms',
+  '(event as { backgroundResiding?: boolean }).backgroundResiding === true',
+];
+const resultBlock = braceBlock(feBody, RESULT_JUDGE);
+const emitCall = resultBlock ? realEmitCall(resultBlock) : null;
+const noteIdx = resultBlock.indexOf('noteTurnOutcome(sessionId, outcome, mainWindow);');
+scheck('S2-5 同一 result 块内 emitTurnEnded 真实五参 CallExpression（代际回退/duration_ms/backgroundResiding 逐参固定）+ noteTurnOutcome 同块次序',
+  resultBlock !== '' &&
+  emitCall !== null &&
+  emitCall.args.length === 5 &&
+  emitCall.args.every((a, i) => a === EXPECTED_EMIT_ARGS[i]) &&
+  noteIdx > -1 && noteIdx < emitCall.index,
+  `block=${resultBlock.length} call=${emitCall ? JSON.stringify(emitCall.args) : 'null'} note=${noteIdx}`);
 scheck('S2-6 两份既有字面钉存活：hookEntry.knownOutcome 置位行 + noteTurnOutcome 调用行逐字不动',
   feBody.includes('if (hookEntry && !hookEntry.knownOutcome) hookEntry.knownOutcome = outcome;') &&
   feBody.includes('noteTurnOutcome(sessionId, outcome, mainWindow);') &&

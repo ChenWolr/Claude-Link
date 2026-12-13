@@ -338,10 +338,14 @@ check('T12-1 离页 flush：onBeforeUnmount 清 saveTimer + saveUntilSettled 强
   assert.ok(blk.includes('saveUntilSettled()'), 'flush 未走 saveUntilSettled');
 });
 check('T12-2 PERSISTED_FIELDS 全字段保留（webAccess/translation/skillOverrides 等）', () => {
-  const m = cpScript.match(/const PERSISTED_FIELDS = \[[\s\S]*?\] as const;/);
+  // round-004 G1 单源上移（J4 最小同步）：页面挂单源——m 改读 shared 清单全文。
+  const m = cpScript.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;')
+    ? ((read('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, ''))
+    : (cpScript.match(/const PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? null);
   assert.ok(m, 'PERSISTED_FIELDS 形态漂移');
   for (const f of ['webAccess', 'translation', 'skillOverrides', 'fontScale', 'themePaletteId', 'queueEnabled']) {
-    assert.ok(m[0].includes(`'${f}'`), `PERSISTED_FIELDS 缺 '${f}'`);
+    assert.ok(m.includes(`'${f}'`), `PERSISTED_FIELDS 缺 '${f}'`);
   }
 });
 

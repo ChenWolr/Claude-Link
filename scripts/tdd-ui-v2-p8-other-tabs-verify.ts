@@ -261,7 +261,11 @@ await check('T4-c', '钳制不退化（sanitizeMaxTurns / sanitizeTaskDelayMinut
   assert.ok(behaviorPanel.includes('min="1"') && behaviorPanel.includes('max="60"'), '间隔 1–60 范围缺失');
 });
 await check('T4-d', '修改即时落盘（PERSISTED_FIELDS 纳入全部 8 字段）', () => {
-  const pf = /const PERSISTED_FIELDS = \[[\s\S]*?\] as const;/.exec(pageFile)?.[0] ?? '';
+  // round-004 G1 单源上移（J4 最小同步）：页面挂单源——pf 改读 shared 清单。
+  const pf = pageFile.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;')
+    ? ((read('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, ''))
+    : (/const PERSISTED_FIELDS = \[[\s\S]*?\] as const;/.exec(pageFile)?.[0] ?? '');
   for (const f of ['maxTurns', 'queueEnabled', 'taskDelayMinutes', 'defaultThinkingLevel', 'permissionMode', 'notifyOnLeave', 'minimizeToTray', 'autoRetryReasoningReplay']) {
     assert.ok(pf.includes(`'${f}'`), `PERSISTED_FIELDS 缺 ${f}`);
   }
@@ -273,9 +277,12 @@ await check('T5-a', '5 引擎列表（trEnginesSorted v-for + 启停开关 + 优
   assert.ok(behaviorPanel.includes('v-model="engine.enabled"'), '缺启停开关');
   assert.ok(behaviorPanel.includes('tr-eng-first') && behaviorPanel.includes('优先'), '缺优先标');
 });
-await check('T5-b', '调序（moveTranslationEngine ↑↓）与端点覆盖（仅 bing-web）保留', () => {
+await check('T5-b', '调序（moveTranslationEngine ↑↓）保留 + 端点覆盖输入不存在钉（2026-12-01 P2：endpoint 输入随「5 引擎固定官方域 + sanitize 统一剥离」整节点拆除）', () => {
   assert.ok(behaviorPanel.includes('moveTranslationEngine(index, -1)') && behaviorPanel.includes('moveTranslationEngine(index, 1)'), '缺上下移');
-  assert.ok(behaviorPanel.includes("v-if=\"engine.kind === 'bing-web'\"") && behaviorPanel.includes('TRANSLATION_ENDPOINT_SEEDS[engine.kind]'), '缺端点覆盖输入');
+  // P2 翻转：原「仅 bing-web 端点覆盖输入」钉 → 不存在钉（行内零 tr-eng-endpoint / TRANSLATION_ENDPOINT_SEEDS / bing-web v-if 输入节点残留）。
+  assert.ok(!behaviorPanel.includes('tr-eng-endpoint'), '行区端点输入残留（P2 应整节点拆除）');
+  assert.ok(!behaviorPanel.includes('TRANSLATION_ENDPOINT_SEEDS'), 'TRANSLATION_ENDPOINT_SEEDS 残留（P2 死常量应删）');
+  assert.ok(!behaviorPanel.includes("v-if=\"engine.kind === 'bing-web'\""), 'bing-web 条件渲染残留（端点输入节点本体应删）');
 });
 await check('T5-c', '测速与应用（runTranslationProbe false/true + translate-probe-result + 耗时回显）', () => {
   assert.ok(behaviorPanel.includes('runTranslationProbe(false)') && behaviorPanel.includes('runTranslationProbe(true)'), '缺测速/应用按钮');
@@ -285,7 +292,7 @@ await check('T5-c', '测速与应用（runTranslationProbe false/true + translat
 await check('T5-d', '恰五免费引擎（TRANSLATION_KIND_NAMES 五键，零旧引擎残留）', () => {
   const block = /const TRANSLATION_KIND_NAMES[\s\S]*?=\s*\{([\s\S]*?)\};/.exec(pageFile)?.[1] ?? '';
   const keys = [...block.matchAll(/'([a-z-]+)'\s*:/g)].map((m) => m[1]);
-  assert.deepEqual(keys, ['bing-web', 'alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web'], `引擎键集漂移：${keys.join(',')}`);
+  assert.deepEqual(keys, ['bing-web', 'alibaba-web', 'volcengine-web', 'sogou-web', 'youdao-web'], `引擎键集漂移：${keys.join(',')}`);
 });
 
 console.log('\n=== P8-T6 外观：主题切换同步根元素完整主题变量（正常路径） ===');

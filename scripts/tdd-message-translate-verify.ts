@@ -22,7 +22,7 @@
 //   T20 显示切换 ≠ 中止（abort 观测 = 0）
 //   T23 超长思考/正文共用同一上限（拒绝形态一致、拒绝零请求）
 //   T24 零配置开箱：CLAUDE_LINK_TEST_USERDATA 临时目录 + 出厂种子直接可译 + 首位 = bing-web
-//   T25 降级链：bing 败→alibaba 成；bing/alibaba/qq/sogou 败→youdao 成；尝试序严格沿优先序；
+//   T25 降级链：bing 败→alibaba 成；bing/alibaba/火山/sogou 败→youdao 成；尝试序严格沿优先序；
 //       失败引擎恰 1 次尝试；429 冷却表翻译与探测共享（探测 bing 429 → 翻译跳过 bing）
 //   T26 代理缺失无感降级：bing 网络不可达形态 → alibaba 接管、错误态零呈现、bing 尝试确实发生
 //   W2a alibaba-web stub 契约组（2026-11-22 扩容批次 p2）：W2a-1 零配置探测 5 行且
@@ -30,15 +30,15 @@
 //       变化、新成员面）。注：seam stub 先于 kind 分发（transportOverride 短路），W2a-2 经
 //       seam 对任意 kind 同形——本组钉「新成员经组语义流转」，真实适配器协议面在 E1 卷
 //       （纯函数固定向量）与已落 E1 卷的 loopback 行为组（round-002 收口）；W2a-1/T24 数据级面 red-first。
-//   W2b qq-transmart stub 契约组（2026-11-22 扩容批次 p3）：W2b-1 零配置探测 6 行且
-//       qq-transmart 行绿（出厂种子成员面、id=seed-qq-transmart）/ W2b-2 alibaba 失败 →
-//       qq-transmart 接管（EX-P2A-3 组语义面：组降级新引擎接管）。同 W2a 口径：seam stub
+//   W2b volcengine-web stub 契约组（2026-11-22 扩容批次 p3；2026-12-01 P1 换载火山）：W2b-1 零配置探测
+//       5 行且 volcengine-web 行绿（出厂种子成员面、id=seed-volcengine-web）/ W2b-2 alibaba 失败 →
+//       volcengine-web 接管（EX-P2A-3 组语义面：组降级新引擎接管）。同 W2a 口径：seam stub
 //       先于 kind 分发，对任意 kind 同形——真实适配器协议面在 E1 卷（qq 纯函数固定向量组）
 //       与已落 E1 卷的 loopback 行为组（EX-P2B-1/8/9/10，round-002 收口）；W2b-1 数据级面 red-first。
-//       种子随动（p3）：T24 种子 5→6、T7-1 尝试序补 qq-transmart（零配置用例走出厂种子）、
+//       种子随动（p3→P1 2026-12-01 换载）：种子恒 5、T7-1 尝试序含 volcengine-web（零配置用例走出厂种子）、
 //       W2a-1 行数 5→6。
 //   W2c sogou-web stub 契约组（2026-11-22 扩容批次 p4）：W2c-1 零配置探测 7 行且
-//       sogou-web 行绿（出厂种子成员面、id=seed-sogou-web）/ W2c-2 qq-transmart 失败 →
+//       sogou-web 行绿（出厂种子成员面、id=seed-sogou-web）/ W2c-2 volcengine-web 失败 →
 //       sogou-web 接管（组语义面续链）。同 W2a/W2b 口径：seam stub 先于 kind 分发，对任意
 //       kind 同形——真实适配器协议面在 E1 卷（sogou 纯函数固定向量组，EX-P2C-2/3/4/5/6）
 //       与已落 E1 卷的 loopback 行为组（EX-P2C-1/7/8/9，round-002 收口）；W2c-1 数据级面 red-first。
@@ -50,7 +50,7 @@
 //       随 V2 装配函数续存；T2-4 'translate_o' 禁入面随 V1 删除收紧（engines 源零命中）；
 //       V1 零残留结构钉落 E1 卷 EX-P2D-13；RB-MT re-base 行（E3）归后续清理点。
 //   RB-MT-SEED 全卷 re-base（2026-11-22 扩容批次 p7/W4，出卷清单 §7.4）：出厂种子终态重排为五种子
-//       序 bing-web(0)/alibaba-web(1)/qq-transmart(2)/sogou-web(3)/youdao-web(4)（google-gtx/baidu-web
+//       序 bing-web(0)/alibaba-web(1)/volcengine-web(2)/sogou-web(3)/youdao-web(4)（google-gtx/baidu-web
 //       死引擎剔除，P3-4 直书五元序）——SEED_IDS/种子夹具/降级链/链终点/重试首位/冷却载体/
 //       网络失败不预跳过/零配置首位/T28 混合 stub/T29 apply 期望序全部按新五序重出；
 //       T32（google endpoint loopback）删除留痕（见上）；组语义（降级/冷却/粘性/段缓存/并发）
@@ -436,14 +436,14 @@ function kindsOf(calls: EngineCall[]): string[] {
 }
 
 // RB-MT-SEED（p7/W4 re-base）：终态五种子序（出厂序 bing→alibaba→qq→sogou→youdao，order 0..4）。
-const SEED_IDS = ['bing-web', 'alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web'] as const;
+const SEED_IDS = ['bing-web', 'alibaba-web', 'volcengine-web', 'sogou-web', 'youdao-web'] as const;
 
 /** 出厂种子引擎配置（id 取 kind 同名短 id，供 T25/T29 等以 kind 字面断言）。 */
 function seedEngines(): Array<{ id: string; kind: string; enabled: boolean; order: number }> {
   return [
     { id: 'bing-web', kind: 'bing-web', enabled: true, order: 0 },
     { id: 'alibaba-web', kind: 'alibaba-web', enabled: true, order: 1 },
-    { id: 'qq-transmart', kind: 'qq-transmart', enabled: true, order: 2 },
+    { id: 'volcengine-web', kind: 'volcengine-web', enabled: true, order: 2 },
     { id: 'sogou-web', kind: 'sogou-web', enabled: true, order: 3 },
     { id: 'youdao-web', kind: 'youdao-web', enabled: true, order: 4 },
   ];
@@ -718,7 +718,7 @@ async function main(): Promise<void> {
     const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm7' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'error', 6000, '全组耗尽后未进入 error 态');
-    assert.deepEqual(kindsOf(loaded.calls), ['bing-web', 'alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web'], '尝试序未严格沿优先序');
+    assert.deepEqual(kindsOf(loaded.calls), ['bing-web', 'alibaba-web', 'volcengine-web', 'sogou-web', 'youdao-web'], '尝试序未严格沿优先序');
     assert.equal(loaded.calls.length, 5, `失败轮尝试数 ≠ 启用引擎数 N=5（放大/缺失：${loaded.calls.length}）`);
     const st = loaded.mod.getTranslationStates(SID)[0];
     // RB-MT-T7（2026-11-22 扩容批次 p8，评审 P2-1 并入）：终态文案升级计数式
@@ -741,7 +741,7 @@ async function main(): Promise<void> {
   await runCheck('T7-1b 部分启用 3 引擎全败 → 计数式 3/3 子形态（RB-MT-T7 同一断言面两子形态之二；P2-1）', async () => {
     const ctl = makeAutoTransport(() => ({ ok: false, error: '引擎不可达' }));
     const engines = seedEngines()
-      .filter((e) => ['bing-web', 'alibaba-web', 'qq-transmart'].includes(e.kind))
+      .filter((e) => ['bing-web', 'alibaba-web', 'volcengine-web'].includes(e.kind))
       .map((e, i) => ({ ...e, order: i }));
     const loaded = loadService({ manual: ctl, config: { translation: { engines } } });
     const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm7b' }, 'a'.repeat(100));
@@ -765,9 +765,9 @@ async function main(): Promise<void> {
     // （Target: 'zh'），适配器随 W5 整链移除 → 断言删除留痕。
     // RB-MT-T11 随动（p7/W4 re-base）：google tl={target}/sl={source} 端点占位断言与 baidu
     // to=zh 字面断言删除——google-gtx/baidu-web 两死引擎整链剔除（00 计划 W4），载体消失；
-    // 存活引擎四字面钉重出（alibaba/qq/sogou 随 p2/p3/p4 补齐，youdao/bing 续存）。
+    // 存活引擎四字面钉重出（alibaba/volcengine/sogou 随 p2/P1-2026-12-01/p4 补齐，youdao/bing 续存）。
     assert.ok(/'tgtLang',\s*'zh'/.test(enginesSrc), 'alibaba 适配器缺 tgtLang=zh 目标字面');
-    assert.ok(/target:\s*\{\s*lang:\s*'zh'\s*\}/.test(enginesSrc), 'qq 适配器缺 target.lang=zh 目标字面');
+    assert.ok(/target_language:\s*'zh'/.test(enginesSrc), 'volcengine 适配器缺 target_language=zh 目标字面');
     assert.ok(/'to',\s*'zh-CHS'/.test(enginesSrc), 'sogou/youdao 适配器缺 to=zh-CHS 目标字面');
   });
 
@@ -899,7 +899,7 @@ async function main(): Promise<void> {
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, '零配置翻译未完成');
     assert.equal(kindsOf(loaded.calls)[0], 'bing-web', '零配置首位尝试引擎 ≠ bing-web（出厂优先序被改）');
     // 数据级：出厂种子五引擎在册、顺序正确（核心断言在纯函数卷 RB-CORE-T-种-1/2，此处钉 defaults/sanitize 接线；
-    // 2026-11-22 扩容批次 p7/W4 re-base：种子 7→5，出厂终序 bing(0)→alibaba(1)→qq(2)→sogou(3)→youdao(4)）
+    // 2026-11-22 扩容批次 p7/W4 re-base：种子 7→5，出厂终序 bing(0)→alibaba(1)→volcengine(2)→sogou(3)→youdao(4)，2026-12-01 P1 换载）
     assert.equal(translationCore.DEFAULT_TRANSLATION_ENGINES.length, 5);
     assert.equal(translationCore.DEFAULT_TRANSLATION_ENGINES[0]?.kind, 'bing-web');
     assert.ok(configManagerSrc.includes('DEFAULT_TRANSLATION_ENGINES'), 'config-manager defaults 未引用出厂种子');
@@ -925,7 +925,7 @@ async function main(): Promise<void> {
     assert.ok(!loaded.pushes.some((p) => p.payload.kind === 'error'), '单引擎失败不得呈现错误态（降级吸收）');
   });
 
-  await runCheck('T25-b bing/alibaba/qq/sogou 全失败 → youdao 接管：尝试序全五 [bing,alibaba,qq,sogou,youdao]、链终点正确（RB-MT-T25-b p7/W4 re-base）', async () => {
+  await runCheck('T25-b bing/alibaba/火山/sogou 全失败 → youdao 接管：尝试序全五 [bing,alibaba,volcengine,sogou,youdao]、链终点正确（RB-MT-T25-b p7/W4 re-base；2026-12-01 P1 换载）', async () => {
     const auto = makeAutoTransport((kind) =>
       kind === 'youdao-web' ? '译@youdao' : { ok: false, error: '引擎失败' },
     );
@@ -933,7 +933,7 @@ async function main(): Promise<void> {
     const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'm25b' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, 'youdao 接管后未到 done');
-    assert.deepEqual(kindsOf(auto.calls), ['bing-web', 'alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web'], `尝试序不符：${kindsOf(auto.calls).join(',')}`);
+    assert.deepEqual(kindsOf(auto.calls), ['bing-web', 'alibaba-web', 'volcengine-web', 'sogou-web', 'youdao-web'], `尝试序不符：${kindsOf(auto.calls).join(',')}`);
     const st = loaded.mod.getTranslationStates(SID)[0];
     assert.ok(st?.segments[0]?.translated === '译@youdao', '链终点译文错误');
     for (const k of SEED_IDS) {
@@ -1017,27 +1017,27 @@ async function main(): Promise<void> {
     assert.ok(!loaded.pushes.some((p) => p.payload.kind === 'error'), '单引擎失败不得呈现错误态（降级吸收）');
   });
 
-  // ── W2b qq-transmart stub 契约组（2026-11-22 扩容批次 p3；新 kind 经组语义流转面） ──
-  console.log('=== W2b qq-transmart stub 契约组（p3 扩容） ===');
+  // ── W2b volcengine-web stub 契约组（2026-11-22 扩容批次 p3；2026-12-01 P1 换载火山——新 kind 经组语义流转面） ──
+  console.log('=== W2b volcengine-web stub 契约组（P1 换载） ===');
 
-  await runCheck('W2b-1 零配置 qq-transmart 在册：零配置探测 5 行且 qq-transmart 行绿、id = seed-qq-transmart（出厂种子成员面；p7/W4 re-base：行数 7→5）', async () => {
+  await runCheck('W2b-1 零配置 volcengine-web 在册：零配置探测 5 行且 volcengine-web 行绿、id = seed-volcengine-web（出厂种子成员面；p7/W4 re-base：行数 7→5；2026-12-01 P1 换载）', async () => {
     const auto = makeAutoTransport(); // 无 translation 键 → 出厂种子（p7/W4 起终态五种子）
     const loaded = loadService({ manual: auto });
     const probe = await loaded.mod.probeEngines(false);
     assert.ok(probe.ok);
     const rows = probe.engines;
     assert.equal(rows.length, 5, `零配置探测行数 ≠ 5（种子成员面漂移）：${rows.length}`);
-    const row = rows.find((r) => r.kind === 'qq-transmart');
-    assert.ok(row, 'qq-transmart 探测行缺席（出厂种子未进组）');
-    assert.equal(row.id, 'seed-qq-transmart', `qq-transmart 行 id ≠ 出厂种子 id：${row.id}`);
-    assert.ok(row.ok === true && typeof row.latencyMs === 'number' && row.latencyMs >= 0, 'qq-transmart 探测行应绿（stub 应答）');
+    const row = rows.find((r) => r.kind === 'volcengine-web');
+    assert.ok(row, 'volcengine-web 探测行缺席（出厂种子未进组）');
+    assert.equal(row.id, 'seed-volcengine-web', `volcengine-web 行 id ≠ 出厂种子 id：${row.id}`);
+    assert.ok(row.ok === true && typeof row.latencyMs === 'number' && row.latencyMs >= 0, 'volcengine-web 探测行应绿（stub 应答）');
     assert.ok(!probe.appliedOrder, 'apply=false 不得返回 appliedOrder（契约随动面）');
   });
 
-  await runCheck('W2b-2 组内降级接管（EX-P2A-3 组语义面）：alibaba 失败 → qq-transmart 接管出译文（尝试序 [alibaba,qq]、失败引擎恰 1 次、零 error 推送）', async () => {
+  await runCheck('W2b-2 组内降级接管（EX-P2A-3 组语义面）：alibaba 失败 → volcengine-web 接管出译文（尝试序 [alibaba,volcengine]、失败引擎恰 1 次、零 error 推送）', async () => {
     const engines = [
       { id: 'alibaba-web', kind: 'alibaba-web', enabled: true, order: 0 },
-      { id: 'qq-transmart', kind: 'qq-transmart', enabled: true, order: 1 },
+      { id: 'volcengine-web', kind: 'volcengine-web', enabled: true, order: 1 },
     ];
     const auto = makeAutoTransport((kind) =>
       kind === 'alibaba-web' ? { ok: false, error: 'csrf HTTP 500' } : `译@${kind}`,
@@ -1045,11 +1045,11 @@ async function main(): Promise<void> {
     const loaded = loadService({ config: { translation: { engines } }, manual: auto });
     const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'mw2b2' }, 'a'.repeat(100));
     assert.ok(s.ok);
-    await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, 'qq-transmart 接管后未到 done');
-    assert.deepEqual(kindsOf(auto.calls), ['alibaba-web', 'qq-transmart'], `尝试序不符：${kindsOf(auto.calls).join(',')}`);
-    assert.equal(auto.calls.filter((c) => c.engineKind === 'qq-transmart').length, 1, 'qq-transmart 尝试次数 ≠ 1');
+    await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, 'volcengine-web 接管后未到 done');
+    assert.deepEqual(kindsOf(auto.calls), ['alibaba-web', 'volcengine-web'], `尝试序不符：${kindsOf(auto.calls).join(',')}`);
+    assert.equal(auto.calls.filter((c) => c.engineKind === 'volcengine-web').length, 1, 'volcengine-web 尝试次数 ≠ 1');
     const st = loaded.mod.getTranslationStates(SID)[0];
-    assert.equal(st?.segments[0]?.translated, '译@qq-transmart', `译文非接管引擎产物：${st?.segments[0]?.translated}`);
+    assert.equal(st?.segments[0]?.translated, '译@volcengine-web', `译文非接管引擎产物：${st?.segments[0]?.translated}`);
     assert.ok(!loaded.pushes.some((p) => p.payload.kind === 'error'), '单引擎失败不得呈现错误态（降级吸收）');
   });
 
@@ -1070,19 +1070,19 @@ async function main(): Promise<void> {
     assert.ok(!probe.appliedOrder, 'apply=false 不得返回 appliedOrder（契约随动面）');
   });
 
-  await runCheck('W2c-2 组内降级接管（组语义面续链）：qq-transmart 失败 → sogou-web 接管出译文（尝试序 [qq,sogou]、失败引擎恰 1 次、零 error 推送）', async () => {
+  await runCheck('W2c-2 组内降级接管（组语义面续链）：volcengine-web 失败 → sogou-web 接管出译文（尝试序 [volcengine,sogou]、失败引擎恰 1 次、零 error 推送）', async () => {
     const engines = [
-      { id: 'qq-transmart', kind: 'qq-transmart', enabled: true, order: 0 },
+      { id: 'volcengine-web', kind: 'volcengine-web', enabled: true, order: 0 },
       { id: 'sogou-web', kind: 'sogou-web', enabled: true, order: 1 },
     ];
     const auto = makeAutoTransport((kind) =>
-      kind === 'qq-transmart' ? { ok: false, error: 'ret_code≠succ：auto_translation 缺失' } : `译@${kind}`,
+      kind === 'volcengine-web' ? { ok: false, error: 'base_resp.status_code≠0：translation 缺失' } : `译@${kind}`,
     );
     const loaded = loadService({ config: { translation: { engines } }, manual: auto });
     const s = await loaded.mod.startTranslation(SID, { kind: 'message', messageId: 'mw2c2' }, 'a'.repeat(100));
     assert.ok(s.ok);
     await waitFor(() => firstStatus(loaded, SID) === 'done', 4000, 'sogou-web 接管后未到 done');
-    assert.deepEqual(kindsOf(auto.calls), ['qq-transmart', 'sogou-web'], `尝试序不符：${kindsOf(auto.calls).join(',')}`);
+    assert.deepEqual(kindsOf(auto.calls), ['volcengine-web', 'sogou-web'], `尝试序不符：${kindsOf(auto.calls).join(',')}`);
     assert.equal(auto.calls.filter((c) => c.engineKind === 'sogou-web').length, 1, 'sogou-web 尝试次数 ≠ 1');
     const st = loaded.mod.getTranslationStates(SID)[0];
     assert.equal(st?.segments[0]?.translated, '译@sogou-web', `译文非接管引擎产物：${st?.segments[0]?.translated}`);
@@ -1112,11 +1112,11 @@ async function main(): Promise<void> {
   // ── T28 探测结果表 ──
   console.log('=== T28 探测结果表（probeEngines 直接调用） ===');
 
-  await runCheck('T28 混合 stub（RB-MT-T28 p7/W4 re-base：五启用引擎 bing/alibaba 绿、qq/sogou/youdao 红）：逐引擎 ok/latencyMs/error 对应；未启用零行零请求；载荷 = TRANSLATION_PROBE_TEXT', async () => {
+  await runCheck('T28 混合 stub（RB-MT-T28 p7/W4 re-base；2026-12-01 P1 换载：五启用引擎 bing/alibaba 绿、火山/sogou/youdao 红）：逐引擎 ok/latencyMs/error 对应；未启用零行零请求；载荷 = TRANSLATION_PROBE_TEXT', async () => {
     const auto = makeAutoTransport((kind) => {
       if (kind === 'bing-web') return '探@bing';
       if (kind === 'alibaba-web') return '探@alibaba';
-      if (kind === 'qq-transmart') return { ok: false, error: 'ret_code≠succ: auto_translation 缺失' };
+      if (kind === 'volcengine-web') return { ok: false, error: 'base_resp.status_code≠0: translation 缺失' };
       if (kind === 'sogou-web') return { ok: false, error: 'HTTP 403: sign 校验失败' };
       return { ok: false, error: 'getaddrinfo ENOTFOUND dict.youdao.com' };
     });
@@ -1127,17 +1127,17 @@ async function main(): Promise<void> {
     const loaded = loadService({ config: { translation: { engines } }, manual: auto });
     const probe = await loaded.mod.probeEngines(false);
     assert.ok(probe.ok);
-    // 启用的 5 条（bing/alibaba 绿、qq/sogou/youdao 红）；禁用 bing-off 零行零请求
+    // 启用的 5 条（bing/alibaba 绿、火山/sogou/youdao 红）；禁用 bing-off 零行零请求
     const rows = probe.engines;
     assert.equal(rows.length, 5, `结果表行数 ≠ 启用引擎数（未启用引擎漏行/多行：${rows.length}）`);
     const b = rows.find((r) => r.kind === 'bing-web');
     const a = rows.find((r) => r.kind === 'alibaba-web');
-    const q = rows.find((r) => r.kind === 'qq-transmart');
+    const q = rows.find((r) => r.kind === 'volcengine-web');
     const s = rows.find((r) => r.kind === 'sogou-web');
     const y = rows.find((r) => r.kind === 'youdao-web');
     assert.ok(b?.ok === true && typeof b.latencyMs === 'number' && b.latencyMs >= 0, 'bing 行绿/延迟字段异常');
     assert.ok(a?.ok === true && typeof a.latencyMs === 'number' && a.latencyMs >= 0, 'alibaba 行绿/延迟字段异常');
-    assert.ok(q?.ok === false && q.error?.includes('ret_code'), `qq 行红/错误摘要异常：${q?.error}`);
+    assert.ok(q?.ok === false && q.error?.includes('status_code'), `volcengine 行红/错误摘要异常：${q?.error}`);
     assert.ok(s?.ok === false && s.error?.includes('403'), `sogou 行红/错误摘要异常：${s?.error}`);
     assert.ok(y?.ok === false && y.error?.includes('ENOTFOUND'), `youdao 行红/错误摘要异常：${y?.error}`);
     assert.ok(!rows.some((r) => r.id === 'bing-off'), '禁用引擎出现在结果表');
@@ -1152,7 +1152,7 @@ async function main(): Promise<void> {
   console.log('=== T29 探测 apply 落盘（saveConfig 链） ===');
 
   await runCheck('T29 apply=true（RB-MT-T29 p7/W4 re-base）：ok 引擎按 latency 升序重写 order、失败殿后不禁用、appliedOrder 返回、重载后新序保持', async () => {
-    // alibaba 延迟 10ms、bing 延迟 60ms、qq/sogou/youdao 失败 → 新序 [alibaba, bing, qq, sogou, youdao]
+    // alibaba 延迟 10ms、bing 延迟 60ms、火山/sogou/youdao 失败 → 新序 [alibaba, bing, 火山, sogou, youdao]
     const auto = makeAutoTransport((kind) => {
       if (kind === 'alibaba-web') return '探@a';
       if (kind === 'bing-web') return '探@b';
@@ -1174,7 +1174,7 @@ async function main(): Promise<void> {
     // 跨 realm 必败）——用 join 字面比对。
     assert.equal(
       (probe.appliedOrder ?? []).join(','),
-      'alibaba-web,bing-web,qq-transmart,sogou-web,youdao-web',
+      'alibaba-web,bing-web,volcengine-web,sogou-web,youdao-web',
       `appliedOrder 不符：${probe.appliedOrder?.join(',')}`,
     );
     // 落盘：saveConfig 链捕获到 translation 补丁，order 重写、失败引擎未禁用
@@ -1183,7 +1183,7 @@ async function main(): Promise<void> {
     const saved = patch?.translation?.engines ?? [];
     const orderOf = (id: string): number => saved.find((e) => e.id === id)?.order ?? -1;
     assert.ok(orderOf('alibaba-web') < orderOf('bing-web'), 'ok 引擎未按 latency 升序');
-    assert.ok(orderOf('qq-transmart') > orderOf('bing-web') && orderOf('sogou-web') > orderOf('bing-web') && orderOf('youdao-web') > orderOf('bing-web'), '失败引擎未殿后');
+    assert.ok(orderOf('volcengine-web') > orderOf('bing-web') && orderOf('sogou-web') > orderOf('bing-web') && orderOf('youdao-web') > orderOf('bing-web'), '失败引擎未殿后');
     assert.ok(saved.every((e) => e.enabled === true), '失败引擎被自动禁用（超出最小影响面）');
     // 重载配置（stub 已合并）后新序保持：新 START 尝试序首位 = alibaba
     const trAuto = makeAutoTransport();

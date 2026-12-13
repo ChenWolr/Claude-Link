@@ -1,7 +1,8 @@
 // scripts/tdd-engine-expansion-verify.ts
 // 翻译引擎扩容与清理批次行为卷（2026-11-22 批次 · 00-行为契约与实施计划 E1 卷位）。
 // 本卷由点 p1（W1 bing-web 复活）创建；点 p2（W2a alibaba-web 移植）扩容追加 alibaba 纯函数
-// 固定向量组；点 p3（W2b qq-transmart）扩容 qq 纯函数组；点 p4（W2c sogou-web）扩容 sogou
+// 固定向量组；点 p3（W2b qq-transmart）扩容 qq 纯函数组（2026-12-01 P1 随 qq-transmart 停服
+// 整链移除，本组同步换载 volcengine-web 火山翻译纯函数组）；点 p4（W2c sogou-web）扩容 sogou
 // 纯函数组；点 p5（W2d youdao-web V2 重写）扩容 youdao 纯函数与固定向量组；点 p6（W5 注册/
 // 付费层整链移除）扩容 tencent-tmt + custom-template 删净负向钉组（EX-P6-1..4）；点 p7（W4）
 // 扩容死引擎清理负向结构钉组（EX-P7 组）；点 p8（P1-B/P2-1/P2-2）扩容代理回撤 + UX 行为组
@@ -42,21 +43,20 @@
 //   EX-P2A-2e extractAlibabaTranslateText 固定向量：{success:true,data:{translateText}} → 译文
 //   EX-P2A-2f translateText 失败形态 → null：success:false / data 缺失 / translateText 缺失/
 //             空串/非字符串（空译文 ≠ 成功态；EX-P2A-4 的纯函数面）
-//   EX-P2B-2a buildQqClientKey 固定向量：browser-firefox-110.0.0-Windows 10-{uuid}-{ts} 字面
-//             模板（uuid/ts 注入 → 固定产物；W2b 点新增）
-//   EX-P2B-2b qqSplitPayload 分句请求装配固定向量：header.fn=text_analysis + client_key 透传 +
-//             normalize.merge_broken_line='false'（协议字面钉）
-//   EX-P2B-2c parseQqSentenceList start/len 切原 text 固定向量（逐句切片、缺口不误并）
-//   EX-P2B-4  parseQqSentenceList 缺失兜底面：sentence_list 缺失/空数组/要素残缺 → null，
-//             组合装配 qqAutoTranslationPayload(parse ?? [整段]) → text_list=['', 整段, '']
-//             （整段单句兜底契约钉的纯函数面）
-//   EX-P2B-2d qqAutoTranslationPayload 装配固定向量：text_list=['']+分句+[''] 首尾空串、
-//             source.lang=按段落类型、target.lang=zh（lang 字面钉，RB-MT-T11 qq 面；C2 查表取期望）
-//   EX-P2B-3  extractQqTranslation 去首尾空串拼接固定向量：['','句1','句2',''] → '句1句2'
-//             （首尾空串去除、正文逐字保全；评审 P2-6）
-//   EX-P2B-5  extractQqTranslation 全空串拼接 → null（空译文 ≠ 成功态，纯函数面）
-//   EX-P2B-6  extractQqTranslation ret_code≠succ → null（纯函数面）
-//   EX-P2B-7  extractQqTranslation auto_translation 缺失/非数组/非字符串元素 → null（纯函数面）
+//   EX-P2B-2a buildVolcenginePayload 固定向量：source_language=按段落类型查表（纯外语 detect/
+//             含汉字 en，2026-12-01 P1 换载——原 W2b qq 组随停服引擎移除）+ target_language=zh 字面
+//   EX-P2B-2b buildVolcenginePayload 原文透传：text 逐字保全（协议字面钉）
+//   EX-P2B-2c extractVolcengineTranslation 成功形态固定向量：base_resp.status_code=0 +
+//             translation 非空 → 译文（2026-12-01 P1 换载）
+//   EX-P2B-4  extractVolcengineTranslation 失败兜底面：base_resp 缺失/非对象/status_code≠0 →
+//             null（接口改版/业务错码拒采信——原 qq 分句兜底面的 volcengine 同位面）
+//   EX-P2B-2d buildVolcenginePayload 装配固定向量：source_language=按段落类型、
+//             target_language=zh（lang 字面钉，RB-MT-T11 火山面；C2 查表取期望）
+//   EX-P2B-3  extractVolcengineTranslation 正常提取固定向量：status_code=0 + 非空 translation
+//             → 原文返回（正文逐字保全）
+//   EX-P2B-5  extractVolcengineTranslation 空串/纯空白译文 → null（空译文 ≠ 成功态，纯函数面）
+//   EX-P2B-6  extractVolcengineTranslation status_code≠0 → null（纯函数面）
+//   EX-P2B-7  extractVolcengineTranslation 非 JSON 对象形态 → null（纯函数面）
 //   EX-P2C-2  sogouSign 导出且固定向量：md5("en"+"zh-CHS"+"hello"+"109984457") =
 //             12544646d89537920c4c69ced977b2d7（出卷独立计算留痕，不触网可复算）+
 //             from+to 拼接序敏感面 + secretCode 参数敏感面 + secretCode「109984457」常量
@@ -144,20 +144,20 @@
 // 为本轮唯一实现变更）。
 //
 // W2a 点终态申报（ex 正文同；round-002 C-1 收口）：EX-P2A-2 纯函数固定向量组随 p2 落卷；
-// EX-P2A-1/3/4/5/6/7/8/9 落同名行为 check（三步链全链编排、csrf 500 组降级 qq 接管、success:false
+// EX-P2A-1/3/4/5/6/7/8/9 落同名行为 check（三步链全链编排、csrf 500 组降级火山接管、success:false
 // 降级、csrf 缓存恰 1 次、失败重取恰一次双形态、并发单飞、>5000 句末子切、endpoint 脏值出站不
 // 消费——恒出厂域经 httpsShim 定向重写观测）。EX-P2A-7 红核验：alibaba fetchAlibabaCsrf 无
 // in-flight 共享 → csrf GET 实得 3 → 修实现补 alibabaCsrfFetch 单飞后绿。
 //
 // W2b 点终态申报（ex 正文同；round-002 C-1 收口）：EX-P2B-2/3/4/5/6/7 纯函数面随 p3 落卷；
 // EX-P2B-1/8/9/10 落同名行为 check（三步链编排、client_key 会话复用 Cookie 字面相同、预热并发
-// 单飞、endpoint 脏值出站不消费）；EX-P2A-3（alibaba 败 → qq 接管的组语义面）由 EX-P2A-3 行为
+// 单飞、endpoint 脏值出站不消费）；EX-P2A-3（alibaba 败 → 火山接管的组语义面）由 EX-P2A-3 行为
 // check（loopback 双端点）承载——tdd-message-translate W2b-2 stub 组为组语义面的 stub 侧镜像，
 // 两面并存非替代。
 //
 // W2c 点终态申报（ex 正文同；round-002 C-1 收口）：EX-P2C-2/3/4/5/6 纯函数面随 p4 落卷；
 // EX-P2C-1/7/8/9 落同名行为 check（两步链编排、预热 cookie 会话级恰 1 次、会话级 uuid 并发一致、
-// endpoint 脏值出站不消费）；「qq 败 → sogou 接管」组语义面落 tdd-message-translate W2c-2 stub
+// endpoint 脏值出站不消费）；「火山败 → sogou 接管」组语义面落 tdd-message-translate W2c-2 stub
 // 组（本轮零变化）。
 //
 // W2d 点终态申报（ex 正文同；round-002 C-1 收口）：EX-P2D-2/3/4/5/6/7/12/13 纯函数与结构面随
@@ -423,32 +423,18 @@ type BuildMultipartBody = (fields: Array<[string, string]>, boundary: string) =>
 /** translateText 提取：success:false / data 缺失 / translateText 缺失或空或非字符串 → null。 */
 type ExtractAlibabaTranslateText = (parsed: unknown) => string | null;
 
-// ── qq-transmart 纯函数契约形态（buildQqClientKey / qqSplitPayload / parseQqSentenceList /
-//    qqAutoTranslationPayload / extractQqTranslation；W2b 点新增） ──
+// ── volcengine-web 纯函数契约形态（buildVolcenginePayload / extractVolcengineTranslation；
+//    2026-12-01 P1 换载——原 W2b qq-transmart 组随停服引擎整链移除，同位换载火山） ──
 
-/** client_key 装配：browser-firefox-110.0.0-Windows 10-{uuid}-{ts} 字面模板（uuid 每会话一个、ts=毫秒时间戳）。 */
-type BuildQqClientKey = (uuid: string, tsMs: number) => string;
-/** text_analysis 分句请求装配：header.fn=text_analysis + client_key 透传 + merge_broken_line=false。 */
-interface QqSplitPayloadLike {
-  header: { fn: string; client_key: string };
-  type: string;
+/** 火山翻译请求装配：source_language=按段落类型查表、target_language=zh、text 原文。 */
+interface VolcenginePayloadLike {
+  source_language: string;
+  target_language: string;
   text: string;
-  normalize: { merge_broken_line: string };
 }
-type QqSplitPayloadFn = (segment: string, clientKey: string) => QqSplitPayloadLike;
-/** 分句解析：sentence_list start/len 切原 text → 分句数组；缺失/空/要素残缺 → null（调用方整段单句兜底）。 */
-type ParseQqSentenceList = (parsed: unknown) => string[] | null;
-/** auto_translation 请求装配：text_list=['']+分句+[''] 首尾空串、source.lang=按段落类型、target.lang=zh。 */
-interface QqAutoTranslationPayloadLike {
-  header: { fn: string; client_key: string };
-  type: string;
-  model_category: string;
-  source: { lang: string; text_list: string[] };
-  target: { lang: string };
-}
-type QqAutoTranslationPayloadFn = (sentences: string[], clientKey: string) => QqAutoTranslationPayloadLike;
-/** 译文提取：ret_code≠succ / auto_translation 缺失或非数组或非字符串元素 → null；去首尾空串拼接。 */
-type ExtractQqTranslation = (parsed: unknown) => string | null;
+type BuildVolcenginePayloadFn = (text: string) => VolcenginePayloadLike;
+/** 火山译文提取：base_resp.status_code===0 且 translation 非空非纯空白 → 译文；其余 → null。 */
+type ExtractVolcengineTranslation = (parsed: unknown) => string | null;
 
 // ── sogou-web 纯函数契约形态（sogouSign / sogouTranslateForm / extractSogouTranslation；W2c 点新增） ──
 
@@ -576,6 +562,7 @@ const YOUDAO_AES_IV_BYTES = [193, 232, 13, 169, 217, 155, 2, 33, 206, 48, 237, 1
 // 经 emit('connection', tlsSocket) 承载解密流。EX-P8-2/3 仅驱动 engines 模块
 // createWebMtEngineGroup（buildEngine translate 闭包即回撤面本体），不涉 service。
 
+// TEST-ONLY FIXTURE（M-9）：本地自签测试证书/私钥 PEM，仅供本卷环回 TLS；非生产凭据。
 const E1_TEST_CERT = [
   '-----BEGIN CERTIFICATE-----',
   'MIIDJTCCAg2gAwIBAgIUJwWkvz0YNRjKtYy6fVNEeH/UuAIwDQYJKoZIhvcNAQEL',
@@ -629,7 +616,10 @@ const E1_TEST_KEY = [
   '-----END PRIVATE KEY-----',
 ].join('\n');
 
-/** node:tls 垫片：环回 TLS 目标注入测试 CA（本组引擎全环回；SNI 空形态不键控恒注入）。 */
+/** node:tls 垫片：环回 TLS 目标注入测试 CA（本组引擎全环回；SNI 空形态不键控恒注入）。
+ *  2026-12-01 P2 随动：endpoint 配置面回撤后 bing 出站主机恒 cn.bing.com（证书 SAN 仅
+ *  IP:127.0.0.1/DNS:localhost），connect 选项补 checkServerIdentity 恒过（夹具注入面；
+ *  生产 checkServerIdentity 路径零触碰）。 */
 const e1TlsShim: typeof tls = (() => {
   const real = require('node:tls') as typeof tls;
   const shim = { ...real } as typeof tls;
@@ -637,6 +627,7 @@ const e1TlsShim: typeof tls = (() => {
     const opts = args[0];
     if (opts && typeof opts === 'object' && !Array.isArray(opts)) {
       (opts as Record<string, unknown>).ca = [E1_TEST_CERT];
+      (opts as Record<string, unknown>).checkServerIdentity = () => undefined;
     }
     return (real.connect as (...a: unknown[]) => tls.TLSSocket)(...(args as Parameters<typeof real.connect>));
   };
@@ -645,10 +636,15 @@ const e1TlsShim: typeof tls = (() => {
 
 /** node:https 垫片：环回 hostname 注入测试 CA（其余 1:1；非环回放行原样）。
  *  行为组定向重写（round-002 C-1 扩容；手法 = tdd-translate-p1-fix-verify P1C-T4 httpsShim
- *  出厂域定向重写同形）：alibaba/qq/sogou/youdao 四适配器 URL 恒固定出厂域、不消费 endpoint
+ *  出厂域定向重写同形）：alibaba/volcengine/sogou/youdao 四适配器 URL 恒固定出厂域、不消费 endpoint
  *  （评审 P1-5），e1SetLoopbackRedirect 出厂域 → 环回端口映射在位时把该域请求重写进环回
  *  TLS 端点（零外网出站；重写后 hostname ∈ 环回集 → CA 注入分支照常生效）。hits/seen 记录
- *  重写命中与请求前 hostname（EX-P2x-9「出站恒出厂域」观测面）；映射空 = 行为 1:1（EX-P8 组零影响）。 */
+ *  重写命中与请求前 hostname（EX-P2x-9「出站恒出厂域」观测面）；映射空 = 行为 1:1（EX-P8 组零影响）。
+ *  2026-12-01 P2 随动：bing 出站主机恒 cn.bing.com（endpoint 回撤）——环回集补 cn.bing.com
+ *  （CA 注入 + checkServerIdentity 恒过）；E1_BING_REDIRECT_PORT 非 null 时把 cn.bing.com 的
+ *  无 agent（直连路径）请求重写进环回 bing 端点（agent 隧道路径不重写——CONNECT 目标观测面
+ *  与 p1 卷 P1A-T2 同口径）。 */
+let E1_BING_REDIRECT_PORT: number | null = null;
 const e1LoopbackRedirectState: { map: Map<string, number>; hits: Map<string, number>; seen: Set<string> } = {
   map: new Map(),
   hits: new Map(),
@@ -664,12 +660,12 @@ function e1SetLoopbackRedirect(map: Record<string, number>): void {
 
 const e1HttpsShim: typeof https = (() => {
   const real = require('node:https') as typeof https;
-  const loopback = new Set(['127.0.0.1', 'localhost', '::1']);
+  const loopback = new Set(['127.0.0.1', 'localhost', '::1', 'cn.bing.com']);
   const shim = { ...real } as typeof https;
   (shim as { request: unknown }).request = (...args: unknown[]) => {
     const first = args[0];
     if (typeof first === 'object' && first !== null && !(first instanceof URL)) {
-      const opts = first as { hostname?: unknown; port?: unknown; ca?: unknown };
+      const opts = first as { hostname?: unknown; port?: unknown; ca?: unknown; checkServerIdentity?: unknown; agent?: unknown };
       const host = String(opts.hostname ?? '');
       e1LoopbackRedirectState.seen.add(host);
       const targetPort = e1LoopbackRedirectState.map.get(host);
@@ -678,8 +674,13 @@ const e1HttpsShim: typeof https = (() => {
         opts.port = String(targetPort);
         e1LoopbackRedirectState.hits.set(host, (e1LoopbackRedirectState.hits.get(host) ?? 0) + 1);
       }
+      if (E1_BING_REDIRECT_PORT !== null && host === 'cn.bing.com' && !opts.agent) {
+        opts.hostname = '127.0.0.1';
+        opts.port = String(E1_BING_REDIRECT_PORT);
+      }
       if (loopback.has(String(opts.hostname ?? '')) && opts.ca === undefined) {
         opts.ca = [E1_TEST_CERT];
+        opts.checkServerIdentity = () => undefined;
       }
     }
     return (real.request as (...a: unknown[]) => http.ClientRequest)(...(args as Parameters<typeof real.request>));
@@ -981,56 +982,36 @@ function makeAlibabaLoopback(st: AlibabaLoopState): E1LoopbackHandler {
   };
 }
 
-interface QqLoopState {
-  pageStatus: number;
-  pageDelayMs: number;
-  autoResponder: (postIndex: number, textList: string[]) => LoopbackReply;
+interface VolcengineLoopState {
+  /** 应答形态脚本化（429/500/错码/畸形回包全走 responder；postIndex 从 1 起计）。 */
+  responder: (postIndex: number, payload: { source_language?: unknown; target_language?: unknown; text?: unknown }) => LoopbackReply;
 }
 
-/** qq script 默认态：预热页 200 → text_analysis 单句切分 → auto_translation 恒等回显
- *  （auto_translation = text_list 原样 → 去首尾空串拼接后译文 = 原段）。 */
-function qqLoopState(): QqLoopState {
+/** volcengine script 默认态：POST /crx/translate/v1/ 单步 → {base_resp:{status_code:0},
+ *  translation:'译:'+text}（请求体 = {source_language,target_language,text} JSON）。 */
+function volcengineLoopState(): VolcengineLoopState {
   return {
-    pageStatus: 200,
-    pageDelayMs: 0,
-    autoResponder: (_n, textList) => ({ status: 200, body: JSON.stringify({ ret_code: 'succ', auto_translation: textList }) }),
+    responder: (_n, payload) => ({
+      status: 200,
+      body: JSON.stringify({ base_resp: { status_code: 0 }, translation: `译:${String(payload.text ?? '')}` }),
+    }),
   };
 }
 
-function makeQqLoopback(st: QqLoopState): E1LoopbackHandler {
+function makeVolcengineLoopback(st: VolcengineLoopState): E1LoopbackHandler {
   let postIndex = 0;
   return (req, res, body) => {
-    if (req.url === '/' || req.url === '' || req.url === undefined) {
-      const send = (): void => {
-        res.writeHead(st.pageStatus, { 'Content-Type': 'text/html', 'Set-Cookie': 'e1qq=warm; Path=/' });
-        res.end('<html>warm</html>');
-      };
-      if (st.pageDelayMs) setTimeout(send, st.pageDelayMs);
-      else send();
-      return;
-    }
-    if (req.url?.startsWith('/api/imt')) {
-      postIndex += 1;
-      let parsed: { header?: { fn?: unknown }; text?: unknown; source?: { text_list?: unknown } };
+    if (req.url?.startsWith('/crx/translate/v1')) {
+      let payload: { source_language?: unknown; target_language?: unknown; text?: unknown } = {};
       try {
-        parsed = JSON.parse(body) as typeof parsed;
+        payload = JSON.parse(body) as typeof payload;
       } catch {
         res.writeHead(400);
         res.end('bad json');
         return;
       }
-      if (parsed.header?.fn === 'text_analysis') {
-        const text = typeof parsed.text === 'string' ? parsed.text : '';
-        replyJson(res, { status: 200, body: JSON.stringify({ text, sentence_list: [{ start: 0, len: text.length }] }) });
-        return;
-      }
-      if (parsed.header?.fn === 'auto_translation') {
-        const list = Array.isArray(parsed.source?.text_list) ? (parsed.source.text_list as string[]) : [];
-        replyJson(res, st.autoResponder(postIndex, list));
-        return;
-      }
-      res.writeHead(400);
-      res.end('unknown fn');
+      postIndex += 1;
+      replyJson(res, st.responder(postIndex, payload));
       return;
     }
     res.writeHead(404);
@@ -1246,7 +1227,7 @@ function loadServiceProbe(): ProbeHarness {
       engines: [
         { id: 'bing-web', kind: 'bing-web', enabled: true, order: 0 },
         { id: 'alibaba-web', kind: 'alibaba-web', enabled: true, order: 1 },
-        { id: 'qq-transmart', kind: 'qq-transmart', enabled: true, order: 2 },
+        { id: 'volcengine-web', kind: 'volcengine-web', enabled: true, order: 2 },
         { id: 'sogou-web', kind: 'sogou-web', enabled: true, order: 3 },
         { id: 'youdao-web', kind: 'youdao-web', enabled: true, order: 4 },
       ],
@@ -1489,144 +1470,89 @@ async function main(): Promise<void> {
     assert.equal(extractAlibabaText!(null), null, 'null 响应应返回 null');
   });
 
-  // ── E1 · qq-transmart 纯函数固定向量组（W2b 点扩容；协议事实 = mt-probe transmart-test.ts
-  //    实测配方（预热→client_key→text_analysis 分句→auto_translation 出译文）+ translators-server.py
-  //    QQTranSmart 节只读采纳：TS 独立实现，零 GPL 代码拷贝进仓库） ──
-  console.log('=== E1 · qq-transmart 纯函数组（W2b 点扩容） ===');
-  const buildQqKey = mod.buildQqClientKey as BuildQqClientKey | undefined;
-  const qqSplit = mod.qqSplitPayload as QqSplitPayloadFn | undefined;
-  const qqParseSentences = mod.parseQqSentenceList as ParseQqSentenceList | undefined;
-  const qqAutoPayload = mod.qqAutoTranslationPayload as QqAutoTranslationPayloadFn | undefined;
-  const qqExtract = mod.extractQqTranslation as ExtractQqTranslation | undefined;
+  // ── E1 · volcengine-web 纯函数固定向量组（2026-12-01 P1 换载；原 W2b qq-transmart 组随停服
+  //    引擎整链移除。协议事实 = 火山 crx 网页接口单步 POST JSON：{source_language,target_language,
+  //    text} → {base_resp:{status_code}, translation}，裁决 D-01 五千字符上限单源常量） ──
+  console.log('=== E1 · volcengine-web 纯函数组（2026-12-01 P1 换载） ===');
+  const buildVolcPayload = mod.buildVolcenginePayload as BuildVolcenginePayloadFn | undefined;
+  const volcExtract = mod.extractVolcengineTranslation as ExtractVolcengineTranslation | undefined;
 
-  await runCheck('EX-P2B-2a buildQqClientKey 导出且固定向量：browser-firefox-110.0.0-Windows 10-{uuid}-{ts} 字面模板（uuid/ts 注入 → 固定产物）', () => {
-    assert.equal(typeof buildQqKey, 'function', 'buildQqClientKey 未导出（client_key 装配未提为可测纯函数）');
-    const key = buildQqKey!('e1-qq-uuid', 1795334774715);
-    assert.equal(
-      key,
-      'browser-firefox-110.0.0-Windows 10-e1-qq-uuid-1795334774715',
-      `client_key 固定向量不符（模板字面漂移）：${key}`,
-    );
-    // ts 形态钉：毫秒时间戳（13 位）直拼模板尾段——秒级/Date 形态均漂移面
-    const key2 = buildQqKey!('u2', 1700000000000);
-    assert.equal(key2, 'browser-firefox-110.0.0-Windows 10-u2-1700000000000', 'ts 段拼接不符');
-    // 结构面：模板字面在源码（防散落拼接漂移）
-    assert.ok(
-      enginesSrc.includes('browser-firefox-110.0.0-Windows 10-${'),
-      'client_key 模板字面不在位（engines 源码结构面）',
-    );
-  });
-
-  await runCheck('EX-P2B-2b qqSplitPayload 分句请求装配固定向量：fn=text_analysis + client_key 透传 + merge_broken_line=false', () => {
-    assert.equal(typeof qqSplit, 'function', 'qqSplitPayload 未导出（分句请求装配未提为可测纯函数）');
-    const payload = qqSplit!('hello world', 'ck-e1-qq');
+  await runCheck('EX-P2B-2a buildVolcenginePayload 导出且固定向量（纯外语）：source_language=detect（C2 noHan 表定值）+ target_language=zh 字面 + 常量结构面（VOLCENGINE_WEB_ENDPOINT 尾斜杠/VOLCENGINE_WEB_MAX_CHARS=5000）', () => {
+    assert.equal(typeof buildVolcPayload, 'function', 'buildVolcenginePayload 未导出（请求装配未提为可测纯函数）');
+    const payload = buildVolcPayload!('hello world');
     // vm 侧产物跨 realm 原型 ≠ 宿主（alibaba 组 2c 先例）——JSON.stringify 字面比对。
     assert.equal(
       JSON.stringify(payload),
-      JSON.stringify({
-        header: { fn: 'text_analysis', client_key: 'ck-e1-qq' },
-        type: 'plain',
-        text: 'hello world',
-        normalize: { merge_broken_line: 'false' },
-      }),
-      `分句请求装配固定向量不符：${JSON.stringify(payload)}`,
+      JSON.stringify({ source_language: 'detect', target_language: 'zh', text: 'hello world' }),
+      `纯外语装配固定向量不符：${JSON.stringify(payload)}`,
     );
-    assert.equal(payload.header.fn, 'text_analysis', 'header.fn 字面漂移（契约 = text_analysis）');
-    assert.equal(payload.header.client_key, 'ck-e1-qq', 'client_key 未透传进 header（协议字面钉）');
-    assert.equal(payload.normalize.merge_broken_line, 'false', 'merge_broken_line 字面漂移（实测配方 = \u0027false\u0027）');
+    // 结构面：端点尾斜杠字面（缺尾斜杠上游 307 失败面）+ 上限常量（裁决 D-01 单源 5000）。
+    assert.ok(enginesSrc.includes("VOLCENGINE_WEB_ENDPOINT = 'https://translate.volcengine.com/crx/translate/v1/'"), '端点常量字面/尾斜杠不在 engines 源码');
+    assert.ok(/VOLCENGINE_WEB_MAX_CHARS = 5_000;/.test(enginesSrc), 'VOLCENGINE_WEB_MAX_CHARS 常量字面不在位（裁决 D-01）');
   });
 
-  await runCheck('EX-P2B-2c parseQqSentenceList start/len 切原 text 固定向量：逐句切片、句间缺口不误并、逐字保全', () => {
-    assert.equal(typeof qqParseSentences, 'function', 'parseQqSentenceList 未导出（分句解析未提为可测纯函数）');
-    // 实测配方形态：{text, sentence_list:[{start,len}]} → 按条目 [start, start+len) 切片
-    const parsed = {
-      text: 'Hello world. Second sentence.',
-      sentence_list: [
-        { start: 0, len: 12 },
-        { start: 13, len: 16 },
-      ],
-    };
-    const sentences = qqParseSentences!(parsed);
-    // vm 侧产物跨 realm 原型 ≠ 宿主（alibaba 组 2c 先例）——JSON.stringify 字面比对。
+  await runCheck('EX-P2B-2b buildVolcenginePayload 原文透传固定向量：text 逐字保全（多行/标点/空白零改写）', () => {
+    assert.equal(typeof buildVolcPayload, 'function', 'buildVolcenginePayload 未导出');
+    const text = 'Line1.\n  Line2\ttabbed  spaces 。！';
+    assert.equal(buildVolcPayload!(text).text, text, '原文未逐字透传（text 字段漂移）');
+  });
+
+  await runCheck('EX-P2B-2c extractVolcengineTranslation 成功形态固定向量：base_resp.status_code=0 + translation 非空 → 原样返回译文', () => {
+    assert.equal(typeof volcExtract, 'function', 'extractVolcengineTranslation 未导出（译文提取未提为可测纯函数）');
     assert.equal(
-      JSON.stringify(sentences),
-      JSON.stringify(['Hello world.', 'Second sentence.']),
-      `start/len 切片固定向量不符：${JSON.stringify(sentences)}`,
+      volcExtract!({ base_resp: { status_code: 0 }, translation: '你好，世界' }),
+      '你好，世界',
+      '成功形态固定向量不符（status_code=0 + 非空 translation 应提取）',
     );
   });
 
-  await runCheck('EX-P2B-4 parseQqSentenceList 缺失兜底面：sentence_list 缺失/空数组/要素残缺 → null；组合装配 text_list=[\u0027\u0027, 整段, \u0027\u0027]（整段单句兜底契约钉）', () => {
-    assert.equal(qqParseSentences!({ text: 'x' }), null, 'sentence_list 缺失应返回 null（调用方整段单句兜底）');
-    assert.equal(qqParseSentences!({ text: 'x', sentence_list: [] }), null, '空 sentence_list 应返回 null（同兜底面）');
-    assert.equal(qqParseSentences!({ sentence_list: [{ start: 0, len: 1 }] }), null, 'text 缺失应返回 null');
-    assert.equal(qqParseSentences!({ text: 'x', sentence_list: [{ start: 0 }] }), null, 'len 缺失应返回 null');
-    assert.equal(qqParseSentences!({ text: 'x', sentence_list: [{ start: '0', len: 1 }] }), null, 'start 非数字应返回 null');
-    assert.equal(qqParseSentences!({ text: 'x', sentence_list: [{ start: 0, len: -1 }] }), null, 'len 负值应返回 null（不发畸形切片）');
-    assert.equal(qqParseSentences!('not object'), null, '非对象响应应返回 null');
-    assert.equal(qqParseSentences!(null), null, 'null 响应应返回 null');
-    // 兜底组合面（EX-P2B-4 主体：整段作单句 → auto_translation 照常发出、text_list=['', 整段, '']）
-    const fallbackList = qqAutoPayload!(qqParseSentences!({ text: 'x' }) ?? ['整段原文'], 'ck-e1-qq');
-    assert.equal(
-      JSON.stringify(fallbackList.source.text_list),
-      JSON.stringify(['', '整段原文', '']),
-      `缺失兜底组合装配不符（整段未作单句）：${JSON.stringify(fallbackList.source.text_list)}`,
-    );
+  await runCheck('EX-P2B-4 extractVolcengineTranslation 失败兜底面：base_resp 缺失/非对象/status_code≠0/translation 缺失 → null（接口改版/业务错码拒采信）', () => {
+    assert.equal(volcExtract!({ translation: 'x' }), null, 'base_resp 缺失应返回 null');
+    assert.equal(volcExtract!({ base_resp: 'str', translation: 'x' }), null, 'base_resp 非对象应返回 null');
+    assert.equal(volcExtract!({ base_resp: { status_code: 10001 }, translation: 'x' }), null, 'status_code≠0 业务错码应返回 null');
+    assert.equal(volcExtract!({ base_resp: {} }), null, 'status_code 缺失应返回 null');
+    assert.equal(volcExtract!({ base_resp: { status_code: 0 } }), null, 'translation 缺失应返回 null（接口改版面）');
+    assert.equal(volcExtract!('not object'), null, '非对象响应应返回 null');
+    assert.equal(volcExtract!(null), null, 'null 响应应返回 null');
   });
 
-  await runCheck('EX-P2B-2d qqAutoTranslationPayload 装配固定向量：text_list=[\u0027\u0027]+分句+[\u0027\u0027] 首尾空串、source.lang=按段落类型、target.lang=zh', () => {
-    assert.equal(typeof qqAutoPayload, 'function', 'qqAutoTranslationPayload 未导出（text_list 装配未提为可测纯函数）');
+  await runCheck('EX-P2B-2d buildVolcenginePayload 装配固定向量（含汉字混排）：source_language=en（C2 hasHan 表定值）+ target_language=zh（lang 字面钉，RB-MT-T11 火山面；C2 查表取期望）', () => {
+    assert.equal(typeof buildVolcPayload, 'function', 'buildVolcenginePayload 未导出');
     assert.equal(typeof hint, 'function', 'translationSourceHint 未导出（C2 查表函数缺失）');
-    const payload = qqAutoPayload!(['句1', '句2'], 'ck-e1-qq');
-    // source.lang 期望按 translationSourceHint('qq-transmart', 句列拼接文本) 取（C2：含汉字 → en）
-    const qqHint = hint!('qq-transmart', '句1句2');
+    const payload = buildVolcPayload!('中文 mixed english');
+    // source_language 期望按 translationSourceHint('volcengine-web', 向量文本) 取（C2：含汉字 → en）
+    const volcHint = hint!('volcengine-web', '中文 mixed english');
+    assert.equal(volcHint, 'en', 'C2 含汉字表定值 ≠ en（TRANSLATION_SOURCE_HINT 漂移）');
     assert.equal(
       JSON.stringify(payload),
-      JSON.stringify({
-        header: { fn: 'auto_translation', client_key: 'ck-e1-qq' },
-        type: 'plain',
-        model_category: 'normal',
-        source: { lang: qqHint, text_list: ['', '句1', '句2', ''] },
-        target: { lang: 'zh' },
-      }),
-      `auto_translation 装配固定向量不符：${JSON.stringify(payload)}`,
+      JSON.stringify({ source_language: volcHint, target_language: 'zh', text: '中文 mixed english' }),
+      `混排装配固定向量不符：${JSON.stringify(payload)}`,
     );
-    // lang 字面钉（RB-MT-T11 qq 面）：source.lang=按段落类型取值、target.lang=zh（非 zh-CN/zh-Hans 漂移）
-    assert.equal(payload.source.lang, qqHint, 'source.lang 字面漂移（契约 = 按段落类型查表值）');
-    assert.equal(payload.target.lang, 'zh', 'target.lang 字面漂移（契约 = zh）');
-    assert.equal(payload.header.fn, 'auto_translation', 'header.fn 字面漂移（契约 = auto_translation）');
-    assert.equal(
-      JSON.stringify(payload.source.text_list),
-      JSON.stringify(['', '句1', '句2', '']),
-      `text_list 首尾空串装配面不符：${JSON.stringify(payload.source.text_list)}`,
-    );
+    // lang 字面钉（RB-MT-T11 火山面）：target_language=zh（非 zh-CN/zh-Hans 漂移）
+    assert.equal(payload.target_language, 'zh', 'target_language 字面漂移（契约 = zh）');
   });
 
-  await runCheck('EX-P2B-3 extractQqTranslation 去首尾空串拼接固定向量：[\'\',句1,句2,\'\'] → 句1句2（首尾空串去除、正文逐字保全）', () => {
-    assert.equal(typeof qqExtract, 'function', 'extractQqTranslation 未导出（译文拼接未提为可测纯函数）');
-    assert.equal(qqExtract!({ ret_code: 'succ', auto_translation: ['', '句1', '句2', ''] }), '句1句2', '去首尾空串拼接固定向量不符（评审 P2-6）');
-    // 无空串形态：正文逐字保全
-    assert.equal(qqExtract!({ ret_code: 'succ', auto_translation: ['你好', '，世界'] }), '你好，世界', '正文拼接逐字保全面不符');
+  await runCheck('EX-P2B-3 extractVolcengineTranslation 正文保全固定向量：status_code=0 + 任意非空串（含标点/空白）逐字返回', () => {
+    assert.equal(typeof volcExtract, 'function', 'extractVolcengineTranslation 未导出');
+    const t = '  保留首尾空白的正文。!  ';
+    assert.equal(volcExtract!({ base_resp: { status_code: 0 }, translation: t }), t, '正文未逐字保全（提取改写原文面）');
   });
 
-  await runCheck('EX-P2B-5 extractQqTranslation 全空串拼接 → null（空译文 ≠ 成功态，纯函数面）', () => {
-    assert.equal(qqExtract!({ ret_code: 'succ', auto_translation: ['', ''] }), null, '全空串拼接应返回 null（空译文冒充成功面）');
-    assert.equal(qqExtract!({ ret_code: 'succ', auto_translation: [] }), null, '空数组应返回 null');
+  await runCheck('EX-P2B-5 extractVolcengineTranslation 空串/纯空白译文 → null（空译文 ≠ 成功态，纯函数面）', () => {
+    assert.equal(volcExtract!({ base_resp: { status_code: 0 }, translation: '' }), null, '空串译文应返回 null（空译文冒充成功面）');
+    assert.equal(volcExtract!({ base_resp: { status_code: 0 }, translation: '   \n\t ' }), null, '纯空白译文应返回 null');
   });
 
-  await runCheck('EX-P2B-6 extractQqTranslation ret_code≠succ → null（纯函数面；ret_code 缺省不钉失败面）', () => {
-    assert.equal(qqExtract!({ ret_code: 'error', auto_translation: ['x'] }), null, 'ret_code=error 应返回 null');
-    assert.equal(qqExtract!({ ret_code: 'fail', auto_translation: ['x'] }), null, 'ret_code=fail 应返回 null');
-    assert.equal(qqExtract!({ ret_code: '', auto_translation: ['x'] }), null, 'ret_code 空串应返回 null');
-    // 缺省容面（只钉失败面——对齐 alibaba success 键先例）
-    assert.equal(qqExtract!({ auto_translation: ['x'] }), 'x', '无 ret_code 键形态误判失败（提取过严）');
+  await runCheck('EX-P2B-6 extractVolcengineTranslation status_code≠0 → null（纯函数面；非零业务错码全形态拒采信）', () => {
+    assert.equal(volcExtract!({ base_resp: { status_code: 1 }, translation: 'x' }), null, 'status_code=1 应返回 null');
+    assert.equal(volcExtract!({ base_resp: { status_code: -1 }, translation: 'x' }), null, 'status_code=-1 应返回 null');
+    assert.equal(volcExtract!({ base_resp: { status_code: '0' }, translation: 'x' }), null, 'status_code 字符串形态应返回 null（严格 === 0）');
   });
 
-  await runCheck('EX-P2B-7 extractQqTranslation auto_translation 缺失/非数组/非字符串元素 → null（纯函数面）', () => {
-    assert.equal(qqExtract!({ ret_code: 'succ' }), null, 'auto_translation 缺失应返回 null（接口改版面）');
-    assert.equal(qqExtract!({ ret_code: 'succ', auto_translation: 'str' }), null, 'auto_translation 非数组应返回 null');
-    assert.equal(qqExtract!({ ret_code: 'succ', auto_translation: [1, 2] }), null, '元素非字符串应返回 null');
-    assert.equal(qqExtract!('not object'), null, '非对象响应应返回 null');
-    assert.equal(qqExtract!(null), null, 'null 响应应返回 null');
+  await runCheck('EX-P2B-7 extractVolcengineTranslation 非 JSON 对象形态 → null（纯函数面）', () => {
+    assert.equal(volcExtract!([]), null, '数组响应应返回 null（非业务对象形态）');
+    assert.equal(volcExtract!(42), null, '数字响应应返回 null');
+    assert.equal(volcExtract!('str'), null, '字符串响应应返回 null');
   });
 
   // ── E1 · sogou-web 纯函数固定向量组（W2c 点扩容；协议事实 = mt-probe sogou-youdao-iciba-test.ts
@@ -2127,27 +2053,27 @@ async function main(): Promise<void> {
     assert.ok(!clean.engines.some((e) => e.id === 'seed-baidu-web'), 'seed-baidu-web 未被 sanitize 剔除（W4 清理面）');
     assert.ok(clean.engines.some((e) => e.id === 'seed-bing-web'), 'seed-bing-web 被误剔（存活种子）');
     assert.ok(clean.engines.some((e) => e.id === 'seed-youdao-web'), 'seed-youdao-web 被误剔（W2d V2 重写后保留）');
-    // 补齐面：缺席的 alibaba/qq/sogou 三种子自动追加 → 恰五条（order 单调面在 core 卷 T-迁-3 钉）。
+    // 补齐面：缺席的 alibaba/volcengine/sogou 三种子自动追加 → 恰五条（order 连续归一面在 core 卷 T-迁-3 钉）。
     assert.equal(clean.engines.length, 5, `存量四种子读路径应归一恰五引擎（实际 ${clean.engines.length}）`);
-    for (const id of ['seed-alibaba-web', 'seed-qq-transmart', 'seed-sogou-web']) {
+    for (const id of ['seed-alibaba-web', 'seed-volcengine-web', 'seed-sogou-web']) {
       assert.ok(clean.engines.some((e) => e.id === id), `规范种子 ${id} 未补齐`);
     }
     const kinds = clean.engines.map((e) => e.kind);
-    assert.deepEqual([...kinds].sort(), ['alibaba-web', 'bing-web', 'qq-transmart', 'sogou-web', 'youdao-web'], `归一后 kind 集不符：${kinds.join(',')}`);
+    assert.deepEqual([...kinds].sort(), ['alibaba-web', 'bing-web', 'sogou-web', 'volcengine-web', 'youdao-web'], `归一后 kind 集不符：${kinds.join(',')}`);
   });
 
-  await runCheck('EX-P7-3 出厂五元终序钉：DEFAULT_TRANSLATION_ENGINES 恰五条、kind 序 [bing,alibaba,qq,sogou,youdao]、order 0..4、id 全 seed-* 规范字面、全 enabled、全直连（useProxy !== true）', () => {
+  await runCheck('EX-P7-3 出厂五元终序钉：DEFAULT_TRANSLATION_ENGINES 恰五条、kind 序 [bing,alibaba,volcengine,sogou,youdao]、order 0..4、id 全 seed-* 规范字面、全 enabled、全直连（useProxy !== true）', () => {
     const seeds = translationCore.DEFAULT_TRANSLATION_ENGINES;
     assert.equal(seeds.length, 5, `出厂种子应恰五条（实际 ${seeds.length}）`);
     assert.deepEqual(
       seeds.map((e) => e.kind),
-      ['bing-web', 'alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web'],
+      ['bing-web', 'alibaba-web', 'volcengine-web', 'sogou-web', 'youdao-web'],
       `出厂五元终序不符：${seeds.map((e) => e.kind).join(',')}`,
     );
     assert.deepEqual(seeds.map((e) => e.order), [0, 1, 2, 3, 4], `出厂 order 不符：${seeds.map((e) => e.order).join(',')}`);
     assert.deepEqual(
       seeds.map((e) => e.id),
-      ['seed-bing-web', 'seed-alibaba-web', 'seed-qq-transmart', 'seed-sogou-web', 'seed-youdao-web'],
+      ['seed-bing-web', 'seed-alibaba-web', 'seed-volcengine-web', 'seed-sogou-web', 'seed-youdao-web'],
       '种子 id 应为规范 seed-* 字面',
     );
     assert.ok(seeds.every((e) => e.enabled === true), '出厂五条必须全 enabled');
@@ -2179,6 +2105,7 @@ async function main(): Promise<void> {
   await runCheck('EX-P8-2 行为钉：存量 proxyUrl 值在场（raw config 直建组）+ env 空 + resolveProxy DIRECT → 出站直连（哨兵零 CONNECT、loopback TLS 端点命中出译文）', async () => {
     const tlsFix = await makeTlsLoopbackServer(makeBingHandler('p8 直连译文'));
     const sentinel = await makeConnectProxy({});
+    E1_BING_REDIRECT_PORT = tlsFix.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal({ fakeEnv: {}, electronProxyAnswer: 'DIRECT' });
       const config = {
@@ -2202,6 +2129,7 @@ async function main(): Promise<void> {
       assert.equal(sentinel.connects.length, 0, `哨兵捕获 CONNECT（buildEngine 仍消费存量 proxyUrl = 回归）：${sentinel.connects.join(',')}`);
       assert.ok(tlsFix.handshakes >= 1, '直连路径未完成 TLS 握手（出站未命中 loopback 端点）');
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await sentinel.close();
       await tlsFix.close();
     }
@@ -2210,6 +2138,7 @@ async function main(): Promise<void> {
   await runCheck('EX-P8-3 行为钉（休眠机械活体）：resolveOutboundProxy/establishConnectTunnel/createTunnelAgent 机组可独立调用 + env HTTPS_PROXY + bing-web（useProxy=true，loopback TLS）经隧道出译文', async () => {
     const tlsFix = await makeTlsLoopbackServer(makeBingHandler('p8 隧道译文'));
     const proxy = await makeConnectProxy({ tlsUpstreamPort: tlsFix.port });
+    E1_BING_REDIRECT_PORT = tlsFix.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal({ fakeEnv: { HTTPS_PROXY: `http://127.0.0.1:${proxy.port}` }, electronProxyAnswer: 'DIRECT' });
       // 机械面独立调用（通用基建休眠但活体——「先剔除」语义下将来引擎加回即恢复消费）
@@ -2239,6 +2168,7 @@ async function main(): Promise<void> {
       assert.equal(proxy.connects.length, 1, `env 代理隧道 CONNECT 计数异常：${proxy.connects.join(',')}`);
       assert.ok(tlsFix.handshakes >= 1, '隧道路径未完成 TLS 握手');
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await proxy.close();
       await tlsFix.close();
     }
@@ -2254,11 +2184,11 @@ async function main(): Promise<void> {
 
   await runCheck('RB-MT-T36（P2-2）apply 复用最近一次探测结果：probeEngines(false) 混合结果 → 立即 probeEngines(true) 零新增引擎请求、appliedOrder 反映最近结果、落盘重排照常', async () => {
     const h = loadServiceProbe();
-    // 延迟差分（T29 同款手法）：bing 即刻失败，alibaba 10ms/qq 30ms/sogou 50ms/youdao 70ms
-    // → latency 升序确定性 [alibaba,qq,sogou,youdao]。
+    // 延迟差分（T29 同款手法）：bing 即刻失败，alibaba 10ms/volcengine 30ms/sogou 50ms/youdao 70ms
+    // → latency 升序确定性 [alibaba,volcengine,sogou,youdao]。
     h.setScripted((kind) => {
       if (kind === 'bing-web') return { ok: false, error: 'HTTP 503: bing down' };
-      const delayMs = kind === 'alibaba-web' ? 10 : kind === 'qq-transmart' ? 30 : kind === 'sogou-web' ? 50 : 70;
+      const delayMs = kind === 'alibaba-web' ? 10 : kind === 'volcengine-web' ? 30 : kind === 'sogou-web' ? 50 : 70;
       return { ok: true, text: `探@${kind}`, delayMs };
     });
     const probe1 = await (h.mod.probeEngines as (apply: boolean) => Promise<{ ok: boolean; engines: Array<{ id: string; kind: string; ok: boolean }>; appliedOrder?: string[] }>)(false);
@@ -2270,11 +2200,11 @@ async function main(): Promise<void> {
     // P2-2 本体：apply=true 且缓存新鲜（<5 分钟）→ 直接按缓存落盘、不再全量重探
     assert.equal(h.calls.length, callsBefore, `apply 探测发生新增引擎请求（复用失效 = P2-2 回归）：${h.calls.length - callsBefore} 次`);
     assert.ok(probe2.appliedOrder, 'apply 未返回 appliedOrder');
-    // 跨 realm 陷阱：vm 侧数组用 join 字面比对（T29 同款）。期望 = ok 组（stable 组序 alibaba→qq→
+    // 跨 realm 陷阱：vm 侧数组用 join 字面比对（T29 同款）。期望 = ok 组（stable 组序 alibaba→volcengine→
     // sogou→youdao）+ 失败殿后 bing。
     assert.equal(
       (probe2.appliedOrder ?? []).join(','),
-      'alibaba-web,qq-transmart,sogou-web,youdao-web,bing-web',
+      'alibaba-web,volcengine-web,sogou-web,youdao-web,bing-web',
       `appliedOrder 未反映最近一次探测结果：${probe2.appliedOrder?.join(',')}`,
     );
     const patch = h.saveCalls.find((p) => 'translation' in (p as Record<string, unknown>)) as { translation?: { engines?: Array<{ id: string; order: number }> } } | undefined;
@@ -2288,7 +2218,7 @@ async function main(): Promise<void> {
     // 第一轮：bing 即刻失败、其余延迟差分 10/30/50/70ms → 复用序确定性
     h.setScripted((kind) => {
       if (kind === 'bing-web') return { ok: false, error: 'HTTP 503: bing down' };
-      const delayMs = kind === 'alibaba-web' ? 10 : kind === 'qq-transmart' ? 30 : kind === 'sogou-web' ? 50 : 70;
+      const delayMs = kind === 'alibaba-web' ? 10 : kind === 'volcengine-web' ? 30 : kind === 'sogou-web' ? 50 : 70;
       return { ok: true, text: `探@${kind}`, delayMs };
     });
     await (h.mod.probeEngines as (apply: boolean) => Promise<unknown>)(false);
@@ -2299,23 +2229,23 @@ async function main(): Promise<void> {
     assert.equal(h.calls.length, 5, '窗口内 apply 发生新增请求（复用窗口过短 = P2-2 回归）');
     assert.equal(
       (probe2.appliedOrder ?? []).join(','),
-      'alibaba-web,qq-transmart,sogou-web,youdao-web,bing-web',
+      'alibaba-web,volcengine-web,sogou-web,youdao-web,bing-web',
       '窗口内 appliedOrder 未复用最近一次结果',
     );
     // 推进超窗（>5 分钟）+ 换脚本（alibaba 转红、bing 转绿，延迟差分保持确定性）→ 重新全量探测、
     // 新结果落盘
     h.setScripted((kind) => {
       if (kind === 'alibaba-web') return { ok: false, error: 'HTTP 503: alibaba down' };
-      const delayMs = kind === 'bing-web' ? 10 : kind === 'qq-transmart' ? 30 : kind === 'sogou-web' ? 50 : 70;
+      const delayMs = kind === 'bing-web' ? 10 : kind === 'volcengine-web' ? 30 : kind === 'sogou-web' ? 50 : 70;
       return { ok: true, text: `探@${kind}`, delayMs };
     });
     h.clock.offsetMs = 6 * 60_000;
     const probe3 = await (h.mod.probeEngines as (apply: boolean) => Promise<{ appliedOrder?: string[] }>)(true);
     assert.equal(h.calls.length, 10, `超窗后 apply 未重新全量探测（新增 ${h.calls.length - 5} 次 ≠ 5）`);
-    // 新探测（延迟差分确定性）：ok 组 = [bing(10ms),qq(30ms),sogou(50ms),youdao(70ms)]，alibaba 红殿后
+    // 新探测（延迟差分确定性）：ok 组 = [bing(10ms),volcengine(30ms),sogou(50ms),youdao(70ms)]，alibaba 红殿后
     assert.equal(
       (probe3.appliedOrder ?? []).join(','),
-      'bing-web,qq-transmart,sogou-web,youdao-web,alibaba-web',
+      'bing-web,volcengine-web,sogou-web,youdao-web,alibaba-web',
       `超窗后 appliedOrder 未反映新结果：${probe3.appliedOrder?.join(',')}`,
     );
   });
@@ -2323,7 +2253,7 @@ async function main(): Promise<void> {
   // ── E1 · loopback 行为组（round-002 C-1 修复扩容；出卷清单 §1-§5 整行 23 条 + 半面 8 条落卷） ──
   // 断言语义以 01-测试用例清单.md 对应行为行原文为准；夹具 = makeTlsLoopbackServer/makeConnectProxy
   // + httpsShim 出厂域定向重写（P1C-T4 手法，零外网出站）。bing 经 entry.endpoint 直环回（endpoint
-  // 消费面本体）；alibaba/qq/sogou/youdao 经定向重写进环回（固定出厂域不消费 endpoint 的行为证据）。
+  // 消费面本体）；alibaba/volcengine/sogou/youdao 经定向重写进环回（固定出厂域不消费 endpoint 的行为证据）。
   // EX-P2D 行为面两处 P2-3 修订申报（03 评审 P2-3 裁决：js 抓取仅重取链路走、happy path 零 js 下载）：
   //   ①EX-P2D-1 五步链以「重取链路触发」形态落卷（页面→js 正则→key→webtranslate→解密全链编排——
   //     happy path 无 js 步骤，五步链唯一真实形态即重取链）；
@@ -2332,6 +2262,7 @@ async function main(): Promise<void> {
 
   await runCheck('EX-P1-1c（行为半面）bing 数组形态 loopback 全链：ttranslatev3 携带 key=时间戳位/token=数组[1] + IG 查询参数（捕获比对）', async () => {
     const tlsFix = await makeTlsLoopbackServer(makeBingLoopback(bingLoopState()));
+    E1_BING_REDIRECT_PORT = tlsFix.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${tlsFix.port}` }]);
@@ -2345,6 +2276,7 @@ async function main(): Promise<void> {
       assert.equal(r.text, '行为半面甲'.repeat(6), '译文应为回显原文（全链通）');
       assert.ok((tlsFix.captured.find((c) => (c.path ?? '').startsWith('/ttranslatev3'))?.path ?? '').includes('IG=IG-E1-ARRAY'), 'IG 查询参数不在出站 URL（会话 IG 未随行）');
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await tlsFix.close();
     }
   });
@@ -2353,6 +2285,7 @@ async function main(): Promise<void> {
     const st = bingLoopState();
     st.pageBody = OBJECT_PAGE;
     const tlsFix = await makeTlsLoopbackServer(makeBingLoopback(st));
+    E1_BING_REDIRECT_PORT = tlsFix.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${tlsFix.port}` }]);
@@ -2363,6 +2296,7 @@ async function main(): Promise<void> {
       assert.equal(posts[0]?.token, 'tok-e1-obj', `对象形态 token 未随行：${posts[0]?.token}`);
       assert.equal(r.text, '对象形态乙'.repeat(6), '对象形态译文不符');
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await tlsFix.close();
     }
   });
@@ -2373,6 +2307,7 @@ async function main(): Promise<void> {
     const bingFix = await makeTlsLoopbackServer(makeBingLoopback(bingSt));
     const albFix = await makeTlsLoopbackServer(makeAlibabaLoopback(alibabaLoopState()));
     e1SetLoopbackRedirect({ 'translate.alibaba.com': albFix.port });
+    E1_BING_REDIRECT_PORT = bingFix.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [
@@ -2386,6 +2321,7 @@ async function main(): Promise<void> {
       assert.equal(countCaptured(bingFix.captured, '/ttranslatev3'), 0, 'bing 页面失败形态下出现 ttranslatev3 POST（畸形请求出站面）');
       assert.equal(countCaptured(albFix.captured, '/api/translate/text'), 1, 'alibaba translate POST 未恰一次命中');
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       e1SetLoopbackRedirect({});
       await albFix.close();
       await bingFix.close();
@@ -2394,6 +2330,7 @@ async function main(): Promise<void> {
 
   await runCheck('EX-P1-4b（行为半面）data-iid="translator.504633" → 出站 ttranslatev3 IID 参数恰含一次 translator.504633（防双拼捕获面）', async () => {
     const tlsFix = await makeTlsLoopbackServer(makeBingLoopback(bingLoopState()));
+    E1_BING_REDIRECT_PORT = tlsFix.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${tlsFix.port}` }]);
@@ -2403,6 +2340,7 @@ async function main(): Promise<void> {
       assert.ok(postPath.includes('IID=translator.504633'), `出站 IID 参数不在位：${postPath}`);
       assert.equal(postPath.split('translator.').length - 1, 1, `IID 前缀出现 ${postPath.split('translator.').length - 1} 次（双拼面）`);
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await tlsFix.close();
     }
   });
@@ -2411,6 +2349,7 @@ async function main(): Promise<void> {
     const st = bingLoopState();
     st.pageBody = NUM_IID_PAGE;
     const tlsFix = await makeTlsLoopbackServer(makeBingLoopback(st));
+    E1_BING_REDIRECT_PORT = tlsFix.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${tlsFix.port}` }]);
@@ -2420,12 +2359,14 @@ async function main(): Promise<void> {
       assert.ok(postPath.includes('IID=translator.504633'), `出站 IID 参数不在位：${postPath}`);
       assert.equal(postPath.split('translator.').length - 1, 1, 'IID 前缀出现非一次（二次拼/误伤面）');
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await tlsFix.close();
     }
   });
 
   await runCheck('EX-P1-6b（行为半面）ttranslatev3 POST body 含 tryFetchingGenderDebiasedTranslations=true 字面（捕获面）', async () => {
     const tlsFix = await makeTlsLoopbackServer(makeBingLoopback(bingLoopState()));
+    E1_BING_REDIRECT_PORT = tlsFix.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${tlsFix.port}` }]);
@@ -2434,12 +2375,14 @@ async function main(): Promise<void> {
       const posts = bingPostForms(tlsFix.captured);
       assert.equal(posts[0]?.tryFetchingGenderDebiasedTranslations, 'true', `payload 字段缺失（09 §2 差异3 捕获面）：${JSON.stringify(posts[0])}`);
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await tlsFix.close();
     }
   });
 
   await runCheck('EX-P1-8 同会话第二段：页面 GET 恰 1 次、ttranslatev3 ≥2 次（三件套会话复用——每段重抓页面 = 回归）', async () => {
     const tlsFix = await makeTlsLoopbackServer(makeBingLoopback(bingLoopState()));
+    E1_BING_REDIRECT_PORT = tlsFix.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${tlsFix.port}` }]);
@@ -2450,6 +2393,7 @@ async function main(): Promise<void> {
       assert.equal(countCaptured(tlsFix.captured, '/translator'), 1, `页面 GET 应恰 1 次（会话复用），实得 ${countCaptured(tlsFix.captured, '/translator')}`);
       assert.ok(countCaptured(tlsFix.captured, '/ttranslatev3') >= 2, `ttranslatev3 应 ≥2 次，实得 ${countCaptured(tlsFix.captured, '/ttranslatev3')}`);
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await tlsFix.close();
     }
   });
@@ -2459,6 +2403,7 @@ async function main(): Promise<void> {
     const stA = bingLoopState();
     stA.postResponder = (n, form) => (n === 1 ? { ...BING_INVALID_REPLY } : { status: 200, body: JSON.stringify([{ translations: [{ text: form.text }] }]) });
     const fixA = await makeTlsLoopbackServer(makeBingLoopback(stA));
+    E1_BING_REDIRECT_PORT = fixA.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${fixA.port}` }]);
@@ -2468,12 +2413,14 @@ async function main(): Promise<void> {
       assert.equal(countCaptured(fixA.captured, '/translator'), 2, `页面 GET 总数应恰 2（首抓+重抓恰一次，不放大），实得 ${countCaptured(fixA.captured, '/translator')}`);
       assert.equal(countCaptured(fixA.captured, '/ttranslatev3'), 2, `POST 总数应恰 2（重试恰一次），实得 ${countCaptured(fixA.captured, '/ttranslatev3')}`);
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await fixA.close();
     }
     // 子形态 B：重试仍失效 → 引擎失败终结（组降级），重取不放大（仍 2 GET / 2 POST）
     const stB = bingLoopState();
     stB.postResponder = () => ({ ...BING_INVALID_REPLY });
     const fixB = await makeTlsLoopbackServer(makeBingLoopback(stB));
+    E1_BING_REDIRECT_PORT = fixB.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${fixB.port}` }]);
@@ -2482,6 +2429,7 @@ async function main(): Promise<void> {
       assert.equal(countCaptured(fixB.captured, '/translator'), 2, `失败形态页面 GET 应恰 2（不无限重试），实得 ${countCaptured(fixB.captured, '/translator')}`);
       assert.equal(countCaptured(fixB.captured, '/ttranslatev3'), 2, `失败形态 POST 应恰 2，实得 ${countCaptured(fixB.captured, '/ttranslatev3')}`);
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await fixB.close();
     }
   });
@@ -2509,6 +2457,7 @@ async function main(): Promise<void> {
       return { status: 200, body: JSON.stringify([{ translations: [{ text: form.text }] }]) };
     };
     const tlsFix = await makeTlsLoopbackServer(makeBingLoopback(st));
+    E1_BING_REDIRECT_PORT = tlsFix.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [{ id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${tlsFix.port}` }]);
@@ -2525,6 +2474,7 @@ async function main(): Promise<void> {
       assert.equal(countCaptured(tlsFix.captured, '/translator'), 2, `页面 GET 应恰 2（预热 1 + 并发重抓恰 1 次单飞），实得 ${countCaptured(tlsFix.captured, '/translator')}`);
       assert.equal(countCaptured(tlsFix.captured, '/ttranslatev3'), 5, `POST 应恰 5（预热 1 + 两段失效 2 + 重试 2），实得 ${countCaptured(tlsFix.captured, '/ttranslatev3')}`);
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await tlsFix.close();
     }
   });
@@ -2536,23 +2486,44 @@ async function main(): Promise<void> {
   // 编排确定性：两条目页面三件套值全异（IG/token/key/iid）→ POST 捕获可比对会话归属；
   // bing-a 页面 GET 加 30ms 延迟加宽 in-flight 窗，后到 bing-b 的缓存检查确定性落在共享槽未决窗口
   // （微任务链无 macrotask 边界，TLS 握手完成不可插队——同 EX-P1-10 pageDelayMs 手法）。
-  await runCheck('EX-P1-10b 双 bing-web 条目异 endpoint 并发重取：两 loopback 端点（不同 host）并发触发 token 重取，各自拿到自己 host 的会话缓存（修复前红：后到者 await 共享槽混入先发起 host 的 IG/token/key，且自身页面 GET=0）', async () => {
+  // 2026-12-01 P2 改写（host redirect 形态）：endpoint 配置面回撤后两 bing 条目出站主机恒同域
+  // cn.bing.com（per-host 会话分裂面随「双 loopback 端点」配置前提消亡）——本钉改承载「同域双条目
+  // 并发重取单飞」语义：并发两段各自触发重取时 in-flight 单飞恰合并为一次链（页面 GET 恰 1、
+  // 两段 POST 各 1 且会话三件套同源一致），异 host host 校验分支（cache.host !== host）在单域
+  // 终态下恒 false = 既有修复语义的最小收敛面（双 host 分裂面已无配置可达路径——endpoint
+  // sanitize 全量剥离，改写出站主机的唯一入口已封死）。
+  await runCheck('EX-P1-10b 同域双 bing-web 条目并发重取（P2 host redirect 形态）：并发两段（粘性钉第二条目）→ 重取单飞恰一次（页面 GET 恰 1）、两段 POST 会话三件套同源一致、段文本互不串台', async () => {
     const pageFor = (tag: 'A' | 'B', iid: number): string =>
       `<html><script>var IG="IG-DUAL-${tag}";params_AbusePrevention=["499999999999${tag === 'A' ? '1' : '2'}","tok-dual-${tag}","key-dual-${tag}",0,1]</script><div id="tta_outGDCont" data-iid="translator.${iid}"></div>ok</html>`;
-    const stA = bingLoopState();
-    stA.pageBody = pageFor('A', 5031);
-    stA.pageDelayMs = 30;
-    const stB = bingLoopState();
-    stB.pageBody = pageFor('B', 5032);
-    const fixA = await makeTlsLoopbackServer(makeBingLoopback(stA));
-    const fixB = await makeTlsLoopbackServer(makeBingLoopback(stB));
+    const st = bingLoopState();
+    // 单一环回端点（P2 终态：两条件目出站恒同域 cn.bing.com → 单 host 会话）：页面延迟加宽
+    // in-flight 窗（同 EX-P1-10 手法），并发两段首 POST 到齐后放行失效屏障 → 单飞恰合并一链。
+    st.pageBody = pageFor('A', 5031);
+    st.pageDelayMs = 30;
+    const segSeen = new Set<string>();
+    let openGate!: () => void;
+    const gate = new Promise<void>((res) => { openGate = res; });
+    let gated = false;
+    setTimeout(() => { if (!gated) { gated = true; openGate(); } }, 2000).unref();
+    st.postResponder = async (_n, form) => {
+      const marker = typeof form.text === 'string' && form.text.includes('异端并发甲') ? '甲' : typeof form.text === 'string' && form.text.includes('异端并发乙') ? '乙' : '';
+      if (marker && !segSeen.has(marker)) {
+        segSeen.add(marker);
+        if (segSeen.size >= 2 && !gated) { gated = true; openGate(); }
+        await gate;
+        return { ...BING_INVALID_REPLY };
+      }
+      return { status: 200, body: JSON.stringify([{ translations: [{ text: form.text }] }]) };
+    };
+    const fix = await makeTlsLoopbackServer(makeBingLoopback(st));
+    E1_BING_REDIRECT_PORT = fix.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [
-        { id: 'bing-a', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${fixA.port}` },
-        { id: 'bing-b', kind: 'bing-web', enabled: true, order: 1, endpoint: `127.0.0.1:${fixB.port}` },
+        { id: 'bing-a', kind: 'bing-web', enabled: true, order: 0 },
+        { id: 'bing-b', kind: 'bing-web', enabled: true, order: 1 },
       ]);
-      // 并发两段：段甲走 order-0 bing-a（首引擎），段乙粘性起点钉 bing-b（异 host 条目）。
+      // 并发两段：段甲走 order-0 bing-a（首引擎），段乙粘性起点钉 bing-b（同域第二条件目）。
       const [ra, rb] = await Promise.all([
         group.translateSegment('异端并发甲'.repeat(6), new AbortController().signal),
         group.translateSegment('异端并发乙'.repeat(6), new AbortController().signal, 'bing-b'),
@@ -2561,31 +2532,24 @@ async function main(): Promise<void> {
       assert.ok(rb.ok, `bing-b 段应成功：${rb.error}`);
       assert.equal(ra.text, '异端并发甲'.repeat(6), 'bing-a 段译文不符');
       assert.equal(rb.text, '异端并发乙'.repeat(6), 'bing-b 段译文不符');
-      // bing-b 侧主面①：自身 host 页面 GET 恰 1（修复前到者 await 共享槽不取自身页面，实得 0）
-      assert.equal(
-        countCaptured(fixB.captured, '/translator'),
-        1,
-        `bing-b 页面 GET 应恰 1（自身 host 重取发生；修复前 await 共享槽实得 0），实得 ${countCaptured(fixB.captured, '/translator')}`,
+      // 重取单飞面：冷启并发两段共享同一 in-flight 页面抓取（merged single-flight）→ 页面 GET
+      // 恰 2 = 冷启合并 1 次 + 失效后重抓恰 1 次（第二次失效重抓命中 1h 会话缓存不再发页面 GET；
+      // 双冷抓 3 次 = 单飞回归）。
+      assert.equal(countCaptured(fix.captured, '/translator'), 2, `页面 GET 应恰 2（冷启单飞合并 1 + 失效重抓 1），实得 ${countCaptured(fix.captured, '/translator')}`);
+      // 会话三件套同源面：两段 POST 的 IG/token/key 均来自同一页面会话（单 host 缓存一致性）
+      const forms = bingPostForms(fix.captured);
+      assert.equal(forms.length, 4, `POST 应恰 4（两段首 POST 各 1 + 重试各 1），实得 ${forms.length}`);
+      assert.equal(forms[0]?.token, forms[1]?.token, '两段首 POST token 漂移（同 host 会话缓存竞态回归）');
+      assert.equal(forms[2]?.token, forms[3]?.token, '两段重试 POST token 漂移（重取单飞回归）');
+      // 段归属不串台：两段文本各自出现在自己的 POST 面（首 POST + 重试成对）
+      assert.deepEqual(
+        forms.map((f) => f.text).sort(),
+        ['异端并发乙'.repeat(6), '异端并发乙'.repeat(6), '异端并发甲'.repeat(6), '异端并发甲'.repeat(6)].sort(),
+        '两段 POST 文本串台',
       );
-      // bing-b 侧主面②：POST 会话三件套 = 自己 host 页面值（修复前 = bing-a 的 tok/key/IG）
-      const formsB = bingPostForms(fixB.captured);
-      assert.equal(formsB.length, 1, `bing-b 侧 POST 应恰 1（段乙单段单 POST），实得 ${formsB.length}`);
-      assert.equal(formsB[0]?.token, 'tok-dual-B', `bing-b POST token 应为自己 host 的 tok-dual-B（修复前混入先发起 host 会话 tok-dual-A），实得 ${formsB[0]?.token}`);
-      // key=arr[0] 时间戳位（09 §2 差异1：String(arr[0])，arr[2] 不消费）——A/B 页面时间戳位互异可比对归属
-      assert.equal(formsB[0]?.key, '4999999999992', `bing-b POST key 应为自己 host 页面 arr[0] 时间戳位（修复前混入 bing-a 的 4999999999991），实得 ${formsB[0]?.key}`);
-      const igB = new URLSearchParams(fixB.captured.find((c) => (c.path ?? '').startsWith('/ttranslatev3'))?.path ?? '').get('IG');
-      assert.equal(igB, 'IG-DUAL-B', `bing-b POST IG 应为自己 host 的 IG-DUAL-B（修复前混入 IG-DUAL-A），实得 ${igB}`);
-      // bing-a 侧对照面：POST 会话三件套 = 自己 host 页面值（未被另一 host 重取覆写污染）
-      const formsA = bingPostForms(fixA.captured);
-      assert.equal(formsA.length, 1, `bing-a 侧 POST 应恰 1（段甲单段单 POST），实得 ${formsA.length}`);
-      assert.equal(formsA[0]?.token, 'tok-dual-A', `bing-a POST token 应为自己 host 的 tok-dual-A，实得 ${formsA[0]?.token}`);
-      assert.equal(formsA[0]?.key, '4999999999991', `bing-a POST key 应为自己 host 页面 arr[0] 时间戳位，实得 ${formsA[0]?.key}`);
-      // 段归属不串台：两段文本各自只出现在自己 host 的 POST 面
-      assert.equal(formsA[0]?.text, '异端并发甲'.repeat(6), 'bing-a 侧 POST 文本不符（段甲串台）');
-      assert.equal(formsB[0]?.text, '异端并发乙'.repeat(6), 'bing-b 侧 POST 文本不符（段乙串台）');
     } finally {
-      await fixA.close();
-      await fixB.close();
+      E1_BING_REDIRECT_PORT = null;
+      await fix.close();
     }
   });
 
@@ -2594,6 +2558,7 @@ async function main(): Promise<void> {
     const stA = bingLoopState();
     stA.postResponder = (n, form) => (n === 1 ? { status: 429, body: '{"ShowCaptcha":false}' } : { status: 200, body: JSON.stringify([{ translations: [{ text: form.text }] }]) });
     const fixA = await makeTlsLoopbackServer(makeBingLoopback(stA));
+    E1_BING_REDIRECT_PORT = fixA.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const h = loadServiceProbeReal([{ id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${fixA.port}` }]);
       const result = await (h.mod.probeEngines as (apply: boolean) => Promise<{ ok: boolean; engines: Array<{ id: string; kind: string; ok: boolean; latencyMs: number; error?: string }> }>)(false);
@@ -2604,12 +2569,14 @@ async function main(): Promise<void> {
       assert.equal(countCaptured(fixA.captured, '/ttranslatev3'), 2, `429 重试 POST 应恰 2（恰重试 1 次不放大），实得 ${countCaptured(fixA.captured, '/ttranslatev3')}`);
       assert.equal(countCaptured(fixA.captured, '/translator'), 2, `页面 GET 应恰 2（重抓恰一次），实得 ${countCaptured(fixA.captured, '/translator')}`);
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await fixA.close();
     }
     // 子形态 B：恒 429 → 恰重试 1 次后判定红行（error 含 429）
     const stB = bingLoopState();
     stB.postResponder = () => ({ status: 429, body: '{"ShowCaptcha":false}' });
     const fixB = await makeTlsLoopbackServer(makeBingLoopback(stB));
+    E1_BING_REDIRECT_PORT = fixB.port; // P2 随动：出站恒 cn.bing.com → 环回重写
     try {
       const h = loadServiceProbeReal([{ id: 'bing-web', kind: 'bing-web', enabled: true, order: 0, endpoint: `127.0.0.1:${fixB.port}` }]);
       const result = await (h.mod.probeEngines as (apply: boolean) => Promise<{ ok: boolean; engines: Array<{ id: string; kind: string; ok: boolean; latencyMs: number; error?: string }> }>)(false);
@@ -2619,6 +2586,7 @@ async function main(): Promise<void> {
       assert.ok((row.error ?? '').includes('429'), `红行 error 应含 429 字样：${row.error}`);
       assert.equal(countCaptured(fixB.captured, '/ttranslatev3'), 2, `恒 429 POST 应恰 2（重试恰一次不放大），实得 ${countCaptured(fixB.captured, '/ttranslatev3')}`);
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       await fixB.close();
     }
   });
@@ -2644,27 +2612,27 @@ async function main(): Promise<void> {
     }
   });
 
-  await runCheck('EX-P2A-3 csrf 端点 500 → 引擎以失败形态终结、组降级 qq-transmart 接管出译文 + 零畸形 translate POST 出站', async () => {
+  await runCheck('EX-P2A-3 csrf 端点 500 → 引擎以失败形态终结、组降级 volcengine-web 接管出译文 + 零畸形 translate POST 出站', async () => {
     const albSt = alibabaLoopState();
     albSt.csrfResponder = () => ({ status: 500, body: 'boom' });
     const albFix = await makeTlsLoopbackServer(makeAlibabaLoopback(albSt));
-    const qqFix = await makeTlsLoopbackServer(makeQqLoopback(qqLoopState()));
-    e1SetLoopbackRedirect({ 'translate.alibaba.com': albFix.port, 'transmart.qq.com': qqFix.port });
+    const volcFix = await makeTlsLoopbackServer(makeVolcengineLoopback(volcengineLoopState()));
+    e1SetLoopbackRedirect({ 'translate.alibaba.com': albFix.port, 'translate.volcengine.com': volcFix.port });
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [
         { id: 'alibaba-web', kind: 'alibaba-web', enabled: true, order: 0 },
-        { id: 'qq-transmart', kind: 'qq-transmart', enabled: true, order: 1 },
+        { id: 'volcengine-web', kind: 'volcengine-web', enabled: true, order: 1 },
       ]);
       const r = await group.translateSegment('csrf 五百'.repeat(6), new AbortController().signal);
-      assert.ok(r.ok, `csrf 500 后组应降级 qq 接管：${r.error}`);
-      assert.equal(r.text, 'csrf 五百'.repeat(6), '接管译文应为 qq 回显');
-      assert.equal([...r.tried].join(','), 'alibaba-web,qq-transmart', `尝试序不符（跨 realm 原型陷阱——join 字面比对）：${r.tried.join(',')}`);
+      assert.ok(r.ok, `csrf 500 后组应降级火山接管：${r.error}`);
+      assert.equal(r.text, `译:${'csrf 五百'.repeat(6)}`, '接管译文应为火山 responder 译文形态');
+      assert.equal([...r.tried].join(','), 'alibaba-web,volcengine-web', `尝试序不符（跨 realm 原型陷阱——join 字面比对）：${r.tried.join(',')}`);
       assert.equal(countCaptured(albFix.captured, '/api/translate/text'), 0, 'csrf 500 形态下出现 translate POST（畸形请求出站面）');
-      assert.equal(countCaptured(qqFix.captured, '/api/imt'), 2, 'qq 接管链 imt POST 应恰 2（分句+翻译）');
+      assert.equal(countCaptured(volcFix.captured, '/crx/translate/v1'), 1, '火山接管链 POST 应恰 1（单步无状态协议）');
     } finally {
       e1SetLoopbackRedirect({});
-      await qqFix.close();
+      await volcFix.close();
       await albFix.close();
     }
   });
@@ -2673,21 +2641,21 @@ async function main(): Promise<void> {
     const albSt = alibabaLoopState();
     albSt.translateResponder = () => ({ status: 200, body: JSON.stringify({ success: false, data: {} }) });
     const albFix = await makeTlsLoopbackServer(makeAlibabaLoopback(albSt));
-    const qqFix = await makeTlsLoopbackServer(makeQqLoopback(qqLoopState()));
-    e1SetLoopbackRedirect({ 'translate.alibaba.com': albFix.port, 'transmart.qq.com': qqFix.port });
+    const volcFix = await makeTlsLoopbackServer(makeVolcengineLoopback(volcengineLoopState()));
+    e1SetLoopbackRedirect({ 'translate.alibaba.com': albFix.port, 'translate.volcengine.com': volcFix.port });
     try {
       const enginesMod = loadEnginesReal();
       const group = buildE1Group(enginesMod, [
         { id: 'alibaba-web', kind: 'alibaba-web', enabled: true, order: 0 },
-        { id: 'qq-transmart', kind: 'qq-transmart', enabled: true, order: 1 },
+        { id: 'volcengine-web', kind: 'volcengine-web', enabled: true, order: 1 },
       ]);
       const r = await group.translateSegment('success 假'.repeat(6), new AbortController().signal);
       assert.ok(r.ok, `success:false 后组应降级：${r.error}`);
-      assert.equal(r.text, 'success 假'.repeat(6), '接管译文不符');
+      assert.equal(r.text, `译:${'success 假'.repeat(6)}`, '接管译文不符（火山 responder 译文形态）');
       assert.equal(countCaptured(albFix.captured, '/api/translate/text'), 2, `alibaba POST 应恰 2（失败重取恰一次不放大），实得 ${countCaptured(albFix.captured, '/api/translate/text')}`);
     } finally {
       e1SetLoopbackRedirect({});
-      await qqFix.close();
+      await volcFix.close();
       await albFix.close();
     }
   });
@@ -2836,83 +2804,80 @@ async function main(): Promise<void> {
     }
   });
 
-  console.log('=== E1 · qq-transmart loopback 行为组（round-002 C-1 扩容） ===');
+  console.log('=== E1 · volcengine-web loopback 行为组（2026-12-01 P1 换载；原 W2b qq 组随停服引擎移除） ===');
 
-  await runCheck('EX-P2B-1 三步链编排：预热 → text_analysis 分句 → auto_translation → 译文 = 去首尾空串拼接（loopback 出译文）', async () => {
-    const tlsFix = await makeTlsLoopbackServer(makeQqLoopback(qqLoopState()));
-    e1SetLoopbackRedirect({ 'transmart.qq.com': tlsFix.port });
+  await runCheck('EX-P2B-1 单步链编排：POST /crx/translate/v1/ 单请求（payload = source_language/target_language/text）→ 译文 = translation 字段提取（loopback 出译文）', async () => {
+    const tlsFix = await makeTlsLoopbackServer(makeVolcengineLoopback(volcengineLoopState()));
+    e1SetLoopbackRedirect({ 'translate.volcengine.com': tlsFix.port });
     try {
       const enginesMod = loadEnginesReal();
-      const group = buildE1Group(enginesMod, [{ id: 'qq-transmart', kind: 'qq-transmart', enabled: true, order: 0 }]);
-      const r = await group.translateSegment('qq 三步链'.repeat(6), new AbortController().signal);
-      assert.ok(r.ok, `三步链应出译文：${r.error}`);
-      assert.equal(r.text, 'qq 三步链'.repeat(6), '译文应为 auto_translation 去首尾空串拼接（恒等回显）');
-      const imtPosts = tlsFix.captured.filter((c) => (c.path ?? '').startsWith('/api/imt'));
-      assert.equal(imtPosts.length, 2, `imt POST 应恰 2（text_analysis + auto_translation），实得 ${imtPosts.length}`);
-      const fns = imtPosts.map((c) => String((JSON.parse(c.body) as { header?: { fn?: string } }).header?.fn));
-      assert.deepEqual(fns, ['text_analysis', 'auto_translation'], `imt 调用序不符：${fns.join(',')}`);
+      const group = buildE1Group(enginesMod, [{ id: 'volcengine-web', kind: 'volcengine-web', enabled: true, order: 0 }]);
+      const r = await group.translateSegment('volc single-step '.repeat(6), new AbortController().signal);
+      assert.ok(r.ok, `单步链应出译文：${r.error}`);
+      assert.equal(r.text, `译:${'volc single-step '.repeat(6)}`, '译文应为 translation 字段提取（responder 译文形态）');
+      const posts = tlsFix.captured.filter((c) => (c.path ?? '').startsWith('/crx/translate/v1'));
+      assert.equal(posts.length, 1, `POST 应恰 1（单步无状态协议），实得 ${posts.length}`);
+      const payload = JSON.parse(posts[0]?.body ?? '{}') as { source_language?: string; target_language?: string; text?: string };
+      assert.equal(payload.source_language, 'detect', `source_language ≠ detect（C2 noHan 表定值）：${payload.source_language}`);
+      assert.equal(payload.target_language, 'zh', 'target_language ≠ zh（目标语言字面钉）');
+      assert.equal(payload.text, 'volc single-step '.repeat(6), 'text 未逐字透传');
     } finally {
       e1SetLoopbackRedirect({});
       await tlsFix.close();
     }
   });
 
-  await runCheck('EX-P2B-8 client_key 会话复用：同会话第二次翻译两次请求 Cookie client_key 字面相同、预热不重复（uuid 每会话一个）', async () => {
-    const tlsFix = await makeTlsLoopbackServer(makeQqLoopback(qqLoopState()));
-    e1SetLoopbackRedirect({ 'transmart.qq.com': tlsFix.port });
+  await runCheck('EX-P2B-8 无状态协议面：同会话第二次翻译仍恰 1 次 POST（无预热/会话链）、UA 与 JSON Content-Type 头随行', async () => {
+    const tlsFix = await makeTlsLoopbackServer(makeVolcengineLoopback(volcengineLoopState()));
+    e1SetLoopbackRedirect({ 'translate.volcengine.com': tlsFix.port });
     try {
       const enginesMod = loadEnginesReal();
-      const group = buildE1Group(enginesMod, [{ id: 'qq-transmart', kind: 'qq-transmart', enabled: true, order: 0 }]);
-      const r1 = await group.translateSegment('会话复用甲'.repeat(6), new AbortController().signal);
-      const r2 = await group.translateSegment('会话复用乙'.repeat(6), new AbortController().signal);
+      const group = buildE1Group(enginesMod, [{ id: 'volcengine-web', kind: 'volcengine-web', enabled: true, order: 0 }]);
+      const r1 = await group.translateSegment('无状态甲'.repeat(6), new AbortController().signal);
+      const r2 = await group.translateSegment('无状态乙'.repeat(6), new AbortController().signal);
       assert.ok(r1.ok && r2.ok, `两段应成功：${r1.error ?? ''}/${r2.error ?? ''}`);
-      assert.equal(countCapturedExact(tlsFix.captured, '/'), 1, `预热应恰 1 次（不重复预热），实得 ${countCapturedExact(tlsFix.captured, '/')}`);
-      const keys = tlsFix.captured
-        .filter((c) => (c.path ?? '').startsWith('/api/imt'))
-        .map((c) => /client_key=([^;]+)/.exec(c.headers.cookie ?? '')?.[1] ?? '');
-      assert.equal(keys.length, 4, `imt 请求应恰 4（两段 × 分句+翻译），实得 ${keys.length}`);
-      assert.ok(keys.every((k) => k.length > 0), 'Cookie 缺 client_key（会话主体未随行）');
-      assert.ok(keys.every((k) => k === keys[0]), `client_key 每请求漂移（uuid 应每会话一个）：${keys.join(' | ')}`);
+      assert.equal(countCaptured(tlsFix.captured, '/crx/translate/v1'), 2, `两段应恰 2 次 POST（每段 1 次、零预热），实得 ${countCaptured(tlsFix.captured, '/crx/translate/v1')}`);
+      const post = tlsFix.captured.find((c) => (c.path ?? '').startsWith('/crx/translate/v1'));
+      assert.ok((post?.headers['content-type'] ?? '').includes('application/json'), 'Content-Type 非 JSON（协议头面缺失）');
+      assert.ok((post?.headers['user-agent'] ?? '').includes('Chrome'), `缺浏览器 UA（反爬裸奔面）：${post?.headers['user-agent']}`);
     } finally {
       e1SetLoopbackRedirect({});
       await tlsFix.close();
     }
   });
 
-  await runCheck('EX-P2B-9 会话预热并发单飞：两段并发预热恰 1 次、两请求 Cookie client_key 一致', async () => {
-    const st = qqLoopState();
-    st.pageDelayMs = 20;
-    const tlsFix = await makeTlsLoopbackServer(makeQqLoopback(st));
-    e1SetLoopbackRedirect({ 'transmart.qq.com': tlsFix.port });
+  await runCheck('EX-P2B-9 并发面：两段并发各恰 1 次 POST（无状态协议无共享会话竞态）、均出译文', async () => {
+    const tlsFix = await makeTlsLoopbackServer(makeVolcengineLoopback(volcengineLoopState()));
+    e1SetLoopbackRedirect({ 'translate.volcengine.com': tlsFix.port });
     try {
       const enginesMod = loadEnginesReal();
-      const group = buildE1Group(enginesMod, [{ id: 'qq-transmart', kind: 'qq-transmart', enabled: true, order: 0 }]);
+      const group = buildE1Group(enginesMod, [{ id: 'volcengine-web', kind: 'volcengine-web', enabled: true, order: 0 }]);
       const [ra, rb] = await Promise.all([
         group.translateSegment('并发甲'.repeat(6), new AbortController().signal),
         group.translateSegment('并发乙'.repeat(6), new AbortController().signal),
       ]);
       assert.ok(ra.ok, `并发段甲应成功：${ra.error}`);
       assert.ok(rb.ok, `并发段乙应成功：${rb.error}`);
-      assert.equal(countCapturedExact(tlsFix.captured, '/'), 1, `预热应恰 1 次（并发单飞），实得 ${countCapturedExact(tlsFix.captured, '/')}`);
-      const keys = tlsFix.captured
-        .filter((c) => (c.path ?? '').startsWith('/api/imt'))
-        .map((c) => /client_key=([^;]+)/.exec(c.headers.cookie ?? '')?.[1] ?? '');
-      assert.ok(keys.length >= 4 && keys.every((k) => k === keys[0]), `并发 client_key 应一致（单飞不漂移）：${keys.join(' | ')}`);
+      assert.equal(countCaptured(tlsFix.captured, '/crx/translate/v1'), 2, `并发两段应恰 2 次 POST，实得 ${countCaptured(tlsFix.captured, '/crx/translate/v1')}`);
+      const texts = tlsFix.captured
+        .filter((c) => (c.path ?? '').startsWith('/crx/translate/v1'))
+        .map((c) => String((JSON.parse(c.body) as { text?: unknown }).text ?? ''));
+      assert.equal(new Set(texts).size, 2, `并发两段请求正文应各自独立（互串 = 竞态）：${texts.join(' | ')}`);
     } finally {
       e1SetLoopbackRedirect({});
       await tlsFix.close();
     }
   });
 
-  await runCheck('EX-P2B-10 endpoint 脏值出站不消费：qq 条目带 endpoint 脏值 → 出站仍恒出厂域 transmart.qq.com', async () => {
-    const tlsFix = await makeTlsLoopbackServer(makeQqLoopback(qqLoopState()));
-    e1SetLoopbackRedirect({ 'transmart.qq.com': tlsFix.port });
+  await runCheck('EX-P2B-10 endpoint 脏值出站不消费：volcengine 条目带 endpoint 脏值 → 出站仍恒出厂域 translate.volcengine.com', async () => {
+    const tlsFix = await makeTlsLoopbackServer(makeVolcengineLoopback(volcengineLoopState()));
+    e1SetLoopbackRedirect({ 'translate.volcengine.com': tlsFix.port });
     try {
       const enginesMod = loadEnginesReal();
-      const group = buildE1Group(enginesMod, [{ id: 'qq-transmart', kind: 'qq-transmart', enabled: true, order: 0, endpoint: 'dirty-e1.invalid' }]);
+      const group = buildE1Group(enginesMod, [{ id: 'volcengine-web', kind: 'volcengine-web', enabled: true, order: 0, endpoint: 'dirty-e1.invalid' }]);
       const r = await group.translateSegment('脏值不消费'.repeat(6), new AbortController().signal);
       assert.ok(r.ok, `endpoint 脏值不应影响出站：${r.error}`);
-      assert.ok((e1LoopbackRedirectState.hits.get('transmart.qq.com') ?? 0) >= 1, '出站未命中出厂域 transmart.qq.com');
+      assert.ok((e1LoopbackRedirectState.hits.get('translate.volcengine.com') ?? 0) >= 1, '出站未命中出厂域 translate.volcengine.com');
       assert.ok(!e1LoopbackRedirectState.seen.has('dirty-e1.invalid'), '出站请求打到 endpoint 脏值主机（P1-5 违约行为证据）');
     } finally {
       e1SetLoopbackRedirect({});
@@ -3132,6 +3097,7 @@ async function main(): Promise<void> {
     });
     const bingFix = await makeTlsLoopbackServer(makeBingLoopback(bingLoopState()));
     e1SetLoopbackRedirect({ 'fanyi.youdao.com': hangFix.port, 'dict.youdao.com': hangFix.port, 'shared.ydstatic.com': hangFix.port });
+    E1_BING_REDIRECT_PORT = bingFix.port; // P2 随动：bing 接管直连路径出站恒 cn.bing.com → 环回重写
     try {
       const enginesMod = loadEnginesReal({ coreOverrides: { TRANSLATION_ENGINE_TRY_TIMEOUT_MS: 1200 } });
       const group = buildE1Group(enginesMod, [
@@ -3149,6 +3115,7 @@ async function main(): Promise<void> {
       assert.equal(countCapturedExact(hangFix.captured, '/webtranslate'), 0, '冷链未走完不应出现 webtranslate POST');
       assert.equal(countCaptured(bingFix.captured, '/ttranslatev3'), 1, 'bing 接管应恰 1 次 POST');
     } finally {
+      E1_BING_REDIRECT_PORT = null;
       e1SetLoopbackRedirect({});
       await bingFix.close();
       await hangFix.close();
@@ -3159,35 +3126,29 @@ async function main(): Promise<void> {
 
   // EX-P7-2b（r1-P2-1 末条；清单 §7.2 EX-P7-2 原文语义）：ConfigPage 名称/端点映射结构钉。
   // 既有名 EX-P7-2 已被 W4 点用于 sanitize seed 行为钉（不重编既有 check），本钉以 EX-P7-2b 承载。
-  await runCheck('EX-P7-2b 结构钉（ConfigPage 名称/端点映射）：TRANSLATION_KIND_NAMES 恰五键（无死四）；TRANSLATION_ENDPOINT_SEEDS 恰 bing-web 一非空键', () => {
+  // 2026-12-01 P2 翻转：endpoint 配置面全量回撤——TRANSLATION_ENDPOINT_SEEDS 死常量与
+  // DEFAULT_BING_WEB_DOMAIN 引用随 bing 输入框拆除删除，本钉改承载「删除留痕」不存在钉。
+  await runCheck('EX-P7-2b 结构钉（ConfigPage 名称/端点映射，P2 翻转）：TRANSLATION_KIND_NAMES 恰五键（无死四）；TRANSLATION_ENDPOINT_SEEDS / DEFAULT_BING_WEB_DOMAIN / .tr-eng-endpoint 全零残留（端点输入框整节点拆除）', () => {
     const kindNamesBlock = /const TRANSLATION_KIND_NAMES[\s\S]*?=\s*\{([\s\S]*?)\};/.exec(configPageSrc)?.[1];
     assert.ok(kindNamesBlock, 'TRANSLATION_KIND_NAMES 常量缺失');
     const kindKeys = [...kindNamesBlock.matchAll(/'([a-z-]+)'\s*:/g)].map((m) => m[1]);
     assert.deepEqual(
       kindKeys,
-      ['bing-web', 'alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web'],
+      ['bing-web', 'alibaba-web', 'volcengine-web', 'sogou-web', 'youdao-web'],
       `TRANSLATION_KIND_NAMES 键集漂移（应恰五活 kind）：${kindKeys.join(',')}`,
     );
-    const seedsBlock = /const TRANSLATION_ENDPOINT_SEEDS[\s\S]*?=\s*\{([\s\S]*?)\};/.exec(configPageSrc)?.[1];
-    assert.ok(seedsBlock, 'TRANSLATION_ENDPOINT_SEEDS 常量缺失');
-    const seedKeys = [...seedsBlock.matchAll(/'([a-z-]+)'\s*:/g)].map((m) => m[1]);
-    assert.deepEqual(seedKeys, kindKeys, `TRANSLATION_ENDPOINT_SEEDS 键集与名称映射不一致：${seedKeys.join(',')}`);
-    const seedLines = seedsBlock.split('\n');
-    const bingLine = seedLines.find((l) => l.includes("'bing-web'"));
-    assert.ok(bingLine?.includes('DEFAULT_BING_WEB_DOMAIN'), `bing-web 种子应为出厂域引用（非空键面）：${bingLine?.trim()}`);
-    for (const kind of ['alibaba-web', 'qq-transmart', 'sogou-web', 'youdao-web']) {
-      const line = seedLines.find((l) => l.includes(`'${kind}'`));
-      assert.ok(line?.includes("''"), `${kind} 种子应为空串（endpoint 不消费——恰 bing 一非空键面）：${line?.trim()}`);
-    }
-    const nonEmptyCount = seedLines.filter((l) => /'([a-z-]+)'\s*:/.test(l) && !l.includes("''") && !l.includes('DEFAULT_BING_WEB_DOMAIN')).length;
-    assert.equal(nonEmptyCount, 0, `endpoint 种子出现 bing 之外的非空键面（${nonEmptyCount} 行）`);
+    // P2 删除留痕：endpoint 种子常量与输入框面整链零残留（配置条目 endpoint 经 sanitize 剥离）。
+    assert.ok(!configPageSrc.includes('TRANSLATION_ENDPOINT_SEEDS'), 'ConfigPage 残留 TRANSLATION_ENDPOINT_SEEDS（P2 应删未删）');
+    assert.ok(!configPageSrc.includes('DEFAULT_BING_WEB_DOMAIN'), 'ConfigPage 残留 DEFAULT_BING_WEB_DOMAIN（P2 输入框拆除后应零引用）');
+    assert.ok(!configPageSrc.includes('tr-eng-endpoint'), 'ConfigPage 残留 .tr-eng-endpoint（P2 端点输入框应整节点删除）');
+    assert.ok(!configPageSrc.includes('engine.endpoint'), 'ConfigPage 残留 engine.endpoint 绑定（P2 配置面回撤）');
   });
 
-  await runCheck('EX-P2D-12b 结构钉（三 kind endpoint 零消费声明形态）：alibaba/qq/sogou 适配器 void ctx + 代码面 ctx.entry.endpoint 唯一消费点=bing（剥注释判定）', () => {
+  await runCheck('EX-P2D-12b 结构钉（endpoint 零消费声明形态，P2 翻转）：alibaba/volcengine/sogou/bing 四适配器 void ctx + 代码面 ctx.entry.endpoint 零消费点（剥注释判定）', () => {
     const stripComments = (src: string): string => src.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
     const sections: Array<[string, string, string]> = [
-      ['alibaba', '// ── alibaba-web', '// ── qq-transmart'],
-      ['qq', '// ── qq-transmart', '// ── sogou-web'],
+      ['alibaba', '// ── alibaba-web', '// ── volcengine-web'],
+      ['volcengine', '// ── volcengine-web', '// ── sogou-web'],
       ['sogou', '// ── sogou-web', '// ── youdao-web'],
     ];
     for (const [name, startMark, endMark] of sections) {
@@ -3198,17 +3159,17 @@ async function main(): Promise<void> {
       assert.ok(codeOnly.includes('void ctx'), `make${name} 适配器缺 void ctx（endpoint 非消费声明形态缺失）`);
       assert.ok(!codeOnly.includes('ctx.entry.endpoint'), `${name} 适配器代码消费 entry.endpoint（P1-5 违约）`);
     }
-    // 全源码代码面 ctx.entry.endpoint 唯一消费点 = bing（makeBingWeb host 装配行）
+    // 全源码代码面 ctx.entry.endpoint 消费点 = 0（2026-12-01 P2 全量回撤——bing-web 亦不消费）
     const allCode = stripComments(enginesSrc);
     const hits = allCode.split('ctx.entry.endpoint').length - 1;
-    assert.equal(hits, 1, `ctx.entry.endpoint 代码面消费点应恰 1 处（bing），实得 ${hits}`);
+    assert.equal(hits, 0, `ctx.entry.endpoint 代码面消费点应 0（P2 全引擎剥离——bing host 恒出厂装配），实得 ${hits}`);
   });
 
   await runCheck('RB-MT-T37b 探测缓存恰 5min 边界（r3-F7）：恰 <TTL 复用零请求；Date.now 差值精确等于 TTL → 照旧全量重探（实现为严格 <）', async () => {
     const h = loadServiceProbe();
     h.setScripted((kind) => {
       if (kind === 'bing-web') return { ok: false, error: 'HTTP 503: bing down' };
-      const delayMs = kind === 'alibaba-web' ? 10 : kind === 'qq-transmart' ? 30 : kind === 'sogou-web' ? 50 : 70;
+      const delayMs = kind === 'alibaba-web' ? 10 : kind === 'volcengine-web' ? 30 : kind === 'sogou-web' ? 50 : 70;
       return { ok: true, text: `探@${kind}`, delayMs };
     });
     await (h.mod.probeEngines as (apply: boolean) => Promise<unknown>)(false);
@@ -3219,13 +3180,13 @@ async function main(): Promise<void> {
     assert.equal(h.calls.length, 5, `恰 <TTL 时 apply 发生新增请求（严格 < 的下界侧），实得新增 ${h.calls.length - 5}`);
     assert.equal(
       (probeReuse.appliedOrder ?? []).join(','),
-      'alibaba-web,qq-transmart,sogou-web,youdao-web,bing-web',
+      'alibaba-web,volcengine-web,sogou-web,youdao-web,bing-web',
       '恰 <TTL 复用序不符',
     );
     // 恰 =TTL（差值精确等于 PROBE_CACHE_TTL_MS=300000）：严格 < 不含等值 → 照旧全量重探
     h.setScripted((kind) => {
       if (kind === 'alibaba-web') return { ok: false, error: 'HTTP 503: alibaba down' };
-      const delayMs = kind === 'bing-web' ? 10 : kind === 'qq-transmart' ? 30 : kind === 'sogou-web' ? 50 : 70;
+      const delayMs = kind === 'bing-web' ? 10 : kind === 'volcengine-web' ? 30 : kind === 'sogou-web' ? 50 : 70;
       return { ok: true, text: `探@${kind}`, delayMs };
     });
     h.clock.advance(1); // 再推 1ms → 缓存差值恰 = PROBE_CACHE_TTL_MS（严格 < 不含等值 → 照旧全量重探）
@@ -3233,7 +3194,7 @@ async function main(): Promise<void> {
     assert.equal(h.calls.length, 10, `恰 =TTL 未全量重探（等值应照旧全量——复用窗口做宽 = P2-2 边界回归），新增 ${h.calls.length - 5} 次`);
     assert.equal(
       (probeExpired.appliedOrder ?? []).join(','),
-      'bing-web,qq-transmart,sogou-web,youdao-web,alibaba-web',
+      'bing-web,volcengine-web,sogou-web,youdao-web,alibaba-web',
       '恰 =TTL 重探后 appliedOrder 未反映新结果',
     );
   });

@@ -63,8 +63,12 @@ check('config-manager defaults 含 skillAutoSync: false', configManager.includes
 check('config-manager 读路径归一化 skillAutoSync: config.skillAutoSync ?? false',
   /skillAutoSync:\s*config\.skillAutoSync\s*\?\?\s*false/.test(configManager));
 check('config-store defaultConfig 含 skillAutoSync: false', configStore.includes('skillAutoSync: false'));
+// round-004 G1 单源上移（J4 最小同步）：页面挂单源——等强度改钉「页面挂单源 + shared 清单含字段」。
+const pfArrRefresh = (read('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+  .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 check('ConfigPage PERSISTED_FIELDS 含 skillAutoSync（字段兼容存量保留，走既有自动保存链）',
-  /'skillOverrides',\s*'skillAutoSync',/.test(configPage));
+  configPage.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;')
+  && /'skillOverrides',\s*'skillAutoSync',/.test(pfArrRefresh));
 
 // ── ② index.ts triggerGlobalProbe 注入回调（P6 同步：无条件跳过自动重探——不再读开关，
 //    旧 config.json 残留 true 亦不触发；重探仅两条手动/按需通道） ──

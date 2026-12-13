@@ -7,6 +7,12 @@
 //      跨过 45% 起中央停止方块翻为高对比反色（--color-on-danger），阈值单源防实现漂移。
 //   ③ 中断钮提示文案：getAbortHintText——按住显示实时充能百分比（钳制 0~100 后四舍五入），
 //      静息显示「长按 1 秒充能中断」操作提示。
+// 点 P4（2026-12-01 五项增强）两件事（既有导出零触碰，P8 直接复用）：
+//   ④ 发送路由真值表单源 resolveComposerSendRoute——队列亮起时按「前台忙 / 后台子任务未结 /
+//      队列已有 pending 或 countdown」三条件任一成立入队，三者全假直发；队列未亮按常态路由
+//      （前台忙 steer、空闲直发）；无草稿 disabled；编辑态合法目标 edit_submit 优先。
+//   ⑤ 5 态槽位判定 resolveComposerSlotAction——'send-disabled'|'send-ready'|'steer'|'enqueue'|'abort'，
+//      供 ChatPage 派生 ChatInput title/steer-mode 等 UI 态（与路由同源防漂移）。
 
 /** 充能进度跨过该百分比（%）后中央停止方块翻反色（原型 .stop-btn.holding-mid 对齐值）。 */
 export const ABORT_CHARGE_MIDPOINT_PCT = 45;
@@ -55,11 +61,29 @@ export function formatModelTriggerDisplay(
 const ABORT_HINT_IDLE = '长按 1 秒充能中断';
 
 /**
- * 中断钮提示文案：按住中显示实时充能百分比（进度钳制 0~100 后四舍五入，异常值按 0 计），
- * 静息显示操作提示。
+ * 中断钮悬停 title（A4 裁决 R1，2026-12-05）：有活跃后台子任务时如实告知连带中止效果
+ * （底层 query.interrupt() 实测会一并中止运行中的后台子任务——不向用户隐瞒）。
+ * n === 0（无后台任务）保持原字面「长按 1 秒中断」零回归。
  */
-export function getAbortHintText(holding: boolean, progress: number): string {
-  if (!holding) return ABORT_HINT_IDLE;
+export function getAbortTitleText(backgroundTaskCount = 0): string {
+  const n = Number.isFinite(backgroundTaskCount) && backgroundTaskCount > 0 ? Math.floor(backgroundTaskCount) : 0;
+  return n > 0
+    ? `长按 1 秒中断（中止主回合将同时中止运行中的 ${n} 个后台子任务）`
+    : '长按 1 秒中断';
+}
+
+/**
+ * 中断钮提示文案（A4 裁决 R1 扩展第 3 参，缺省 0 与既有 2 参调用 100% 兼容）：
+ * - 按住中：实时充能百分比（原语义零变化，连带提示不覆盖按住态）；
+ * - 静息且有活跃后台子任务（n > 0）：诚实连带中止提示；
+ * - 静息且 n === 0：原操作提示逐字不变。
+ */
+export function getAbortHintText(holding: boolean, progress: number, backgroundTaskCount = 0): string {
+  if (!holding) {
+    const n = Number.isFinite(backgroundTaskCount) && backgroundTaskCount > 0 ? Math.floor(backgroundTaskCount) : 0;
+    if (n > 0) return `中止主回合将同时中止运行中的 ${n} 个后台子任务`;
+    return ABORT_HINT_IDLE;
+  }
   const clamped = Math.max(0, Math.min(100, Number.isFinite(progress) ? progress : 0));
   return `充能中断中… ${Math.round(clamped)}%`;
 }
@@ -161,4 +185,74 @@ export function formatModelSwitchedToast(input: ModelSwitchedToastInput): string
   const providerLabel = (input.nextProviderName ?? '').trim() || nextPid;
   if (!providerLabel) return null;
   return `模型已切换 为 ${providerLabel} / ${nextMid}`;
+}
+
+// ── P4（2026-12-01 五项增强）：发送路由真值表单源与 5 态槽位判定（纯函数，零副作用） ──
+
+/** 发送路由 5 态：禁用 / 直发 / 中途引导 / 入队 / 编辑提交。 */
+export type ComposerSendRoute = 'disabled' | 'direct_send' | 'steer' | 'enqueue' | 'edit_submit';
+
+/** 底栏主操作槽 5 态（P4 扩展 U2 4 态：steer 从 abort 中按路由拆出）。 */
+export type ComposerSlotAction = 'send-disabled' | 'send-ready' | 'steer' | 'enqueue' | 'abort';
+
+export interface ComposerSendRouteInput {
+  /** 队列总开关（设置页 queueEnabled）。 */
+  queueEnabled: boolean;
+  /** 输入区【队列】显式按钮亮起态（queueEnabled=false 时无论何值都按未亮算）。 */
+  queueToggleOn: boolean;
+  /** 主会话前台回合运行中（sending）。 */
+  foregroundRunning: boolean;
+  /** 存在运行中后台子任务（条件 b；主进程快照派生，渲染层不臆断）。 */
+  hasRunningBackgroundTasks: boolean;
+  /** 队列已有未暂停 pending 或 countdown 项（条件 c；状态未知时由调用方保守置 true）。 */
+  hasQueuedOrCountdownTasks: boolean;
+  /** 草稿是否有非空白文本。 */
+  hasDraftText: boolean;
+  /** 草稿是否有附件。 */
+  hasDraftAttachments: boolean;
+  /** 编辑重发态且目标消息合法（优先于一切路由）。 */
+  isEditingValidTarget?: boolean;
+}
+
+/**
+ * 发送路由真值表单源（P4，ChatPage handleSend 唯一分发依据）：
+ * - 无草稿（文本与附件皆空）→ disabled；
+ * - isEditingValidTarget → edit_submit（编辑提交优先于一切队列/引导路由）；
+ * - 队列亮（queueEnabled && queueToggleOn）：三条件（前台忙 / 后台子任务未结 /
+ *   队列已有 pending 或 countdown）任一成立 → enqueue，三者全假 → direct_send
+ *   （「上个任务已完整做完」时即便亮着也不入队干等——TC08）；
+ * - 队列未亮：前台忙 → steer（P5 中途引导），空闲 → direct_send（存在运行中后台子任务
+ *   但主会话空闲时同样直发——条件 b 不参与未亮分支，TC03）。
+ */
+export function resolveComposerSendRoute(input: ComposerSendRouteInput): ComposerSendRoute {
+  const hasDraft = input.hasDraftText || input.hasDraftAttachments;
+  if (!hasDraft) return 'disabled';
+  if (input.isEditingValidTarget) return 'edit_submit';
+  const effectiveQueueOn = input.queueEnabled && input.queueToggleOn;
+  if (effectiveQueueOn) {
+    const prevTaskIncomplete =
+      input.foregroundRunning ||
+      input.hasRunningBackgroundTasks ||
+      input.hasQueuedOrCountdownTasks;
+    return prevTaskIncomplete ? 'enqueue' : 'direct_send';
+  }
+  return input.foregroundRunning ? 'steer' : 'direct_send';
+}
+
+/**
+ * 底栏主操作槽 5 态判定（P4；路由同源派生防 UI 态与实际分流漂移）：
+ * - 编辑态合法目标：有草稿 send-ready（提交按钮），无草稿 send-disabled；
+ * - 非前台运行：无草稿 send-disabled；有草稿路由为 enqueue 时呈 enqueue，否则 send-ready；
+ * - 前台运行：无草稿 abort（中断钮原地接管）；有草稿按路由呈 enqueue 或 steer。
+ */
+export function resolveComposerSlotAction(input: ComposerSendRouteInput): ComposerSlotAction {
+  const hasDraft = input.hasDraftText || input.hasDraftAttachments;
+  if (input.isEditingValidTarget) return hasDraft ? 'send-ready' : 'send-disabled';
+  const route = resolveComposerSendRoute(input);
+  if (!input.foregroundRunning) {
+    if (!hasDraft) return 'send-disabled';
+    return route === 'enqueue' ? 'enqueue' : 'send-ready';
+  }
+  if (!hasDraft) return 'abort';
+  return route === 'enqueue' ? 'enqueue' : 'steer';
 }

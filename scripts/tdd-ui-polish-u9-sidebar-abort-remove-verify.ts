@@ -180,7 +180,10 @@ check('D1 use-hold-action.ts 内容级契约完好（1000ms 默认常量 + 指�
 check('D2 会话内 AbortHoldButton.vue 完好（useHoldAction 长按 + emit abort + ctl__btn--abort 模板）', () => {
   assert.ok(abortButton.includes("useHoldAction(() => emit('abort'))"), 'AbortHoldButton 缺长按中断接线');
   assert.ok(abortButton.includes('ctl__btn--abort'), 'AbortHoldButton 缺中断按钮模板');
-  assert.ok(abortButton.includes('title="长按 1 秒中断"'), 'AbortHoldButton 缺长按 title');
+  // A4（2026-12-05）裁决 R1 同步：title 改动态绑定 abortTitle computed（0 后台任务时输出与
+  // 原静态字面「长按 1 秒中断」逐字一致）——钉动态绑定形态 + computed 单源。
+  assert.ok(abortButton.includes(':title="abortTitle"'), 'AbortHoldButton 缺长按 title 动态绑定（:title="abortTitle"）');
+  assert.ok(abortButton.includes("const abortTitle = computed(() => getAbortTitleText("), 'AbortHoldButton 缺 abortTitle computed（getAbortTitleText 单源）');
 });
 check('D3 ChatPage.vue Esc 急停通道完好（onGlobalKeydown Escape 守卫 → void abort()）+ AbortHoldButton 挂载', () => {
   const fnIdx = chatPage.indexOf('function onGlobalKeydown(e: KeyboardEvent)');
@@ -190,7 +193,8 @@ check('D3 ChatPage.vue Esc 急停通道完好（onGlobalKeydown Escape 守卫 �
   assert.ok(body.includes('void abort()'), 'Esc 急停缺 abort 触发');
   // R3-H1（2026-12-01，round-002 R2-P1a）：M4 后挂载增 :session-key="activeSessionId"（ChatPage.vue:733），
   //   契约锚同步至现形态（照 tdd-u2 同款），保留 :sending/@abort 绑定断言。
-  assert.match(chatPage, /<AbortHoldButton :sending="showAbortControl" :session-key="activeSessionId" @abort="abort" \/>/, '会话内 AbortHoldButton 挂载漂移（须含 :session-key="activeSessionId"，M4 后台会话可中断）');
+  // A4（2026-12-05）裁决 R1：挂载再增 :background-task-count="store.activeBackgroundTaskCount"。
+  assert.match(chatPage, /<AbortHoldButton :sending="showAbortControl" :session-key="activeSessionId" :background-task-count="store\.activeBackgroundTaskCount" @abort="abort" \/>/, '会话内 AbortHoldButton 挂载漂移（须含 :session-key="activeSessionId" :background-task-count="store.activeBackgroundTaskCount"，M4 后台会话可中断 + A4 诚实提示）');
 });
 check('D4 preload abortChat IPC 通道完好（CHAT_ABORT 同通道，后台/活动会话中断共用底座）', () => {
   assert.match(preload, /abortChat: \(sessionId\) => ipcRenderer\.invoke\(IPC_CHANNELS\.CHAT_ABORT, sessionId\)/, 'preload abortChat 通道漂移');

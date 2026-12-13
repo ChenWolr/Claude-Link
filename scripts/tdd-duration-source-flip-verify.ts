@@ -165,11 +165,12 @@ check('P5-T7 持久化仍限成功 result（中断/错误不落库；内存脚�
   const assignIdx = front.indexOf('message.durationMs =');
   const gateIdx = front.indexOf('if (sid && isSuccessfulCliResult(event) && store.turnStartedAt[sid] != null) {');
   assert.ok(assignIdx > -1 && gateIdx > assignIdx, '内存脚注赋值必须先于持久化门控（中断/错误也写内存）');
-  // 后台失败路径：else 分支仅 markStopped（P2-3 footnoteOutcome），无持久化调用。
+  // 后台失败路径：else 分支仅 markStopped（P2-3 footnoteOutcome，A4 R3 升级为 isAbortedCliResult
+  // 分流——中断第三态显「已中断」），无持久化调用。
   const elseIdx = bgResult.indexOf('} else {');
   const brkIdx = bgResult.indexOf('break;', elseIdx);
   const elseBody = bgResult.slice(elseIdx, brkIdx > -1 ? brkIdx : undefined);
-  assert.ok(elseBody.includes("markStopped(sid, { footnoteOutcome: 'error' })"), '后台失败路径形态变化');
+  assert.ok(elseBody.includes("markStopped(sid, { footnoteOutcome: isAbortedCliResult(event) ? 'interrupted' : 'error' })"), '后台失败路径形态变化（A4 R3 分流形态）');
   assert.ok(!elseBody.includes('recordTurnMeta') && !elseBody.includes('setLastTurnMeta'), '失败回合落库（P2-1 被破坏）');
   // 后台 error/aborted case：同样零持久化（仅 markStopped 分流脚注）。
   const bgErrorCase = bg.slice(errorCase);

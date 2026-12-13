@@ -6,9 +6,11 @@
 //
 // 覆盖形态（出卷隔离约定）：
 //   A 组 = resolveComposerPrimaryAction 4 态纯函数 Node 行为直测（U2-TC8/TC9/TC10/TC13 全量
-//          边界 + shouldShowAbortControl 8 态真值表委托 + 16 态全组合单值性/一致性性质检查）。
+//          边界 + shouldShowAbortControl 8 态真值表委托 + 16 态全组合单值性/一致性性质检查；
+//          shared 导出保留供 P8/既有卷复用——ChatPage 消费面已于 R1-P1-10 切至 5 态单源）。
 //   B 组 = AbortHoldButton.vue（新组件）/ SessionToolbar.vue（移除中断钮）/ ChatInput.vue
-//          （34×34 单槽位 + enqueueMode）/ ChatPage.vue（primaryAction 接线）的结构契约
+//          （34×34 单槽位 + enqueueMode）/ ChatPage.vue（slotAction 5 态接线——R1-P1-10
+//          最小同步，断言零放松）的结构契约
 //          （U2-TC1~TC7/TC11/TC12/TC14/TC15 的结构侧）。
 //   U2-TC1~TC7/TC11~TC15 的真窗 CDP 行为半由收口点 scripts/cdp-ui-polish-8items-e2e.mjs
 //   U2 段统一覆盖（本点不执行任何 CDP E2E）。
@@ -238,31 +240,40 @@ await check('U2-TC4 ChatInput 新增可选 enqueueMode prop + title 按 enqueueM
   assert.ok(/:title="enqueueMode \?/.test(ci), 'title 未按 enqueueMode 三元切换');
 });
 
-await check('U2-TC2/TC3/TC4 ChatPage 接线：primaryAction 4 输入 + showAbortControl + :hide-send/:enqueue-mode + #footer-right 挂 AbortHoldButton', async () => {
+await check('U2-TC2/TC3/TC4 ChatPage 接线：slotAction 5 输入（R1-P1-10 单一真相源同步）+ showAbortControl + :hide-send/:enqueue-mode + #footer-right 挂 AbortHoldButton', async () => {
   assert.ok(cp, 'ChatPage.vue 不存在');
   assert.ok(cp.includes("from '../components/chat/AbortHoldButton.vue'"), 'ChatPage 未导入 AbortHoldButton');
-  assert.ok(cp.includes('resolveComposerPrimaryAction'), 'ChatPage 未导入 resolveComposerPrimaryAction');
+  // R1-P1-10（2026-12-03 round1 评审）最小同步（计划 §6.2 #9，断言零放松）：ChatPage 槽位
+  // 单一真相源由旧 4 态 primaryAction 切至 5 态 resolveComposerSlotAction——输入面在原 4 输入
+  //（sending/queueEnabled/draftText.trim/draftAttachments.length）上加 isEditingValidTarget
+  //（编辑态提交槽优先），单槽双真相源（primaryAction+slotAction 并存）必红。
+  assert.ok(cp.includes('resolveComposerSlotAction'), 'ChatPage 未导入 resolveComposerSlotAction（5 态槽位单源缺失）');
+  assert.ok(!/const primaryAction = computed/.test(cp) && !cp.includes('resolveComposerPrimaryAction'), 'ChatPage 仍消费旧 4 态 primaryAction（单槽双真相源并存）');
   assert.ok(
-    /const primaryAction = computed\(\(\) => resolveComposerPrimaryAction\(\{[\s\S]{0,220}?sending: sending\.value[\s\S]{0,220}?queueEnabled: queueEnabled\.value[\s\S]{0,220}?draftText\.value\.trim\(\)\.length > 0[\s\S]{0,220}?draftAttachments\.value\.length > 0[\s\S]{0,220}?\}\)\);/.test(cp),
-    'primaryAction computed 未按 4 输入（sending/queueEnabled/draftText.trim/draftAttachments.length）接线',
+    /const slotAction = computed\(\(\) => resolveComposerSlotAction\(\{[\s\S]{0,320}?queueEnabled: queueEnabled\.value[\s\S]{0,320}?foregroundRunning: sending\.value[\s\S]{0,320}?draftText\.value\.trim\(\)\.length > 0[\s\S]{0,320}?draftAttachments\.value\.length > 0[\s\S]{0,320}?isEditingValidTarget: Boolean\(activeEdit\.value && !activeEdit\.value\.invalid\)[\s\S]{0,320}?\}\)\);/.test(cp),
+    'slotAction computed 未按 5 输入（queueEnabled/foregroundRunning/draftText.trim/draftAttachments.length/isEditingValidTarget）接线',
   );
-  assert.ok(/const showAbortControl = computed\(\(\) => primaryAction\.value === 'abort'\);/.test(cp), 'showAbortControl 未由 primaryAction === \'abort\' 派生');
+  assert.ok(/const showAbortControl = computed\(\(\) => slotAction\.value === 'abort'\);/.test(cp), "showAbortControl 未由 slotAction === 'abort' 派生（中断钮/发送钮真相源分叉）");
   assert.ok(/:hide-send="showAbortControl"/.test(cp), 'ChatPage 未传 :hide-send="showAbortControl"');
-  assert.ok(/:enqueue-mode="primaryAction === 'enqueue'"/.test(cp), 'ChatPage 未传 :enqueue-mode="primaryAction === \'enqueue\'"');
+  assert.ok(/:enqueue-mode="slotAction === 'enqueue'"/.test(cp), "ChatPage 未传 :enqueue-mode=\"slotAction === 'enqueue'\"");
+  assert.ok(/:steer-mode="slotAction === 'steer'"/.test(cp), "ChatPage 未传 :steer-mode=\"slotAction === 'steer'\"（5 态槽位 steer 面缺失）");
   const frAt = cp.indexOf('<template #footer-right>');
   assert.ok(frAt > -1, 'ChatPage 缺 #footer-right 插槽');
   const frSeg = cp.slice(frAt, cp.indexOf('</template>', frAt));
-  assert.ok(/<AbortHoldButton :sending="showAbortControl" :session-key="activeSessionId" @abort="abort" \/>/.test(frSeg), '#footer-right 未挂 <AbortHoldButton :sending="showAbortControl" :session-key="activeSessionId" @abort="abort" />');
+  // A4（2026-12-05 裁决 R1 同步）：挂载增 :background-task-count（诚实连带中止提示数据源）。
+  assert.ok(/<AbortHoldButton :sending="showAbortControl" :session-key="activeSessionId" :background-task-count="store\.activeBackgroundTaskCount" @abort="abort" \/>/.test(frSeg), '#footer-right 未挂 <AbortHoldButton :sending="showAbortControl" :session-key="activeSessionId" @abort="abort" />');
 });
 
-await check('U2-TC2/TC3 SessionToolbar 移除中断钮：abort 逻辑/模板/CSS/emit 零残留，sending prop 与 2 处 :disabled="sending" 保留', async () => {
+await check('U2-TC2/TC3 SessionToolbar 移除中断钮：abort 逻辑/模板/CSS/emit 零残留，sending prop 与 ContextButton :disabled="sending" 保留（P4 同步：附件钮解锁后恰 1 处）', async () => {
   assert.ok(st, 'SessionToolbar.vue 不存在');
   for (const gone of ['ctl__btn--abort', 'useHoldAction', 'getAbortHintText', 'isAbortChargeMidpoint', 'ctl__abort-fill', 'ctl__abort-icon', 'ctl__abort-hint', 'abort: [];']) {
     assert.ok(!st.includes(gone), `SessionToolbar 残留中断钮痕迹「${gone}」（U2 未删净）`);
   }
   assert.ok(!st.includes("emit('abort')"), 'SessionToolbar 残留 emit(\'abort\') 调用');
-  assert.ok(/sending\?: boolean;/.test(st), 'SessionToolbar sending prop 丢失（附件钮/ContextButton 禁用依赖）');
-  assert.equal((st.match(/:disabled="sending"/g) ?? []).length, 2, 'sending 禁用数被动（应为恰 2 处：附件/上下文）');
+  assert.ok(/sending\?: boolean;/.test(st), 'SessionToolbar sending prop 丢失（ContextButton 禁用依赖）');
+  // P4（2026-12-01 五项增强）最小同步：附件钮解除 sending 锁（运行中带图引导/带附件入队），
+  // sending 禁用计数 2 → 1（仅 ContextButton 保留）。
+  assert.equal((st.match(/:disabled="sending"/g) ?? []).length, 1, 'sending 禁用数被动（P4 附件钮解锁后应为恰 1 处：上下文）');
   assert.ok(st.includes('@compress="emit(\'compress\')"') || st.includes("emit('compress')"), 'compress emit 丢失');
   assert.ok(st.includes("emit('addAttachment')"), 'addAttachment emit 丢失');
 });
@@ -276,13 +287,21 @@ await check('U2-TC2 ChatPage footer-left SessionToolbar 不再带 @abort（中�
 });
 
 // ── U2-TC2/TC6/TC11 AbortHoldButton 迁移完整性 ──
+// A4（2026-12-05 裁决 R1）：getAbortTitleText 行为断言（0=原字面；2=含连带中止提示）。
+await check('A4-R1 getAbortTitleText 两档输出：getAbortTitleText(0) === 长按 1 秒中断 / getAbortTitleText(2) 含连带中止提示', async () => {
+  const ui = await import('../src/shared/composer-ui');
+  assert.equal(ui.getAbortTitleText(0), '长按 1 秒中断');
+  assert.equal(ui.getAbortTitleText(2), '长按 1 秒中断（中止主回合将同时中止运行中的 2 个后台子任务）');
+});
+
 await check('U2-TC2 AbortHoldButton 独立组件形态：props.sending 默认 false + emits abort + useHoldAction/abortHint 迁入', async () => {
   assert.ok(ab, 'src/renderer/components/chat/AbortHoldButton.vue 不存在（新组件未建）');
   assert.ok(/sending\?: boolean;/.test(ab), 'props 缺可选 sending');
-  assert.ok(/withDefaults\(defineProps<\{[\s\S]*?sending\?: boolean;[\s\S]*?\}\>\(\), \{ sending: false \}\)/.test(ab), 'props 缺 withDefaults 默认 sending: false');
+  assert.ok(/withDefaults\(defineProps<\{[\s\S]*?sending\?: boolean;[\s\S]*?\}\>\(\), \{ sending: false, backgroundTaskCount: 0 \}\)/.test(ab), 'props 缺 withDefaults 默认 sending: false（A4 增 backgroundTaskCount: 0 形态）');
   assert.ok(/abort: \[\];/.test(ab), 'emits 缺 abort: []');
   assert.ok(ab.includes("useHoldAction(() => emit('abort'))"), '缺 useHoldAction(() => emit(\'abort\')) 迁入');
-  assert.ok(/abortHint = computed\(\(\) => getAbortHintText\(abortHolding\.value, abortHoldProgress\.value\)\)/.test(ab), 'abortHint computed 迁入形态漂移');
+  // A4（2026-12-05 裁决 R1 同步）：abortHint 增第 3 参 backgroundTaskCount（n>0 静息显连带中止提示）。
+  assert.ok(/abortHint = computed\(\(\) => getAbortHintText\(abortHolding\.value, abortHoldProgress\.value, props\.backgroundTaskCount\)\)/.test(ab), 'abortHint computed 迁入形态漂移（A4 R1 三参形态）');
   assert.ok(ab.includes('<style scoped>'), 'AbortHoldButton 缺独立 <style scoped>（防裸 button 选择器污染 ChatInput）');
 });
 
@@ -303,8 +322,9 @@ await check('U2-TC6 中断钮 9 件套绑定 + title/aria + 充能层/图标/提
   ]) {
     assert.ok(ab.includes(binding), `中断钮缺绑定 ${binding}`);
   }
-  assert.ok(ab.includes('title="长按 1 秒中断"'), '缺 title="长按 1 秒中断"');
-  assert.ok(ab.includes('aria-label="长按 1 秒中断回复"'), '缺 aria-label="长按 1 秒中断回复"');
+  // A4（2026-12-05 裁决 R1 同步）：title/aria 动态绑定（0 后台任务时 getAbortTitleText(0) 与原字面逐字一致）。
+  assert.ok(ab.includes(':title="abortTitle"'), '缺 :title="abortTitle" 动态绑定（A4 R1）');
+  assert.ok(ab.includes(':aria-label="abortAriaLabel"'), '缺 :aria-label="abortAriaLabel" 动态绑定（A4 R1）');
   assert.ok(/width: `\$\{abortHoldProgress\}%`/.test(ab), '充能层宽度未绑定 abortHoldProgress');
   assert.ok(tpl.includes('ctl__abort-icon'), '缺中央停止方块图标 span');
   assert.ok(tpl.includes('ctl__abort-hint'), '缺充能提示 span');
@@ -373,7 +393,7 @@ await check('M4 跨 running 会话切换清零：sessionKey 可选 prop + sessio
     'AbortHoldButton 缺 sessionKey 变更即清零 watch（跨 running 会话长按计时穿越回归）',
   );
   assert.ok(
-    /<AbortHoldButton :sending="showAbortControl" :session-key="activeSessionId" @abort="abort" \/>/.test(cp),
+    /<AbortHoldButton :sending="showAbortControl" :session-key="activeSessionId" :background-task-count="store\.activeBackgroundTaskCount" @abort="abort" \/>/.test(cp),
     'ChatPage 未向 AbortHoldButton 传 :session-key="activeSessionId"（切会话清零通道断链）',
   );
 });

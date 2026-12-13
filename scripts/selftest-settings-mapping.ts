@@ -19,7 +19,10 @@ import {
   resolveConfiguredDefaultModel,
   peekEnvValue,
 } from '../src/shared/settings-parser';
-import { extractContextTokens, detectCompaction, type CliUsage } from '../src/shared/context-usage';
+import { extractContextTokens, detectCompaction } from '../src/shared/context-usage';
+// P3-07（round-001 配置基建域）：CliUsage 定义正主在 src/shared/types/cli.ts（context-usage
+// 仅内部 import 未再导出）；改从实际导出模块类型导入，消除 TS2459（类型门禁编译面补收后暴露）。
+import type { CliUsage } from '../src/shared/types/cli';
 import { lookupProviderModelContextWindow, DEFAULT_CONTEXT_WINDOW } from '../src/shared/model-context-windows';
 import { migrateLegacyContextWindowOverrides } from '../src/shared/provider-library';
 import { normalizeDbTime } from '../src/shared/time';
@@ -353,8 +356,15 @@ console.log('\n=== 25) v3 中断收口守卫（旧任务中断函数已删，中
   const tq = readRel('src/main/modules/task-queue-engine.ts');
   check('abortHalt 以 running/活动进程双判据守卫（空闲误按不熔断）',
     /export function abortHalt[\s\S]{0,600}?getActiveProcess\(sessionId\)/.test(tq));
-  check('noteTurnOutcome 以 running 为幂等闸（重复/迟到 result no-op）',
-    /export function noteTurnOutcome[\s\S]{0,600}?status !== 'running'/.test(tq));
+  // M-5（round-001 备忘 5）：注释掉真实闸行时旧整源正则照样命中（假绿）。改为先截取
+  // noteTurnOutcome 函数体、剥掉 // 与 /* */ 注释再匹配——注释中的「gate」不再算在场；
+  // 注释措辞也收敛到实际断言（只钉 running 幂等闸，不宣称「验证 deferredSettlements 不绕过闸」）。
+  const noteFn = (tq.match(/export function noteTurnOutcome\([\s\S]*?\n\}/)?.[0] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  check('noteTurnOutcome 以 running 为幂等闸（重复/迟到 result no-op；剥注释后定位）',
+    noteFn.length > 0 &&
+    /if \(state && state\.currentTaskId\) \{[\s\S]*?if \(!state \|\| state\.status !== 'running'\) return;/.test(noteFn) &&
+    noteFn.includes('deferredSettlements.set'));
 }
 
 console.log('\n=== 26) Review 修复：中断标记按 query 实例、abort 跨回合串扰 ===');
@@ -456,8 +466,11 @@ console.log('\n=== 27) 过程分组计划契约：类型/DB/透传/分组/子Age
   // B4 渲染落库（力度②：message 为唯一真相，全量即时落库，多段正文原位，模型无关）
   check('use-chat 力度②：全量落库 + turnHad 兜底去重',
     uc.includes('handleMessagePartsFull') && uc.includes('turnHadText') && uc.includes('turnHadThinking') && uc.includes('turnHadToolUse'));
+  // A4（2026-12-05）：MessageList 流式去重起算改 computeStreamDedupStartIndex（真实 user 与
+  // system:task_notification 唤醒触发头处均切界）——turnStartIndex 契约标识随之同步（turnIds
+  // 聚合语义不变：发送中隐藏本回合已落库 text/thinking）。
   check('MessageList turn-boundary 去重（发送中隐藏本回合 text/thinking）',
-    ml.includes('turnIds') && ml.includes('turnStartIndex'));
+    ml.includes('turnIds') && ml.includes('computeStreamDedupStartIndex'));
 
   // B8 清理：无诊断日志残留
   check('无 claude-link-debug.log / [diag 诊断残留',
@@ -603,7 +616,8 @@ console.log('\n=== 30) 三问题修复：会话切换隔离 / 行间距 / 执行
   check('ContextButton 含 disabled prop', cb.includes('disabled') && cb.includes('defineProps'));
   check('ProviderModelSelector 含 disabled prop', ms.includes('disabled') && ms.includes('defineProps'));
   check('SessionToolbar ContextButton :disabled', st.includes('ContextButton :disabled="sending"'));
-  check('SessionToolbar 工作空间 button :disabled', /ctl__btn[\s\S]{0,120}:disabled="sending"/.test(st));
+  // P4（2026-12-01 五项增强）：附件钮解锁 sending 锁（运行中带附件引导/入队），改锁桥接只读。
+  check('SessionToolbar 工作空间 button :disabled', /ctl__btn[\s\S]{0,120}:disabled="toolbarBridgeLocked"/.test(st));
   // 批次三（2026-09-03 midrun-settings-unlock）：模型选择器生成中放开 sending 禁用
   // （下一条消息起生效），同批次二 #3 权限按钮先例，改为反向契约：不得再挂 :disabled="sending"。
   // W6 收口最小同步（U3b 2026-11-30）：使用点接线升级为 @model-switched 透传（轻提示上抛），
@@ -806,7 +820,7 @@ console.log('\n=== 34) 进度状态层（C）：tool_progress / task_* / compact
   check('session-store 含 setToolProgress/clearToolProgress/setCompacting', ss.includes('setToolProgress') && ss.includes('clearToolProgress') && ss.includes('setCompacting'));
   check('use-chat applyProgressEvent 接线', uc.includes('applyProgressEvent'));
   check('ToolCallBlock 显示耗时 ⏱', tcb.includes('elapsedSeconds') && tcb.includes('⏱'));
-  check('ToolCallBlock 主流程后台运行标注', tcb.includes('backgroundRunning') && tcb.includes('🔁后台'));
+  check('ToolCallBlock 主流程后台运行标注', tcb.includes('backgroundRunning') && tcb.includes('🔁 后台运行中'));
   check('ProcessGroup 传 elapsedSeconds', pg.includes('store.toolProgress') && pg.includes('elapsedSeconds'));
   check('TaskQueuePanel 后台任务 Tab', tqp.includes("rightTab === 'background'") && tqp.includes('backgroundTaskList'));
   check('TaskQueuePanel 子Agent 本回合过滤（util 纯逻辑 + 组件接线）',
@@ -856,6 +870,7 @@ console.log('\n=== 36) 实时计时器 + 子 Agent 折叠（问题 1/2/6/7）===
   check('subagent-groups 含 startMs / frozenSeconds', sg.includes('startMs') && sg.includes('frozenSeconds'));
   check('TaskQueuePanel 实时计时 + 运行中可折叠', tqp.includes('subAgentDurationText') && tqp.includes('collapsedGroups'));
   check('ProcessGroup 不再硬编码 ℹ️ 系统提示', pg.includes('ℹ️') === false);
+  check('MessageList 挂载 ProcessGroup（子Agent 实时计时由该组件消费）', ml.includes('<ProcessGroup') && ml.includes('ProcessGroup'));
   check('TaskQueuePanel 子Agent body 不再重复显示耗时', !tqp.includes('耗时：{{ subAgentDurationText(g) }}'));
 }
 
@@ -1128,7 +1143,12 @@ console.log('\n=== 38) 卡死看门狗契约（stall-watchdog：检测/双区/�
   check('sdk-backend 读 CLAUDE_LINK_STALL_TOOL_HARD_MS', sb.includes('CLAUDE_LINK_STALL_TOOL_HARD_MS'));
   check('sdk-backend 不读 CLAUDE_LINK_MAX_API_RETRIES', !sb.includes('CLAUDE_LINK_MAX_API_RETRIES'));
   check('sdk-backend toolHardAbortMs 接入 STALL_THRESHOLDS', sb.includes('toolHardAbortMs'));
-  check('sdk-backend aborting entry 不算 active', sb.includes('state: \'pending\' | \'running\' | \'aborting\' | \'finished\'') && sb.includes('isEntryActive') && sb.includes("entry.state !== 'aborting'"));
+  // P5 最小同步（2026-12-01 五项增强）：state 扩为五值（+background_waiting）——aborting 与
+  // background_waiting 都不算 active（isEntryActive 收窄为 pending/running 白名单 + !killed）。
+  check('sdk-backend aborting/background_waiting entry 不算 active（P5 五值状态机）',
+    sb.includes("state: 'pending' | 'running' | 'background_waiting' | 'aborting' | 'finished'") &&
+    sb.includes('isEntryActive') &&
+    sb.includes("(entry.state === 'pending' || entry.state === 'running')"));
   check('sdk-backend 使用子 Agent tool_use 判断', sb.includes('isSubAgentToolUse(part)'));
   check('process-kind 暴露 isSubAgentToolUse', pk.includes('export function isSubAgentToolUse'));
   check('session-store 含 stalledInfo + activeStalledInfo', ss.includes('stalledInfo') && ss.includes('activeStalledInfo'));
@@ -1820,7 +1840,13 @@ console.log('\n=== 49) 思考强度 UI 层：ThinkingLevelSelector + session-sto
   check('SessionToolbar 挂载 <ThinkingLevelSelector', toolbar.includes('<ThinkingLevelSelector'));
 
   // ConfigPage 全局默认选择器（Task 2）
-  check('ConfigPage PERSISTED_FIELDS 含 defaultThinkingLevel', configPage.includes("'defaultThinkingLevel'"));
+  // round-004 G1 单源上移（J4 最小同步）：字段清单迁往 src/shared/config-editable-fields.ts，
+  // 页面挂单源 CONFIG_PERSISTED_FIELDS——等强度改钉 shared 清单含该字段 + 页面挂单源。
+  const sharedEditableFields = readRel('src/shared/config-editable-fields.ts');
+  // G1 续作：断言只认去注释后的真实数组块内容——字段仅留在注释或模块其他位置不算在场。
+  const pfArr = (sharedEditableFields.match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  check('ConfigPage PERSISTED_FIELDS 含 defaultThinkingLevel', configPage.includes('CONFIG_PERSISTED_FIELDS') && pfArr.includes("'defaultThinkingLevel'"));
   check('ConfigPage 有 handleThinkingLevelChange', configPage.includes('handleThinkingLevelChange'));
   check('ConfigPage 行为 tab 有默认思考强度选择器', configPage.includes('默认思考强度'));
 }
@@ -1989,7 +2015,11 @@ console.log('\n=== 53) 权限模式全局默认 + 会话覆盖链路（permissio
   // UI 层：ConfigPage 全局默认选择器 + SessionToolbar 跟随全局默认(null) 选项。
   const configPage = readRel('src/renderer/pages/ConfigPage.vue');
   const toolbar = readRel('src/renderer/components/chat/SessionToolbar.vue');
-  check('ConfigPage PERSISTED_FIELDS 含 permissionMode', configPage.includes("'permissionMode'"));
+  // round-004 G1 单源上移（J4 最小同步）：同上，等强度改钉 shared 清单。
+  const sharedEditableFields2 = readRel('src/shared/config-editable-fields.ts');
+  const pfArr2 = (sharedEditableFields2.match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  check('ConfigPage PERSISTED_FIELDS 含 permissionMode', configPage.includes('CONFIG_PERSISTED_FIELDS') && pfArr2.includes("'permissionMode'"));
   check('ConfigPage 有 handlePermissionModeChange', configPage.includes('handlePermissionModeChange'));
   check('ConfigPage 行为 tab 有默认权限选择器', configPage.includes('默认权限'));
   check('SessionToolbar 权限选项含跟随全局默认(null)', toolbar.includes("value: null") && toolbar.includes('跟随全局默认'));
@@ -2097,9 +2127,15 @@ console.log('\n=== 权限弹窗与 400 遗留修复（批次一）结构契约 =
   const sessionStore = readRel('src/renderer/stores/session-store.ts');
   const taskStore = readRel('src/renderer/stores/task-store.ts');
 
-  check('toStreamingPrompt 包装器（yield 后挂起 + settle 收口 + 可重复迭代）',
+  // P5 最小同步（2026-12-01 五项增强）：toStreamingPrompt 升级为单生命周期可 push 控制器
+  //（initialMessages 预收集 + queue FIFO + waiter 挂起；settle 置 settled + 唤醒；push settled 返 false）
+  // ——「await done; / settle: () =>」旧内部形态被 push 控制器取代，钉面升级（行为契约不变：
+  // yield 完用户消息后保持挂起 + settle 收口 + 可重复迭代，另增 push 注入面）。
+  check('toStreamingPrompt 控制器（initialMessages 预收集 + queue FIFO + push/settle/settled）',
     sdkBackend.includes('export function toStreamingPrompt') &&
-    sdkBackend.includes('await done;') &&
+    sdkBackend.includes('initialMessages') &&
+    sdkBackend.includes('queue.push(msg)') &&
+    sdkBackend.includes('push: (msg: SDKUserMessage): boolean') &&
     sdkBackend.includes('settle: () =>'));
   check('runQuery 三处 startSdkQuery 均传 streaming iterable（迁移接线）',
     (sdkBackend.match(/startSdkQuery\(streamingPrompt\.iterable, sdkOptions\)/g) ?? []).length === 3);
@@ -2116,12 +2152,13 @@ console.log('\n=== 权限弹窗与 400 遗留修复（批次一）结构契约 =
   check('SessionEntry 挂 streamingPrompt 句柄 + markEntryAborting settle',
     sdkBackend.includes('streamingPrompt: StreamingPromptHandle | null;') &&
     /markEntryAborting[\s\S]{0,200}?entry\.streamingPrompt\?\.settle\(\);/.test(sdkBackend));
-  // UI13-P7 连带改钉：user 中断改两段式优雅窗（interrupt ≤1500ms，watchdog/upstream_fatal/queue 仍 5000ms），
+  // UI13-P7 连带改钉：user 中断改两段式优雅窗（interrupt ≤4500ms，watchdog/upstream_fatal/queue 仍 5000ms），
   // 旧字面 `Date.now() + 5000` 被 graceMs 形态取代——断言语义升级为「有界优雅窗」双常量钉。
-  check('两段式 killProcess：watchdog/upstream_fatal/queue 先 interrupt、有界优雅窗（user 1500ms / 其余 5000ms）、记账延迟到优雅窗口后',
+  // P6（2026-12-01 五项增强，裁决 D-05①）最小同步：user 优雅窗 1500 → 4500。
+  check('两段式 killProcess：watchdog/upstream_fatal/queue 先 interrupt、有界优雅窗（user 4500ms / 其余 5000ms）、记账延迟到优雅窗口后',
     sdkBackend.includes("reason === 'watchdog' || reason === 'upstream_fatal' || reason === 'queue'") &&
     /query\.interrupt\(\)[\s\S]{0,900}?finishKill\(\)/.test(sdkBackend) &&
-    /const graceMs = reason === 'user' \? 1500 : 5000;/.test(sdkBackend) &&
+    /const graceMs = reason === 'user' \? 4500 : 5000;/.test(sdkBackend) &&
     /const deadline = Date\.now\(\) \+ graceMs;/.test(sdkBackend) &&
     sdkBackend.includes('const finishKill = () => {'));
   check('权限中途切换：CHAT_SET_PERMISSION_MODE 通道 + 主进程解析有效档',

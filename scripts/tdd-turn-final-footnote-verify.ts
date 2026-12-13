@@ -367,17 +367,28 @@ check('F1-7(3) 源钉·两 turn_ended 分支 running 守卫之后收口段各有
 });
 check("F1-7(4) 源钉·error 调用面显式 footnoteOutcome:'error'（四处）（P2 裁决：DB 回落块移除后原归属校验随之死亡代码化，一并删除）", () => {
   // 前台失败 result / 前台 error 两处（activeSession 形态）+ 后台失败 result / 后台 error+aborted 两处（sid 形态）。
+  // A4（2026-12-05）裁决 R3 同步：失败 result 两处升级为 isAbortedCliResult 分流——
+  // error_during_execution（用户中断第三态 result）显「已中断」绝不误闪「失败」（单源 isAbortedCliResult）；
+  // 纯 error 分支字面保持 'error' 不变。本钉改锁新形态：两处 R3 分流 + 两处 'error' 恰各就位。
   assert.equal(
-    useChat.split("store.markStopped(store.activeSession.id, { footnoteOutcome: 'error' })").length - 1, 2,
-    '前台 error 调用面（失败 result/error 分支）footnoteOutcome:\'error\' 应恰 2 处',
+    useChat.split("store.markStopped(store.activeSession.id, { footnoteOutcome: isAbortedCliResult(event) ? 'interrupted' : 'error' })").length - 1, 1,
+    '前台失败 result 分支缺 R3 isAbortedCliResult 分流（interrupted/error 单源判定）',
   );
-  assert.ok(
-    useChat.includes("store.markStopped(sid, { footnoteOutcome: 'error' })"),
-    '后台失败 result 分支缺 footnoteOutcome:\'error\'',
+  assert.equal(
+    useChat.split("store.markStopped(store.activeSession.id, { footnoteOutcome: 'error' })").length - 1, 1,
+    '前台 error 调用面（error 分支）footnoteOutcome:\'error\' 应恰 1 处',
+  );
+  assert.equal(
+    useChat.split("store.markStopped(sid, { footnoteOutcome: isAbortedCliResult(event) ? 'interrupted' : 'error' })").length - 1, 1,
+    '后台失败 result 分支缺 R3 isAbortedCliResult 分流',
   );
   assert.ok(
     useChat.includes("store.markStopped(sid, { footnoteOutcome: event.type === 'error' ? 'error' : 'interrupted' })"),
     '后台 error/aborted 分支缺按事件类型分流 footnoteOutcome',
+  );
+  assert.ok(
+    useChat.includes("store.markStopped(store.activeSession.id, { footnoteOutcome: isAbortedCliResult(event) ? 'interrupted' : 'error' })"),
+    '前台 R3 分流形态漂移',
   );
   // P2 移除面备案：原「MessageList DB 回落归属校验（network_interrupted 常红态在回落读取之前拦下，
   // 不回落显上一成功回合成功句）」随 DB lastTurn* 回落块整体删除而死亡代码化——回落不存在即无

@@ -24,6 +24,9 @@ const props = defineProps<{
   // U2（2026-11-30）：队列运行中草稿非空（primaryAction === 'enqueue'）时为 true——
   // 发送钮 title 切「加入队列（Enter）」提示（点击/Enter 提交入队，语义随主进程路由）。
   enqueueMode?: boolean;
+  // P4（2026-12-01 五项增强）：队列未亮且前台运行中（路由 steer）时为 true——发送钮 title
+  // 切「中途引导（Enter）」提示（P5 CHAT_STEER 通道语义；enqueueMode 优先）。
+  steerMode?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -303,7 +306,17 @@ function insertTextAtSelection(text: string): void {
   });
 }
 
-defineExpose({ insertTextAtSelection });
+// P7 复用面（P4 defineExpose 扩展）：把焦点交回 textarea（如编辑条「取消编辑」后回焦）。
+// 聚焦后把光标钉在文末（与 selectSlashCommand/insertTextAtSelection 同一收尾形态）。
+function focus(): void {
+  const ta = textareaRef.value;
+  if (!ta) return;
+  ta.focus();
+  const pos = ta.value.length;
+  ta.setSelectionRange(pos, pos);
+}
+
+defineExpose({ insertTextAtSelection, focus });
 
 function handleClickOutside(event: MouseEvent) {
   if (showSlashMenu.value && wrapperRef.value && !wrapperRef.value.contains(event.target as Node)) {
@@ -410,7 +423,8 @@ onUnmounted(() => {
              c-send 1:1）；「发送」语义由 aria-label/title 承载（圆形钮不放文本节点）；
              testid/:disabled 表达式/@click 逐字保留（CDP 8 处依赖 testid；regression-tests.ts
              disabled 正则钉同源）。v-show 隐藏不卸载（保 DOM 结构稳定，中断钮同位接管）。
-             U2：title 按 enqueueMode 切「加入队列/发送」（Enter 提交语义提示）。 -->
+             U2：title 按 enqueueMode 切「加入队列/发送」（Enter 提交语义提示）。
+             P4：title 三态分流——enqueueMode → 入队、steerMode → 中途引导、默认 → 发送。 -->
         <button
           type="button"
           data-testid="chat-send-button"
@@ -418,7 +432,7 @@ onUnmounted(() => {
           v-show="!hideSend"
           :disabled="disabled || (!modelValue.trim() && !hasAttachments)"
           aria-label="发送"
-          :title="enqueueMode ? '加入队列（Enter）；Shift+Enter 换行' : '发送（Enter）；Shift+Enter 换行'"
+          :title="enqueueMode ? '加入队列（Enter）；Shift+Enter 换行' : steerMode ? '中途引导（Enter）；Shift+Enter 换行' : '发送（Enter）；Shift+Enter 换行'"
           @click="submit"
         >
           <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true">

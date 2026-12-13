@@ -473,6 +473,14 @@ check('C3-1 中止态分支：use && !result 门控 +「✗ 已中断」文案 +
   ].map((piece) => tcbStatus.indexOf(piece));
   assert.ok(chain.every((i) => i > 0), '状态链分支字面缺失');
   assert.ok(chain.every((v, i) => i === 0 || v > (chain[i - 1] ?? 0)), '状态链分支顺序漂移（running 两分支必须在前——脉冲优先，中止态在其后才可达）');
+  // A4（2026-12-05）：新增 stopped/failed 真实终态分支位于 backgroundRunning 之后、
+  // result.isError 之前（既有 6 分支相对顺序零变动——链序钉扩展）。
+  const bgIdxA4 = chain[3];
+  const failIdxA4 = chain[4];
+  const stoppedIdxA4 = tcbStatus.indexOf("backgroundOutcome?.status === 'stopped'");
+  const failedIdxA4 = tcbStatus.indexOf("backgroundOutcome?.status === 'failed'");
+  assert.ok(stoppedIdxA4 > bgIdxA4 && stoppedIdxA4 < failIdxA4, 'stopped 终态分支须在 backgroundRunning 之后、fail 之前（A4 链序扩展）');
+  assert.ok(failedIdxA4 > bgIdxA4 && failedIdxA4 < failIdxA4, 'failed 终态分支须在 backgroundRunning 之后、fail 之前（A4 链序扩展）');
   const interrupt = ruleBlock(tcbSty, '\\.tool-row__interrupt');
   assert.ok(interrupt.includes('color: var(--color-fail-strong)'), '中止态未走 fail 语义色 token（运行蓝=假运行观感延续）');
   assert.strictEqual(hexToRgb('#8B3A3A'), 'rgb(139, 58, 58)');
@@ -501,8 +509,15 @@ check('C3-3 保全完成/失败态：✓ done 分支 + ✗ fail 分支字面与�
 // 互斥论证（impl §3.2）：backgroundRunning 来自 activeBackgroundTasks 反查（ProcessGroup
 // L33-39），后台任务的 tool_result 已回 → result 非空 → 中止分支条件 use && !result 恒假，
 // 后台分支不会被中止态吞掉；分支位次（中止之后）归 C3-1 链序断言统一钉。
-check('C3-4 后台态不吞：🔁后台分支字面/样式保全', () => {
-  assert.ok(tcbStatus.includes('v-else-if="backgroundRunning" class="tool-row__bg">🔁后台</span>'), '后台分支字面漂移/被吞');
+check('C3-4 后台态不吞（A4 同步）：后台运行中分支字面（含 class="tool-row__bg" 与实时耗时）/样式保全 + 真实终态分支在位', () => {
+  // A4（2026-12-05）：文案升级为「🔁 后台运行中 · ⏱Ns」（bgElapsedSeconds 实时耗时随行）；
+  // class="tool-row__bg" 字面保留（C3-1 链序锚）。已停止/已失败/已完成三分支真实终态在位。
+  assert.ok(/v-else-if="backgroundRunning" class="tool-row__bg">🔁 后台运行中/.test(tcbStatus), '后台运行中分支字面漂移/被吞（A4 升级形态）');
+  assert.ok(tcbStatus.includes('bgElapsedSeconds'), '后台运行中缺实时耗时绑定（bgElapsedSeconds）');
+  assert.ok(tcbStatus.includes('backgroundOutcome?.status === ' + "'stopped'"), '缺已停止终态分支（冷加载/导出真实终态断链）');
+  assert.ok(tcbStatus.includes('backgroundOutcome?.status === ' + "'failed'"), '缺已失败终态分支');
+  assert.ok(tcbStatus.includes('backgroundOutcome?.status === ' + "'completed'"), '缺已完成终态分支（真实耗时呈现）');
+  assert.ok(tcbStatus.includes('已停止') && tcbStatus.includes('已失败'), '缺终态中文文案');
   assert.ok(tcbSty.includes('.tool-row__bg'), '后台标注样式被牵动');
 });
 
@@ -614,8 +629,10 @@ check('C4-1 递增驱动（代理钉）：TurnTimer 取值式读 now.value（use
 // ── C4-2 回合结束切换完成态（UI13 形态同步：sending=false → 运行态卸载、B1 完成态接棒）──
 check('C4-2 回合结束切换完成态：TurnTimer v-if="sending" 运行态门控 + v-else-if="lastMeta" 完成态接棒（分支序在位）', () => {
   assert.ok(tt.includes('<div v-if="sending" class="turn-timer"'), '运行态 sending 门控漂移（回合结束后「正在回复」残留）');
-  assert.ok(tt.includes('v-else-if="lastMeta"'), '完成态分支漂移（B1 完成态接棒面）');
-  assert.ok(tt.indexOf('v-if="sending"') < tt.indexOf('v-else-if="lastMeta"'), '运行态/完成态分支序漂移');
+  // A4（2026-12-05）：完成态分支叠加 && !showBackgroundIndicator（后台驻留期后台指示优先于
+  // 完成态——防双行重复；完成后台指示消失时完成态照常接棒，语义不变）。
+  assert.ok(tt.includes('v-else-if="lastMeta && !showBackgroundIndicator"'), '完成态分支漂移（B1 完成态接棒面；A4 R1 叠加形态）');
+  assert.ok(tt.indexOf('v-if="sending"') < tt.indexOf('v-else-if="lastMeta'), '运行态/完成态分支序漂移');
 });
 
 // ── C4-3 数据纪律结构钉（UI13 形态同步：负断言保留 MessageList，投影/时钟源引用改钉 TurnTimer）──

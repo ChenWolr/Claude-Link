@@ -179,12 +179,14 @@ check('⑧ use-chat：前台 attachResultMetadata 含 recordTurnMeta/endedAt；�
 });
 
 // ⑨ TurnTimer：完成态分支 + 结束于文案 + 不出现费用。
-check('⑨ TurnTimer：v-else-if="lastMeta" 完成态 + turn-timer--done + 结束于文案 + 完成态无费用字样 + Transition out-in', () => {
+// A4（2026-12-05）同步：完成态分支叠加 && !showBackgroundIndicator（后台驻留期后台指示优先于
+// 完成态，防双行重复；后台指示消失时完成态照常接棒，语义不变——正则放宽至 lastMeta 开头）。
+check('⑨ TurnTimer：v-else-if="lastMeta…" 完成态 + turn-timer--done + 结束于文案 + 完成态无费用字样 + Transition out-in', () => {
   assert.match(turnTimer, /<Transition name="turn-timer" mode="out-in">/, '审查收口：Transition 缺 mode="out-in"（sending↔done 切换会一帧双条/布局跳动）');
-  assert.match(turnTimer, /v-else-if="lastMeta"/, '缺完成态分支 v-else-if="lastMeta"');
+  assert.match(turnTimer, /v-else-if="lastMeta/, '缺完成态分支 v-else-if="lastMeta…"');
   assert.match(turnTimer, /turn-timer--done/, '缺 turn-timer--done 完成态样式类');
   assert.match(turnTimer, /结束于/, '缺「结束于」文案');
-  const doneIdx = turnTimer.indexOf('v-else-if="lastMeta"');
+  const doneIdx = turnTimer.indexOf('v-else-if="lastMeta');
   // P2-4 补强：扫整个完成态块（到 </Transition> 为止）——只扫到首个 </div> 时，嵌套 div
   // 后插 $ 会逃逸契约。
   const closeIdx = turnTimer.indexOf('</Transition>', doneIdx);

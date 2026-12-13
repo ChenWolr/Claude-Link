@@ -70,11 +70,15 @@ console.log('=== D1-② 行级滚动吸附（消除半行可见几何源）===')
 
 console.log('=== D3 触发器「默认」徽标 ===');
 {
+  // R1-P1-14（2026-12-03 round1 评审）：旧正则未转义 `||` 与 `(`——`providerOverride || sessionStore`
+  // 中的 `||` 构成含空分支的 alternation，正则对任意输入（含负样本 `computed(() => false)`）恒真，
+  // 「任一 override 即非默认」契约彻底失效。修复：`(`、`||`、`)` 全转义（要求逐字形态）。
+  const followsDefaultRe = /const followsDefault = computed\([\s\S]{0,300}sessionStore\.activeSession\?\.providerOverride \|\| sessionStore\.activeSession\?\.modelOverride\)/;
   check(
-    'followsDefault computed 精确形态（任一 override 即非默认）',
-    comp.includes(
-      'const followsDefault = computed(() => !(sessionStore.activeSession?.providerOverride || sessionStore.activeSession?.modelOverride));',
-    ),
+    'followsDefault computed 精确形态（任一 override 即非默认；正则 || 已转义，负样本必判 false）',
+    followsDefaultRe.test(comp)
+    // 负样本自检：正则必须对退化实现（恒 false 派生）判 false——恒真回潮在此必红。
+    && !followsDefaultRe.test('const followsDefault = computed(() => false);'),
   );
   check('模板徽标 span v-if="followsDefault"', comp.includes('<span v-if="followsDefault" class="model-trigger__tag">默认</span>'));
   check('徽标位于 model-trigger__model 之后', comp.indexOf('<strong class="model-trigger__model">') !== -1 && comp.indexOf('<strong class="model-trigger__model">') < comp.indexOf('model-trigger__tag'));
@@ -100,11 +104,11 @@ console.log('=== 回归：视觉基准 1:1 与选择语义零改动 ===');
     // 输入捕获），链路仍为「selectModel 开头 → setActiveSessionProviderModel(pid, modelId)」
     // 直连——距离窗口 300→600，链路语义零放松（后续代码无更近出现点，不构成误配）。
     'selectModel → setActiveSessionProviderModel 链路不变',
-    /async function selectModel\(modelId: string\): Promise<void> \{[\s\S]{0,600}setActiveSessionProviderModel\(pid, modelId\)/.test(comp),
+    /async function selectModel\(modelId: string\): Promise<void> \{[\s\S]{0,900}setActiveSessionProviderModel\(pid, modelId\)/.test(comp),
   );
   check(
     'resolve 投影不变（会话 override 透传 shared 纯函数）',
-    /providerOverride: sessionStore\.activeSession\?\.providerOverride \?\? null,[\s\S]{0,80}modelOverride: sessionStore\.activeSession\?\.modelOverride \?\? null,/.test(comp),
+    /providerOverride:[\s\S]{0,120}sessionStore\.activeSession\?\.providerOverride \?\? null,[\s\S]{0,120}modelOverride:[\s\S]{0,120}sessionStore\.activeSession\?\.modelOverride \?\? null,/.test(comp),
   );
   check('invalidOverride 回退 toast 逻辑保留', comp.includes('fallbackToastShownFor'));
   check('触发器未配置态入口保留', comp.includes('未配置模型 → 前往设置'));

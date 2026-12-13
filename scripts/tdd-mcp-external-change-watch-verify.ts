@@ -503,11 +503,13 @@ try {
     // 再同步（2026-11-28 编排器裁定孤儿契约钉同步）：P4b GIT_BRANCH 三成员（LIST/SWITCH/CREATE）入桥，
     // 头注计数 126→129。旧计数残留同钉防回退（125 = p5b 漏计 translateProbe 的过渡错值，动态比对钉
     // tdd-app-updater-verify [5] 首跑实测暴露；126 = P4b 前过渡值）。
-    if (!preloadApi.includes('129 个方法')) sub.push('preload 头注释方法数应 126→129（P4b GIT_BRANCH 三成员入桥）');
+    // P5–P8（2026-12-01 五项增强）：129→134（+5 invoke）。
+    if (!preloadApi.includes('134 个方法')) sub.push('preload 头注释方法数应 129→134（P5–P8 五通道入桥）');
     if (preloadApi.includes('117 个方法')) sub.push('preload 头注释 117 旧计数残留');
     if (preloadApi.includes('119 个方法')) sub.push('preload 头注释 119 旧计数残留');
     if (preloadApi.includes('125 个方法')) sub.push('preload 头注释 125 旧计数残留（p5b 漏计 translateProbe）');
     if (preloadApi.includes('126 个方法')) sub.push('preload 头注释 126 旧计数残留（P4b GIT_BRANCH 三成员前过渡值）');
+    if (preloadApi.includes('129 个方法')) sub.push('preload 头注释 129 旧计数残留（P5–P8 五通道前过渡值）');
     // 3) web-bridge 双键。
     if (!webBridge.includes('onMcpSnapshotChanged: IPC_CHANNELS.MCP_SNAPSHOT_CHANGED')) sub.push('web-bridge 缺 onMcpSnapshotChanged 键');
     if (!webBridge.includes('removeMcpSnapshotListener: IPC_CHANNELS.MCP_SNAPSHOT_CHANGED')) sub.push('web-bridge 缺 removeMcpSnapshotListener 键');
@@ -528,7 +530,8 @@ try {
     //    UI 五点批次翻译 IPC 增 5：TRANSLATE_START/STOP/RETRY/GET_STATE/PROBE；2026-11-28 编排器
     //    裁定钉同步：P4b 增 GIT_BRANCH_LIST/SWITCH/CREATE 三 handler——96→99）。
     const regCount = (handlers.match(/regInvokeHandler\(/g) ?? []).length;
-    if (regCount !== 99) sub.push(`regInvokeHandler( 计数应保持 99（P4b GIT_BRANCH 三 handler 契约同步后），实际 ${regCount}`);
+    // P5–P8（2026-12-01 五项增强）：99→104。
+    if (regCount !== 104) sub.push(`regInvokeHandler( 计数应保持 104（P5–P8 五 handler 契约同步后），实际 ${regCount}`);
     // 6) handler bypass 锚：opts 参数 + collectMcpSnapshotWithAppDeps + 负缓存清除/clearMcpRawCache。
     //    【round-002 P21 留痕】E2 卷原钉临时等价面 badDirCacheMark(dir, Date.now()-BAD_DIR_TTL_MS)
     //    （badDirCacheClear 导出归 E3 点 project-skills.ts，E2 文件圈不含）；E3 已落地，本钉随实现

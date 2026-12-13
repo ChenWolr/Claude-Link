@@ -37,8 +37,10 @@ function fnBody(source: string, signature: string): string {
   return source.slice(start, end);
 }
 
-const popBody = fnBody(engineSrc, 'async function popExecute');
-const exitFallback = popBody.slice(popBody.indexOf("child.on('exit'"));
+// A-3 round-002 取材面同步：exit 兜底块已抽取为 attachQueueExitFallback（R2-BE-P2-03，原块原样
+// 内聚），popExecute 内不再含 `child.on('exit'` 字面（原 indexOf 返 -1 → slice(-1) 截出末字符、
+// 三钉全落空）。取材面改为兜底函数本体提取；结构①②③断言字面不动。
+const exitFallback = fnBody(engineSrc, 'function attachQueueExitFallback');
 scheck('结构① popExecute exit 兜底查询活动进程（getActiveProcess）', exitFallback.includes('getActiveProcess(sessionId)'));
 scheck('结构② exit 兜底带「新回合在途」让位谓词（active && active !== child）',
   /active\s*&&\s*active\s*!==\s*child/.test(exitFallback));

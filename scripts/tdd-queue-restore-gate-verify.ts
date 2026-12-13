@@ -3,7 +3,8 @@
 // 用例正本 = docs/plans/2026-11-15-eight-issues-batch/03b-test-cases-renderer.md §3：
 //   · A3-1 恢复门先于输入放行（三钉意图）：
 //     ① 禁用绑定钉——ChatInput 发送禁用门控绑定恢复态：ChatPage :disabled 换 computed
-//        chatInputDisabled（(sending && !queueEnabled) || queueRecovering），queueRecovering
+//        chatInputDisabled（queueRecovering；2026-12-01 P4 收窄：禁用=恢复门单判据，
+//        旧 (sending && !queueEnabled) 锁死分支按计划 P4.1-4 移除），queueRecovering
 //        绑 taskStore.overviewReadyBySession（恢复未完成 → disabled=true）；ChatInput.vue 内部
 //        disabled 表达式零触碰（regression-tests.ts 正则钉红线）；
 //     ② 拉取先于放行序钉——恢复拉取（ensureOverviewReady）触发点在会话激活路径上：onMounted
@@ -90,17 +91,16 @@ function ensureBody(): string {
 }
 
 console.log('\n=== A3-1 钉①：禁用绑定钉（恢复态 → ChatInput disabled） ===');
-check('A3-1① ChatPage :disabled 换 computed chatInputDisabled（旧字面 sending && !queueEnabled 消失）', () => {
+check('A3-1① ChatPage :disabled 换 computed chatInputDisabled（旧内联字面不回归）', () => {
   assert(chatPageSrc.includes(':disabled="chatInputDisabled"'), 'ChatInput 绑定须为 :disabled="chatInputDisabled"');
-  assert(!chatPageSrc.includes(':disabled="sending && !queueEnabled"'), '旧字面 :disabled="sending && !queueEnabled" 须已移除（恢复门接管禁用）');
+  assert(!chatPageSrc.includes(':disabled="sending && !queueEnabled"'), '旧内联字面 :disabled="sending && !queueEnabled" 不得回归（禁用恒走 computed）');
 });
-check('A3-1① chatInputDisabled = (sending && !queueEnabled) || queueRecovering（02 §2.2 形态）', () => {
+check('A3-1① chatInputDisabled computed 仍含 queueRecovering（恢复门禁维持；P4 收窄后禁用=恢复门单判据）', () => {
   const idx = chatPageSrc.indexOf('const chatInputDisabled = computed');
   assert(idx > -1, 'ChatPage 缺 chatInputDisabled computed');
   const lineEnd = chatPageSrc.indexOf(');', idx);
   const body = chatPageSrc.slice(idx, lineEnd);
-  assert(body.includes('sending.value && !queueEnabled.value'), '须保留 (sending && !queueEnabled) 既有禁用语义');
-  assert(body.includes('|| queueRecovering.value'), '须叠加 queueRecovering（恢复未完成禁用）');
+  assert(body.includes('queueRecovering.value'), '须保留 queueRecovering（恢复未完成禁用）');
 });
 check('A3-1① queueRecovering 绑定恢复态 store 字段 overviewReadyBySession（queueEnabled 门控）', () => {
   const idx = chatPageSrc.indexOf('const queueRecovering = computed');

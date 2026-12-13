@@ -35,7 +35,9 @@ console.log('\n=== 1) 生成中解锁：模型与思考强度选择器不再随 
   // sending 禁用恰余 2 处：ContextButton / 添加文件（P4b 2026-11-27 UI plan 迁移裁决：工作空间
   // 按钮上移 ComposerWorkspaceBar 顶栏，SessionToolbar 双挂载收口——按迁移后实况计数 3 -> 2，
   // 断言口径（恰数锁定）零放松）。
-  check('sending 禁用恰余 2 处（上下文/添加文件；工作空间钮已上移 ComposerWorkspaceBar）', (st.match(/:disabled="sending"/g) ?? []).length === 2);
+  // P4（2026-12-01 五项增强）：添加文件钮解锁 sending 锁（运行中带附件引导/入队，改锁
+  // toolbarBridgeLocked）——sending 禁用恰余 1 处（ContextButton）。
+  check('sending 禁用恰余 1 处（上下文；添加文件改锁 toolbarBridgeLocked）', (st.match(/:disabled="sending"/g) ?? []).length === 1);
   // 权限按钮现状锁定：生成中本来就可点（bd26a9a streaming 控制请求链路）。
   const permBlock = st.slice(st.indexOf('ref="permissionRef"'), st.indexOf('perm-menu'));
   check('权限触发按钮保持无 disabled 绑定（运行中即时切换现状锁定）', permBlock.includes('ctl__btn') && !permBlock.includes(':disabled'));

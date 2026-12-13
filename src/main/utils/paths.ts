@@ -13,7 +13,3 @@ export function getLogsDir(): string {
 export function getAttachmentsDir(): string {
   return path.join(app.getPath('userData'), 'attachments');
 }
-
-export function getSessionAttachmentsDir(sessionId: string): string {
-  return path.join(getAttachmentsDir(), sessionId);
-}

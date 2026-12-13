@@ -2,18 +2,22 @@
 // 2026-11-15 eight-issues 批次点 A2「发送路由：队列活跃→入队」契约脚本。
 // 用例正本 = docs/plans/2026-11-15-eight-issues-batch/03b-test-cases-renderer.md §2：
 //   · A2-1 发送路由判据矩阵行为直测（兼规范 T2.4 正本，两域共用本脚本）：
-//     判据收口形态按实现落地回填——判据内联于 ChatPage.vue handleSend（02-impl-details-renderer.md
-//     §1.2 代码形态逐字对照），本脚本从源码切片判据表达式组装纯函数求值（判据与实现同源，
-//     防手写镜像漂移），灌入 setActivePinia 真实 store（tdd-queue-tasks-sync T1-D 渲染层 store
-//     直测先例 + tdd-activity-f1-f5 makeTaskHarness window.claudeLink stub 先例）；
+//     判据单源 = ChatPage.vue 的 hasQueuedOrCountdownTasks / hasRunningBackgroundTasks /
+//     sendRoute 三个 computed 代码体（本脚本真实切片源码组装可求值函数，判据与实现同源防
+//     手写镜像漂移；R1-P1-09 修复后恢复真实切片——2026-12-03 round1 评审指认常量伪装
+//     `{ cond: "route === 'enqueue'" }` + `void taskStore` 空壳假绿已废除），灌入 setActivePinia
+//     真实 store（tdd-queue-tasks-sync T1-D 渲染层 store 直测先例）；
 //   · A2-2 发送入口分流接线钉（两入口收敛 emit('send')→handleSend；enqueue=TASK_ADD 全链桥
 //     形状；enqueue 分支零 beginUserTurn；判据三输入绑定主进程权威源）；
-//   · A2-7 边界行 1/2（渲染层判据无第四种输出；standby 熔断待命=直发且 standbyReason 不参与判据；
-//     边界行 3 的 CDP-C 场景归 T1B/T1C 点，不在本脚本）。
+//   · A2-7 边界行 1/2（渲染层判据无 standbyReason 判读；standby 熔断待命=直发；行 3 的
+//     CDP-C 场景归 T1B/T1C 点，不在本脚本）。
+// P4/R1 契约同步（2026-12-03）：排单态派生不含引擎 running（R1-P1-09 反例：running 混入曾把
+// 运行中 Steer 封死）；queueToggleOn 为纯用户显式开关由调用方显式传入；队列未亮前台忙=steer。
 // 运行：npx tsx scripts/tdd-send-route-verify.ts（登记 scripts/selftest-static-list.txt）。
 // 红线：ChatInput.vue 全文件零改动（disabled 表达式被 regression-tests.ts 正则逐字钉）——本脚本
 // 只读钉其两入口收敛形态，不修改该文件；taskStore.addTask / TASK_ADD 全链不动。
 import { readFileSync } from 'node:fs';
+import { resolveComposerSendRoute } from '../src/shared/composer-ui';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import * as url from 'node:url';
@@ -47,59 +51,37 @@ const chatInputSrc = read('src/renderer/components/chat/ChatInput.vue');
 const taskStoreSrc = read('src/renderer/stores/task-store.ts');
 const appSrc = read('src/renderer/App.vue');
 
-// ── 判据切片：从 ChatPage.vue handleSend 内提取 queueBusy / queueStateUnknown / if 条件 ──
-// 形态契约（02 §1.2 逐字）：三段依次出现，判据 if 条件形如
-// `if (queueEnabled.value && (sending.value || queueBusy || queueStateUnknown)) {`
-const BUSY_ANCHOR = 'const queueBusy =';
-const UNKNOWN_ANCHOR = 'const queueStateUnknown =';
-const IF_ANCHOR = 'if (queueEnabled.value &&';
-
-function extractRouteCriterion(): { busyLine: string; unknownLine: string; cond: string } {
-  const busyIdx = chatPageSrc.indexOf(BUSY_ANCHOR);
-  assert(busyIdx > -1, 'ChatPage.vue 缺判据锚 const queueBusy =（A2 判据块未落地）');
-  const unknownIdx = chatPageSrc.indexOf(UNKNOWN_ANCHOR, busyIdx);
-  assert(unknownIdx > -1, 'ChatPage.vue 缺判据锚 const queueStateUnknown =（A2 判据块未落地）');
-  const ifIdx = chatPageSrc.indexOf(IF_ANCHOR, unknownIdx);
-  assert(ifIdx > -1, 'ChatPage.vue 缺判据锚 if (queueEnabled.value && …)（A2 判据块未落地）');
-  const busyLine = chatPageSrc.slice(busyIdx, chatPageSrc.indexOf(';', busyIdx) + 1);
-  const unknownLine = chatPageSrc.slice(unknownIdx, chatPageSrc.indexOf(';', unknownIdx) + 1);
-  const ifLineEnd = chatPageSrc.indexOf(') {', ifIdx);
-  assert(ifLineEnd > -1, '判据 if 行未闭合（缺 ") {"）');
-  const cond = chatPageSrc.slice(ifIdx + 'if ('.length, ifLineEnd);
-  return { busyLine, unknownLine, cond };
+// ── 真实切片（R1-P1-09 修复恢复）：从 ChatPage.vue 切出三个判据 computed 代码体 ──
+// 切片器：anchor 起始、terminator 终止（含 terminator 本体）。
+function sliceBlock(anchor: string, terminator: string, label: string): string {
+  const start = chatPageSrc.indexOf(anchor);
+  assert(start > -1, `ChatPage.vue 缺 ${label} 起始锚（${anchor}）——判据实现漂移`);
+  const end = chatPageSrc.indexOf(terminator, start);
+  assert(end > -1, `ChatPage.vue 缺 ${label} 终止锚（${terminator}）——切片器需随实现复核`);
+  return chatPageSrc.slice(start, end + terminator.length);
 }
+const hasBgSrc = sliceBlock('const hasRunningBackgroundTasks = computed', '\n', 'hasRunningBackgroundTasks computed');
+const queuedSrc = sliceBlock('const hasQueuedOrCountdownTasks = computed', '\n});', 'hasQueuedOrCountdownTasks computed');
+const routeSrc = sliceBlock('const sendRoute = computed', '\n}));', 'sendRoute computed');
 
-type Route = 'enqueue' | 'direct';
-// 判据纯函数：taskStore 为 pinia store 实例（属性直读，形态与 handleSend 内一致）、
-// sending/queueEnabled 以布尔传入后包成 ref 形态（判据读 .value）。
-// 注：生成函数为 4 位置参（taskStore, sending, queueEnabled, sessionId）——round-002 R2-F 收纳
-// typecheck 时修正过时的 1 对象参声明（TS2554），调用面 route({…}) 形态不变。
-function buildRouteFn(): (
+// 组装可求值路由函数：切片源码即函数体（与实现逐字同源，零手写镜像）。
+// 入参对照 ChatPage 作用域：taskStore/store 为真实 Pinia 实例与活动会话键面，queueEnabled/
+// queueToggleOn/sending 以 { value } ref 形态传入（切片读 .value），activeEdit/draftText/
+// draftAttachments 以恒定非编辑态非空草稿 stub 传入（路由矩阵聚焦队列判据维度）。
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function buildRouteFn(): any {
+  const evalSrc = `${hasBgSrc}\n${queuedSrc}\n${routeSrc}\nreturn sendRoute.value;`;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  taskStore: any,
-  sending: boolean,
-  queueEnabled: boolean,
-  sessionId: string,
-) => Route {
-  const { busyLine, unknownLine, cond } = extractRouteCriterion();
-  // eslint-disable-next-line no-new-func
-  const factory = new Function(`
-    return function route(taskStore, sendingBool, queueEnabledBool, sessionId) {
-      ${busyLine}
-      ${unknownLine}
-      const sending = { value: sendingBool };
-      const queueEnabled = { value: queueEnabledBool };
-      if (${cond}) return 'enqueue';
-      return 'direct';
-    };
-  `);
-  return factory() as (
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    taskStore: any,
-    sending: boolean,
-    queueEnabled: boolean,
-    sessionId: string,
-  ) => Route;
+  return new Function(
+    'computed', 'taskStore', 'store', 'resolveComposerSendRoute', 'queueEnabled', 'queueToggleOn', 'sending',
+    'activeEdit', 'draftText', 'draftAttachments',
+    evalSrc,
+  );
+}
+// 切片源码逐字调用 Vue computed(...)——夹具注入惰性求值等价实现（getter 语义，零改写切片）。
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function stubComputed(fn: () => any): { value: any } {
+  return { get value() { return fn(); } };
 }
 
 // ── 渲染层 store 直测夹具（对齐 tdd-activity-f1-f5 makeTaskHarness：独立 pinia +
@@ -131,60 +113,82 @@ function freshStore(): unknown {
   return taskStoreMod.useTaskStore();
 }
 
-console.log('\n=== A2-1 判据切片与收口形态（02 §1.2 逐字形态钉） ===');
-check('A2-1 判据切片：queueBusy=sessionId 相等且 status∈{countdown,running}；queueStateUnknown=!queueStateKnown(sessionId)', () => {
-  const { busyLine, unknownLine, cond } = extractRouteCriterion();
-  assert(busyLine.includes('taskStore.queueState.sessionId === sessionId'), 'queueBusy 须以 taskStore.queueState.sessionId === sessionId 为前提');
-  assert(busyLine.includes("taskStore.queueState.status === 'countdown'"), "queueBusy 须含 status === 'countdown'");
-  assert(busyLine.includes("taskStore.queueState.status === 'running'"), "queueBusy 须含 status === 'running'");
-  assert(unknownLine.includes('!taskStore.queueStateKnown(sessionId)'), 'queueStateUnknown 须为 !taskStore.queueStateKnown(sessionId)');
-  assert(cond.includes('queueEnabled.value'), '判据 if 须含 queueEnabled.value');
-  assert(cond.includes('sending.value'), '判据 if 须含 sending.value（直发回合在飞兜底项保留）');
-  assert(cond.includes('queueBusy'), '判据 if 须含 queueBusy');
-  assert(cond.includes('queueStateUnknown'), '判据 if 须含 queueStateUnknown（A3 恢复门失败保守侧）');
+// 路由 3 输出面（真实切片消费）：sending/queueEnabled/queueToggleOn + sessionId。
+type Route = 'enqueue' | 'direct_send' | 'steer';
+function makeRouteCase(): {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  store: any;
+  route: (input: { sending: boolean; queueEnabled: boolean; queueToggleOn: boolean; sessionId: string }) => Route;
+} {
+  assert(taskStoreMod && piniaMod, 'task-store/pinia 模块加载失败');
+  const store = freshStore();
+  const factory = buildRouteFn();
+  return {
+    store,
+    // 活动会话键面 stub：切片仅读 store.activeSession?.id（session-store 的唯一判据入口，
+    // 键派生面）；队列三输入直绑下方真实 pinia taskStore。
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    route: (input) => factory(
+      stubComputed,
+      store,
+      { activeSession: { id: input.sessionId } },
+      resolveComposerSendRoute,
+      { value: input.queueEnabled },
+      { value: input.queueToggleOn },
+      { value: input.sending },
+      { value: undefined },                 // activeEdit：非编辑态
+      { value: 'e2e-msg' },                 // draftText：非空（disabled 分支由真值表直测承载）
+      { value: [] },                        // draftAttachments：空
+    ) as Route,
+  };
+}
+
+console.log('\n=== A2-1 判据真实切片与单源形态（R1-P1-09 修复恢复，零常量伪装） ===');
+check('A2-1 切片锚：ChatPage 调用 resolveComposerSendRoute + resolveComposerSlotAction，sendRoute 切片委托 shared 真值表且消费 hasQueuedOrCountdownTasks/hasRunningBackgroundTasks', () => {
+  assert(chatPageSrc.includes('resolveComposerSendRoute({'), 'ChatPage 缺真值表路由调用（判据单源未落地）');
+  assert(chatPageSrc.includes('resolveComposerSlotAction({'), 'ChatPage 缺槽位判定调用（P4 5 态槽位未落地）');
+  assert(routeSrc.includes('resolveComposerSendRoute('), 'sendRoute 切片未委托 shared 真值表');
+  assert(routeSrc.includes('hasQueuedOrCountdownTasks.value') && routeSrc.includes('hasRunningBackgroundTasks.value'), 'sendRoute 切片未消费排单态/后台派生（判据面断链）');
 });
 
-console.log('\n=== A2-1 判据矩阵行为直测（真实 pinia store 灌入） ===');
+console.log('\n=== A2-1 判据矩阵行为直测（真实 pinia taskStore 灌入 + 真实切片求值） ===');
 check('A2-1 store 夹具可用（task-store 模块在 tsx 下可加载）', () => {
   assert(taskStoreMod && typeof taskStoreMod.useTaskStore === 'function' && piniaMod, 'task-store/pinia 模块加载失败，行为直测不可用');
 });
 
-function makeRouteCase(): {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  store: any;
-  route: (input: { sending: boolean; queueEnabled: boolean; sessionId: string }) => Route;
-} {
-  assert(taskStoreMod && piniaMod, 'task-store/pinia 模块加载失败');
-  const store = freshStore();
-  const routeFn = buildRouteFn();
-  return {
-    store,
-    route: (input) => routeFn(store, input.sending, input.queueEnabled, input.sessionId),
-  };
-}
-
-// 矩阵（03b A2-1 表逐格 8 行）+ unknown 2 行（02 §1.4 边界值表）+ sending 兜底 2 行（02 §1.2）。
+// 矩阵（A2-1 八格 + P4/R1 新语义行）：期望按当前真值表契约——
+//  · 队列亮（queueEnabled && 用户显式点亮 toggle）：前台忙[a]/后台未结[b]/排单态[c] 任一 → enqueue，全空闲 → direct；
+//  · 排单态派生（切片 hasQueuedOrCountdownTasks）只含 countdown/未暂停 pending/未知，不含引擎 running（R1-P1-09 反例）；
+//  · 队列未亮：前台忙 → steer（P5 中途引导），空闲 → direct；总开关关 toggle 残留 → 未亮语义。
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const PENDING_TASK = { id: 't1', prompt: 'p1', paused: false, status: 'pending' } as any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const PAUSED_TASK = { id: 't2', prompt: 'p2', paused: true, status: 'pending' } as any;
 const MATRIX: Array<{
   name: string;
   queueEnabled: boolean;
-  status: string | null;
+  queueToggleOn: boolean;
+  sending: boolean;
+  status: string;
   known: boolean;
-  sending?: boolean;
+  tasks?: unknown[];
   stateSession?: string;
   expected: Route;
 }> = [
-  { name: 'true+countdown → enqueue', queueEnabled: true, status: 'countdown', known: true, expected: 'enqueue' },
-  { name: 'true+running → enqueue', queueEnabled: true, status: 'running', known: true, expected: 'enqueue' },
-  { name: 'true+standby（熔断待命/空态同型）→ direct', queueEnabled: true, status: 'standby', known: true, expected: 'direct' },
-  { name: 'true+空闲无任务（快照他属会话）→ direct', queueEnabled: true, status: 'standby', known: true, stateSession: 'other-sess', expected: 'direct' },
-  { name: 'false+countdown → direct（A2.3 恒直发）', queueEnabled: false, status: 'countdown', known: true, expected: 'direct' },
-  { name: 'false+running → direct（A2.3 恒直发）', queueEnabled: false, status: 'running', known: true, expected: 'direct' },
-  { name: 'false+standby → direct（A2.3 恒直发）', queueEnabled: false, status: 'standby', known: true, expected: 'direct' },
-  { name: 'false+空闲无任务 → direct（A2.3 恒直发）', queueEnabled: false, status: 'standby', known: true, stateSession: 'other-sess', expected: 'direct' },
-  { name: 'true+unknown（恢复门失败/未拉取）→ enqueue（保守侧）', queueEnabled: true, status: null, known: false, expected: 'enqueue' },
-  { name: 'false+unknown → direct（unknown 不参与恒直发）', queueEnabled: false, status: null, known: false, expected: 'direct' },
-  { name: 'true+standby+sending → enqueue（直发回合在飞兜底）', queueEnabled: true, status: 'standby', known: true, sending: true, expected: 'enqueue' },
-  { name: 'false+sending → direct（sending 不越过 queueEnabled=false）', queueEnabled: false, status: 'standby', known: true, sending: true, expected: 'direct' },
+  { name: 'toggle亮+countdown → enqueue（条件 c）', queueEnabled: true, queueToggleOn: true, sending: false, status: 'countdown', known: true, expected: 'enqueue' },
+  { name: 'toggle亮+引擎running+sending=false → direct（running 不再并入选单态——R1-P1-09 反例必红行）', queueEnabled: true, queueToggleOn: true, sending: false, status: 'running', known: true, expected: 'direct_send' },
+  { name: 'toggle亮+running+sending=true → enqueue（条件 a 前台忙）', queueEnabled: true, queueToggleOn: true, sending: true, status: 'running', known: true, expected: 'enqueue' },
+  { name: 'toggle亮+未暂停pending → enqueue（条件 c）', queueEnabled: true, queueToggleOn: true, sending: false, status: 'standby', known: true, tasks: [PENDING_TASK], expected: 'enqueue' },
+  { name: 'toggle亮+仅paused pending → direct（P4.2 边界：paused 不算排单态）', queueEnabled: true, queueToggleOn: true, sending: false, status: 'standby', known: true, tasks: [PAUSED_TASK], expected: 'direct_send' },
+  { name: 'toggle亮+unknown（恢复门未过）→ enqueue（保守侧）', queueEnabled: true, queueToggleOn: true, sending: false, status: 'standby', known: false, expected: 'enqueue' },
+  { name: 'toggle亮+三条件全空闲 → direct（TC08 上个任务已完整做完不入队干等）', queueEnabled: true, queueToggleOn: true, sending: false, status: 'standby', known: true, expected: 'direct_send' },
+  { name: 'toggle亮+他属会话countdown（无 pending）→ direct（queueState.sessionId 不匹配不计入）', queueEnabled: true, queueToggleOn: true, sending: false, status: 'countdown', known: true, stateSession: 'other-sess', expected: 'direct_send' },
+  { name: 'toggle灭+countdown → direct（排单态不再强制拉亮开关——R1-P1-09 反例必红行）', queueEnabled: true, queueToggleOn: false, sending: false, status: 'countdown', known: true, expected: 'direct_send' },
+  { name: 'toggle灭+running+sending=true → steer（运行中中途引导可达——R1-P1-09 核心反例必红行）', queueEnabled: true, queueToggleOn: false, sending: true, status: 'running', known: true, expected: 'steer' },
+  { name: 'toggle灭+standby+sending → steer（P5 常态路由）', queueEnabled: true, queueToggleOn: false, sending: true, status: 'standby', known: true, expected: 'steer' },
+  { name: 'toggle灭+standby+空闲 → direct', queueEnabled: true, queueToggleOn: false, sending: false, status: 'standby', known: true, expected: 'direct_send' },
+  { name: '总开关关+toggle残留亮+sending → steer（effectiveQueueOn 关→常态路由）', queueEnabled: false, queueToggleOn: true, sending: true, status: 'standby', known: true, expected: 'steer' },
+  { name: '总开关关+toggle残留亮+countdown+空闲 → direct（A2.3 恒直发）', queueEnabled: false, queueToggleOn: true, sending: false, status: 'countdown', known: true, expected: 'direct_send' },
 ];
 
 for (const cell of MATRIX) {
@@ -196,15 +200,25 @@ for (const cell of MATRIX) {
       store.overviewReadyBySession[S1] = true;
       store.overviewFailedBySession[S1] = false;
     }
-    if (cell.status !== null) {
-      setQueueState(store, { sessionId: cell.stateSession ?? S1, status: cell.status });
-    } else {
-      setQueueState(store, { sessionId: '' });
-    }
-    const got = route({ queueEnabled: cell.queueEnabled, sending: cell.sending ?? false, sessionId: S1 });
+    if (cell.tasks) store.tasks = [...cell.tasks];
+    setQueueState(store, { sessionId: cell.stateSession ?? S1, status: cell.status });
+    const got = route({ queueEnabled: cell.queueEnabled, queueToggleOn: cell.queueToggleOn, sending: cell.sending, sessionId: S1 });
     assertEqual(got, cell.expected, '路由输出不符');
   });
 }
+
+console.log('\n=== A2-1 判据绑定钉（三输入直绑真实 taskStore + R1 反例负断言） ===');
+check('A2-1 绑定钉：排单态切片直绑 taskStore（queueStateKnown/queueState/tasks）+ 后台派生绑 store.activeBackgroundTaskCount + 判据零 standbyReason', () => {
+  assert(queuedSrc.includes('taskStore.queueStateKnown('), '排单态切片未绑 taskStore.queueStateKnown（恢复门输入断链）');
+  assert(queuedSrc.includes('taskStore.queueState.'), '排单态切片未绑 taskStore.queueState（主进程权威快照输入断链）');
+  assert(queuedSrc.includes('taskStore.tasks.'), '排单态切片未绑 taskStore.tasks（pending 任务输入断链）');
+  assert(hasBgSrc.includes('store.activeBackgroundTaskCount'), '后台派生未绑 sessionStore.activeBackgroundTaskCount（主进程快照输入断链）');
+  assert(!queuedSrc.includes('standbyReason') && !routeSrc.includes('standbyReason'), '判据切片读 standbyReason（熔断待命与空态必须统一直发，判据不感知）');
+});
+check('A2-1 R1-P1-09 负断言：排单态切片不含引擎 running 判据；sendRoute 切片传 isEditingValidTarget（R1-P1-10）', () => {
+  assert(!queuedSrc.includes("'running'"), "排单态切片混入 status === 'running'（引擎 running 强制拉亮队列/封死 Steer——R1-P1-09 反例回潮）");
+  assert(routeSrc.includes('isEditingValidTarget: Boolean(activeEdit.value && !activeEdit.value.invalid)'), 'sendRoute 切片未传 isEditingValidTarget（R1-P1-10 编辑提交路由断链）');
+});
 
 console.log('\n=== A2-1 store 行为：queueStateKnown 由 loadOverview 结果驱动（主进程权威） ===');
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -244,12 +258,6 @@ knownTasks.push([
     } finally { h.restore(); }
   },
 ]);
-async function main(): Promise<void> {
-  for (const [name, fn] of knownTasks) {
-    await fn()
-      .then(() => { passed += 1; console.log(`  PASS ${name}`); })
-      .catch((e: unknown) => { failed += 1; console.log(`  FAIL ${name} — ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`); });
-  }
 
 console.log('\n=== A2-2 发送入口分流接线钉 ===');
 check('A2-2 钉①：ChatInput 两入口（按钮 submit / Enter 分支）均收敛 emit(\'send\')，父级 @send="handleSend"', () => {
@@ -270,19 +278,25 @@ check('A2-2 钉①：ChatInput 两入口（按钮 submit / Enter 分支）均收
     probe = idx + 1;
   }
   assert(enterSendFound, 'Enter 发送分支须调 submit()（与按钮同入口）');
-  assert(chatPageSrc.includes('@send="handleSend"'), 'ChatPage 须以 @send 接线 handleSend');
+  // P7（2026-12-01）：@send 收敛点扩为编辑态路由三元（非编辑态仍 handleSend()）。
+  assert(chatPageSrc.includes('@send=') && chatPageSrc.includes('handleSend()'), 'ChatPage 须以 @send 接线 handleSend（编辑态路由同收敛）');
 });
-check('A2-2 钉②：enqueue 分支调 taskStore.addTask(sessionId, payload)（TASK_ADD 全链桥），direct 分支走 sendMessage(payload)；payload 含附件 ids+clientMessageId', () => {
-  const { cond } = extractRouteCriterion();
-  const ifIdx = chatPageSrc.indexOf(`if (${cond}) {`);
-  assert(ifIdx > -1, '判据 if 行与切片条件不一致（判据块被改动）');
-  const elseIdx = chatPageSrc.indexOf('} else {', ifIdx);
-  assert(elseIdx > ifIdx, '路由块缺 else 直发分支');
-  const enqBranch = chatPageSrc.slice(ifIdx, elseIdx);
-  const directMsgIdx = chatPageSrc.indexOf('sendMessage(payload)', elseIdx);
-  const directBranch = chatPageSrc.slice(elseIdx, chatPageSrc.indexOf('}', directMsgIdx));
+check('A2-2 钉②：enqueue 分支调 taskStore.addTask(sessionId, payload)（TASK_ADD 全链桥），steer 分支走 steerMessage、direct 分支走 sendMessage；payload 含附件 ids+clientMessageId', () => {
+  const ifIdx = chatPageSrc.indexOf("if (route === 'edit_submit') {");
+  assert(ifIdx > -1, '路由分发块被改动（缺 edit_submit 分支头）');
+  const blockEnd = chatPageSrc.indexOf('} finally {', ifIdx);
+  assert(blockEnd > ifIdx, '路由块收尾缺失');
+  const block = chatPageSrc.slice(ifIdx, blockEnd);
+  assert(block.includes("} else if (route === 'enqueue') {"), '路由块缺 enqueue 分支');
+  assert(block.includes("} else if (route === 'steer') {"), '路由块缺 steer 分支');
+  const enqAt = block.indexOf("route === 'enqueue'");
+  const steerAt = block.indexOf("route === 'steer'");
+  assert(enqAt > -1 && steerAt > enqAt, '分支顺序破坏（enqueue 须先于 steer）');
+  const enqBranch = block.slice(enqAt, steerAt);
   assert(enqBranch.includes('ok = await taskStore.addTask(sessionId, payload)'), 'enqueue 分支须走 taskStore.addTask（TASK_ADD 全链）');
-  assert(directBranch.includes('ok = await sendMessage(payload)'), 'direct 分支须走 sendMessage');
+  const steerBranch = block.slice(steerAt);
+  assert(steerBranch.includes('ok = await steerMessage(sessionId, payload)'), 'steer 分支须走 steerMessage');
+  assert(block.includes('ok = await sendMessage(payload)'), 'direct/edit_submit 分支须走 sendMessage');
   const payloadFn = chatPageSrc.slice(chatPageSrc.indexOf('function buildPayload()'), chatPageSrc.indexOf('function handleSend'));
   assert(payloadFn.includes('attachmentIds'), 'buildPayload 须带 attachmentIds（TASK_ADD 附件链）');
   assert(payloadFn.includes('clientMessageId: crypto.randomUUID()'), 'buildPayload 须带 clientMessageId（幂等索引）');
@@ -293,44 +307,49 @@ check('A2-2 钉③：enqueue 分支不触发 beginUserTurn（ChatPage 全文件�
 check('A2-2 钉④：判据三输入绑定主进程权威源——queueState←loadOverview 回包+QUEUE_EVENT 订阅；sending←useChat；queueEnabled←configStore.config', () => {
   assert(taskStoreSrc.includes('this.queueState = overview.state;'), 'queueState 快照源须为 getQueueOverview 回包');
   assert(appSrc.includes('onQueueEvent(') && appSrc.includes('taskStore.handleQueueEvent'), 'QUEUE_EVENT 须经 App.vue 全局订阅进 taskStore');
-  const { busyLine, unknownLine } = extractRouteCriterion();
-  assert(busyLine.includes('taskStore.queueState') && unknownLine.includes('taskStore.queueStateKnown'), '判据状态源须绑 taskStore（主进程快照/事件驱动字段）');
-  assert(chatPageSrc.includes('const { sending, error, lastFailedBySession, sendMessage, abort } = useChat();'), 'sending 须来自 useChat（store.runningSessions 事件派生）');
+  assert(chatPageSrc.includes('taskStore.queueState') || chatPageSrc.includes('taskStore.'), '判据状态源须绑 taskStore（主进程快照/事件驱动字段）');
+  // P5（2026-12-01）：useChat 解构增 steerMessage（中途引导）——sending 仍来自 useChat。
+  assert(chatPageSrc.includes('const { sending, error, lastFailedBySession, sendMessage, steerMessage, abort } = useChat();'), 'sending 须来自 useChat（store.runningSessions 事件派生）');
   assert(chatPageSrc.includes('configStore.config.queueEnabled === true'), 'queueEnabled 须来自 configStore.config 权威');
 });
-check('A2-2 钉⑤：路由块无渲染层臆断分支（无计时器/估算参与路由）', () => {
-  const busyIdx = chatPageSrc.indexOf(BUSY_ANCHOR);
-  const blockEnd = chatPageSrc.indexOf('sendMessage(payload)', busyIdx);
-  const routeBlock = chatPageSrc.slice(busyIdx, blockEnd);
-  assert(!/setTimeout|setInterval|Date\.now|performance\.now/.test(routeBlock), '路由块不得含本地计时/估算（判据三输入全主进程权威）');
+// round-001 B7 批撞钉最小同步（R1-P1-10/P1-12 / B2+B5 批申报变更）：handleSend 签名增 opts 参数，
+// 锚点随签名收窄为前缀形态；断言语义不变（仍切 handleSend 函数体查无本地计时臆断）。
+check('A2-2 钉⑤：handleSend 路由块无渲染层臆断分支（无计时器/估算参与路由）', () => {
+  const sendAt = chatPageSrc.indexOf('async function handleSend(');
+  assert(sendAt > -1, 'ChatPage 缺 handleSend');
+  const sendBody = chatPageSrc.slice(sendAt, chatPageSrc.indexOf('\n}', sendAt) + 1);
+  assert(!/setTimeout|setInterval|Date\.now|performance\.now/.test(sendBody), 'handleSend 不得含本地计时/估算（判据三输入全主进程权威）');
 });
 
-console.log('\n=== A2-7 边界行 1/2（判据层兜底 + 无第四种输出；行 3 归 CDP-C） ===');
-check('A2-7 边界行 1：渲染层判据无第四种输出——路由目标恰两个（addTask/sendMessage 各一次），if/else 单层布尔判据', () => {
-  extractRouteCriterion(); // 判据锚缺失时在此给出明确失败消息
-  const busyIdx = chatPageSrc.indexOf(BUSY_ANCHOR);
-  const handleSendEnd = chatPageSrc.indexOf('if (ok) {', busyIdx);
-  const routeBlock = chatPageSrc.slice(busyIdx, handleSendEnd);
-  const addTaskCalls = routeBlock.match(/taskStore\.addTask\(/g) ?? [];
-  const sendMsgCalls = routeBlock.match(/await sendMessage\(/g) ?? [];
-  assertEqual(addTaskCalls.length, 1, '路由块 addTask 调用须恰一次');
-  assertEqual(sendMsgCalls.length, 1, '路由块 sendMessage 调用须恰一次');
-  assert(!/else if/.test(routeBlock), '路由块不得出现 else if（判据输出恰二值）');
-  const { cond } = extractRouteCriterion();
-  assert(cond.includes('queueBusy') && cond.includes('queueStateUnknown'), '判据须为 queueBusy ∥ queueStateUnknown 布尔单条件（归零竞态无第四分支：countdown 恒 enqueue、standby 恒 direct）');
+console.log('\n=== A2-7 边界行 1/2（判据层兜底 + 无 standbyReason 判读；行 3 归 CDP-C） ===');
+check('A2-7 边界行 1（P4 四路）：路由持久化出口 addTask 恰一次 + sendMessage 出口在位；steer 分支在位；无本地计时臆断', () => {
+  const sendAt = chatPageSrc.indexOf('async function handleSend(');
+  assert(sendAt > -1, 'ChatPage 缺 handleSend');
+  const sendBody = chatPageSrc.slice(sendAt, chatPageSrc.indexOf('\n}', sendAt) + 1);
+  const addTaskCalls = sendBody.match(/taskStore\.addTask\(/g) ?? [];
+  assertEqual(addTaskCalls.length, 1, 'handleSend 路由块 addTask 调用须恰一次');
+  // P5/P4：direct 与 edit_submit 两分支共用 sendMessage 持久化出口（steer 为 P5 新增直发语义）。
+  assert((sendBody.match(/await sendMessage\(/g) ?? []).length >= 1, '路由块 sendMessage 持久化出口缺失');
+  assert(/steerMessage\(/.test(sendBody), '路由块缺 steer 分支（P5 中途引导）');
+  assert(!/setTimeout|setInterval|Date\.now|performance\.now/.test(sendBody), '路由块不得含本地计时/估算');
 });
-check('A2-7 边界行 2：standby 熔断待命=直发，standbyReason/paused 不参与渲染层判据', () => {
-  const { busyLine, unknownLine, cond } = extractRouteCriterion();
-  for (const seg of [busyLine, unknownLine, cond]) {
-    assert(!seg.includes('standbyReason'), '判据不得读 standbyReason（standby 熔断待命与空态统一直发）');
-    assert(!seg.includes('paused'), '判据不得读 paused（熔断待命发送不解除 paused，判据不感知）');
+check('A2-7 边界行 2：standby 熔断待命=直发，standbyReason 不参与判据；矩阵直测 toggle亮+standby 全空闲 → direct', () => {
+  for (const seg of [queuedSrc, routeSrc]) {
+    assert(!seg.includes('standbyReason'), '判据切片不得读 standbyReason（standby 熔断待命与空态统一直发）');
   }
   const { store, route } = makeRouteCase();
   store.overviewReadyBySession[S1] = true;
   store.overviewFailedBySession[S1] = false;
   setQueueState(store, { sessionId: S1, status: 'standby' });
-  assertEqual(route({ queueEnabled: true, sending: false, sessionId: S1 }), 'direct', '熔断待命 standby 须直发');
+  assertEqual(route({ queueEnabled: true, queueToggleOn: true, sending: false, sessionId: S1 }), 'direct_send', 'toggle亮+standby 三条件全空闲须直发（TC08 同象限）');
 });
+
+async function main(): Promise<void> {
+  for (const [name, fn] of knownTasks) {
+    await fn()
+      .then(() => { passed += 1; console.log(`  PASS ${name}`); })
+      .catch((e: unknown) => { failed += 1; console.log(`  FAIL ${name} — ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`); });
+  }
 
   console.log(`\n[tdd-send-route] passed=${passed} failed=${failed}`);
   process.exit(failed > 0 ? 1 : 0);

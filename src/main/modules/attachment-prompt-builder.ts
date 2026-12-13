@@ -16,6 +16,10 @@ import {
   validateSendBudget,
 } from './attachment-policy';
 
+// R1-P2-03（round-001）：CHAT_STEER / CHAT_SEND 驻留复用通道与既有 prepareAttachmentPrompt
+// 同源复用默认指令与预算口径——re-export 避免通道各自硬编码漂移。
+export { ATTACHMENT_DEFAULT_INSTRUCTION };
+
 /** SDK query 接受的 prompt：纯文字走 string；含图片时走只 yield 一次的用户消息流。 */
 export type SdkPrompt = string | AsyncIterable<SDKUserMessage>;
 
@@ -39,9 +43,64 @@ type UserContentBlock = TextContentBlock | ImageContentBlock;
 const DIRECT_IMAGE_MEDIA = new Set<string>(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 
 /** 规格建议的图片编码后请求预算（与产品总附件 50MB 解耦）。 */
-const MAX_ENCODED_IMAGE_REQUEST_BYTES = 30 * 1024 * 1024;
+export const MAX_ENCODED_IMAGE_REQUEST_BYTES = 30 * 1024 * 1024;
 
-function asImageMediaType(mimeType: string): ImageMediaType {
+/**
+ * R1-P2-03 / R1-P1-03（round-001）：直传图片读盘 → 空文件拒 → 真实字节预算 → 30MB 编码上限
+ * → image base64 content block 序列。CHAT_STEER 与 CHAT_SEND 驻留复用通道同源复用（原两通道
+ * 各自裸 readFile/无条件直发——0 字节图与超预算图直发上游、读盘异常裸抛 IPC）。
+ * pathFiles 为已过挂载校验的非图片记录（计入 validateSendBudget 真实字节预算面）。
+ * 只返回 image 块——文本块（路径说明/用户文字/默认指令）由调用方按通道语义组装。
+ */
+export async function buildDirectImageContentBlocks(
+  images: Array<{ record: AttachmentRecord; absolutePath: string }>,
+  pathFiles: Array<{ record: AttachmentRecord }> = [],
+): Promise<ImageContentBlock[]> {
+  const imageBlocks: ImageContentBlock[] = [];
+  const realBudgetItems: Array<{ kind: AttachmentRecord['kind']; sizeBytes: number; encodedImageBytes?: number }> = [];
+  let encodedImageTotal = 0;
+  for (const { record, absolutePath } of images) {
+    let bytes: Buffer;
+    try {
+      bytes = await fsp.readFile(absolutePath);
+    } catch {
+      throw new AttachmentInputError(`附件「${record.filename}」无法读取，可能已被删除或损坏。`);
+    }
+    if (bytes.byteLength <= 0) {
+      throw new AttachmentInputError(`附件「${record.filename}」内容为空。`);
+    }
+    const encoded = computeBase64Bytes(bytes.byteLength);
+    encodedImageTotal += encoded;
+    realBudgetItems.push({
+      kind: 'image',
+      sizeBytes: bytes.byteLength,
+      encodedImageBytes: encoded,
+    });
+    const mediaType = asImageMediaType(record.mimeType);
+    imageBlocks.push({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: mediaType,
+        data: bytes.toString('base64'),
+      },
+    });
+  }
+  for (const { record } of pathFiles) {
+    realBudgetItems.push({ kind: record.kind, sizeBytes: record.sizeBytes });
+  }
+  const realBudget = validateSendBudget(realBudgetItems);
+  if (!realBudget.ok) throw new AttachmentInputError(realBudget.message);
+  if (encodedImageTotal > MAX_ENCODED_IMAGE_REQUEST_BYTES) {
+    throw new AttachmentInputError(
+      `图片编码后约 ${Math.ceil(encodedImageTotal / (1024 * 1024))} MB，超过约 30 MB 请求上限，请减少图片或压缩后重试。`,
+    );
+  }
+  return imageBlocks;
+}
+
+/** P5（CHAT_STEER 直传图片直通）：mimeType → 受支持图片媒体类型（导出供 steer 通道同源使用）。 */
+export function asImageMediaType(mimeType: string): ImageMediaType {
   const normalized = mimeType.trim().toLowerCase();
   if (!DIRECT_IMAGE_MEDIA.has(normalized)) {
     throw new AttachmentInputError(`不支持的图片类型：${mimeType}`);
@@ -293,6 +352,9 @@ export async function prepareAttachmentPrompt(input: {
   const userMessage: SDKUserMessage = {
     type: 'user',
     parent_tool_use_id: null,
+    // P7（五项增强 2026-12-01）：宿主传入的 SDKUserMessage.uuid——T5c 实证 CLI 严格采用客户端
+    // 传入 uuid 作为 rewindFiles 检查点 ID。与落库 sdk_message_uuid 同源（payload.clientMessageId）。
+    uuid: payload.clientMessageId as SDKUserMessage['uuid'],
     message: {
       role: 'user',
       content,
