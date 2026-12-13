@@ -185,9 +185,16 @@ async function main(): Promise<void> {
         await sleep(500);
         assert.ok(isAlive(b) && isAlive(c), 'B/C 未能存活启动（夹具失效）');
         scheduleWindowsTreeKill(uuid);
-        await sleep(6000); // PS 枚举 1-3s + 余量
-        assert.ok(!isAlive(c), '对照 C 未被树杀击杀（排除子句误伤主机制）');
-        assert.ok(isAlive(b), '探针形态 B 被同链树杀击杀——「探针后起仍被击杀」回归，契约 #1 破坏');
+        // R5-P3-04（2026-12-13 回路外既有问题修复）：改串行判序，消除双进程竞态假绿——先等 C 死，
+        // 再验 B 在「原 6s 时间轴自树杀起算扣除 C 死亡耗时」的剩余窗口内未被同链击杀（不足 1500ms
+        // 取下限）。原 Promise.all 并行等待在高负载下失效：PS 枚举超 6s、WMI 先杀 C 后杀 B（间隔
+        // 150-500ms）时 waitForExit(b,6000) 早已超时返 false，C 刚死即判 isAlive(b) 仍 true 而假绿，
+        // 看不到 B 随后被杀。串行确保 B 观察窗真正覆盖 C→B 的击杀间隔（断言语义不变）。
+        const t0 = Date.now();
+        const cDied = await waitForExit(c, 20000);
+        assert.ok(cDied, '对照 C 未被树杀击杀（排除子句误伤主机制）');
+        const bExitedEarly = await waitForExit(b, Math.max(1500, 6000 - (Date.now() - t0)));
+        assert.ok(!bExitedEarly && isAlive(b), '探针形态 B 被同链树杀击杀——「探针后起仍被击杀」回归，契约 #1 破坏');
       } finally {
         for (const p of [b, c]) {
           try { if (isAlive(p)) p.kill('SIGKILL'); } catch { /* 清理尽力而为 */ }
@@ -227,7 +234,7 @@ async function main(): Promise<void> {
       'twoPhaseReasons 形被改',
     );
     assert.ok(kpRegion.includes("if (query && (twoPhaseReasons || reason === 'user')) {"), 'user 两段式成员形被改');
-    assert.ok(kpRegion.includes('const graceMs = reason === \'user\' ? 1500 : 5000;'), 'user 短窗/系统族 5000 窗被改');
+    assert.ok(kpRegion.includes('const graceMs = reason === \'user\' ? 4500 : 5000;'), 'user 短窗/系统族 5000 窗被改');
   });
 
   console.log('\n--- B2-04 F2 接管守卫行为对照：有接管跳过 / 无接管照杀 / 取空链不误杀（条款2·vm 注入驱动） ---');
