@@ -240,6 +240,13 @@ export const useTaskStore = defineStore('task', {
           const msg = payload.data?.message as Message | undefined;
           if (msg) {
             sessionStore.addMessage(msg);
+            // R3-P2-02（2026-12-11）：队列自动派发/立即执行只发本事件、不发 persisted_message
+            //（use-chat 归档钩子只监听后者），非 Agent 终态后台任务会永久滞留当前区、与
+            // § 子Agent 历史抽屉行为分裂。role=user 且非插话时无条件补齐归档——不限 isActive，
+            // 兼顾非当前会话的后台队列自动派发（addMessage 已按会话归属守卫、归档按桶幂等）。
+            if (msg.role === 'user' && msg.processKind !== 'user:steer') {
+              sessionStore.archiveTerminalBackgroundTasks(msg.sessionId);
+            }
             // P1-3：队列驱动的回合没有直发链路的 turnStartIndex 写入点——消息入列后按
             // 共享口径重算回合边界，否则流式去重会把上一回合/全部历史正文与思考隐藏到回合结束。
             if (msg.sessionId === sessionStore.activeSession?.id) {
