@@ -9,6 +9,7 @@
 import { computed } from 'vue';
 import { useSessionStore } from '../../stores/session-store';
 import { useNow } from '../../composables/use-now';
+import { selectRunningBackgroundTasks, countRunningBackgroundByKind, formatBackgroundRunningHint } from '../../utils/subagent-groups';
 import { formatDurationMs, formatEndedAt } from '../../../shared/format-duration';
 
 const sessionStore = useSessionStore();
@@ -50,6 +51,23 @@ const PHASE_META: Record<Phase, { label: string; mod: string }> = {
   generating: { label: '生成回复中', mod: 'turn-timer__phase--generating' },
 };
 const phaseMeta = computed(() => PHASE_META[phase.value]);
+
+// P5（五项增强 2026-12-01）：后台运行指示——sending 释放（前台回合已收口）但仍有活跃后台
+// 工作时展示轻量单行状态提示（TC04 渲染层释放面）。
+// B3（2026-12-10）：输入框上方极简单行分类提示（边界 1B 选 1）——按「子 Agent」与「后台任务」
+// 两类分别计数并精确分档（S>0/B>0/双类/残差兜底 N），零列表、零链接、零停止按钮。
+// A4 的「BackgroundTaskBar 在场即让位」抑制门已随该组件删除（停止按钮全界面收口到右侧栏）。
+const activeBackgroundTaskCount = computed(() => sessionStore.activeBackgroundTaskCount);
+const showBackgroundIndicator = computed(() => !sending.value && activeBackgroundTaskCount.value > 0);
+// 运行中任务单一来源（R1-M-04 语义保持）：与右侧面板同口径的 !status 非终态列表。
+const runningTasks = computed(() =>
+  selectRunningBackgroundTasks(sessionStore.activeBackgroundTasks),
+);
+// 分类计数（子 Agent / 非 Agent 后台任务）→ 4 种互斥文案 + 残差兜底（S=0,B=0,N>0）。
+const backgroundHintText = computed(() => {
+  const { subAgentCount, bgTaskCount } = countRunningBackgroundByKind(runningTasks.value);
+  return formatBackgroundRunningHint(subAgentCount, bgTaskCount, activeBackgroundTaskCount.value);
+});
 </script>
 
 <template>
@@ -65,7 +83,25 @@ const phaseMeta = computed(() => PHASE_META[phase.value]);
         {{ phaseMeta.label }}
       </span>
     </div>
-    <div v-else-if="lastMeta" class="turn-timer turn-timer--done" role="status" title="上次回复的耗时与结束时间（已持久化）">
+    <!-- B3（2026-12-10）：输入框上方极简单行分类提示——纯 role=status 单行（无列表/无链接/
+         无停止按钮）。sending 期不叠第二行（v-if="sending" 分支优先占位）。title 精确保留
+         「后台运行中」字面（tdd-midrun-steer-bg-keepalive-verify.ts:489）。 -->
+    <div
+      v-else-if="showBackgroundIndicator && backgroundHintText"
+      class="turn-timer turn-timer--bg"
+      data-testid="turn-timer-bg-hint"
+      role="status"
+      aria-live="polite"
+      title="后台运行中，主会话空闲可直接发新消息"
+    >
+      <span class="turn-timer__lead">
+        <span class="turn-timer__bg-dot" aria-hidden="true"></span>
+        <span class="turn-timer__label">{{ backgroundHintText }}</span>
+      </span>
+    </div>
+    <!-- A4：lastMeta 分支叠加 !showBackgroundIndicator——驻留期主回合刚收口时后台指示优先于
+         完成态（保 tdd-midrun-steer-bg-keepalive-verify.ts:484-491 字面语义）。 -->
+    <div v-else-if="lastMeta && !showBackgroundIndicator" class="turn-timer turn-timer--done" role="status" title="上次回复的耗时与结束时间（已持久化）">
       <span class="turn-timer__lead">
         <span class="turn-timer__done-dot" aria-hidden="true"></span>
         <span class="turn-timer__label">本次回复</span>
@@ -185,6 +221,20 @@ const phaseMeta = computed(() => PHASE_META[phase.value]);
 /* B1 完成态：静态绿点（无 ping）+ muted 结束时刻；数字口径与运行中计时一致（tabular-nums）。 */
 .turn-timer--done .turn-timer__time {
   color: var(--color-success);
+}
+
+/* R3-M-04 注释纠偏：后台运行指示——静态 info 色点（无 ping）+ 600 字重标签；与完成态经模板
+   v-else-if 分支互斥（完成态分支另叠加 !showBackgroundIndicator，后台在场时完成态不渲染）。 */
+.turn-timer--bg .turn-timer__label {
+  color: var(--color-info);
+  font-weight: 600;
+}
+.turn-timer__bg-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--color-info);
 }
 .turn-timer__done-dot {
   width: 8px;

@@ -13,6 +13,7 @@ import type {
   ExportImagePhase,
   ExportImageProgressPayload,
   PngCaptureSelfResponse,
+  RenderableMessage,
 } from '@shared/types/export-image';
 import type { ThemePalette } from '@shared/constants';
 import { groupMessagesForRender, type RenderItem } from '../utils/group-messages';
@@ -27,6 +28,10 @@ const MAX_PAGES = DEFAULT_EXPORT_BUDGET.maxPageCount; // 100
 export const runnerState = reactive({
   phase: 'preparing' as ExportImagePhase,
   items: [] as RenderItem[],
+  // B4（2026-12-10 主对话流去噪，F-P3-01）：全量 job.messages 透传——system:task_notification
+  // 移出 items 后，长图导出仍须从全量消息推导 taskOutcomesByToolUseId 与 interruptedFinalTextIds
+  // （分页切片不含通知/中止行时工具行终态与中断脚注仍准确）。
+  messages: [] as RenderableMessage[],
   sessionName: '',
   exportedAt: '',
   // hb10 P2-11：splitPages 预检命中的超长单条（条目序号定位），runExport 据此快速失败。
@@ -188,6 +193,11 @@ export async function runExport(): Promise<void> {
       return;
     }
 
+    // B4（F-P3-01）：先写全量 messages（终态/中断脚注推导源），再写分页切片 items。
+    // 快照 messages 的附件为 ExportAttachmentSnapshot 窄投影（导出渲染专用），与主对话
+    // AttachmentSummary 形状不同；终态/脚注推导只读 processKind/toolUseId/durationMs/role 等
+    // 公共字段，故此处按申报的 RenderableMessage[] 承载（附件完备性由下方 .msg-att 计数钉自证）。
+    runnerState.messages = job.messages as unknown as RenderableMessage[];
     runnerState.items = items;
     report(api, job.jobId, { phase: 'planning', page: 0, totalPages: 0, segment: 0, segmentsInPage: 0, message: '正在排版长图…' });
     await waitStable();
@@ -281,6 +291,12 @@ export async function runExport(): Promise<void> {
     } catch {
       // finish 也失败（IPC 通道已死）：无更多兜底，主进程看门狗按无进展收口。
     }
+  } finally {
+    // B4（F-P3-01）：导出收口后清空全量 messages（防跨 job 残留到下一次导出的终态推导）。
+    runnerState.messages = [];
+    // R3-M-02（2026-12-10 独立评审 round3）：items 与 messages 对称清空（renderItems 快照
+    // 残留同理防跨导出污染；生产每次导出独立建/毁窗，纯防御性收口）。
+    runnerState.items = [];
   }
 }
 

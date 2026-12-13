@@ -1,5 +1,5 @@
 // api.ts
-// preload 桥：通过 contextBridge 把 IPC 调用暴露为 window.claudeLink（129 个方法，随下方 ClaudeLinkAPI 接口成员增减同步）。
+// preload 桥：通过 contextBridge 把 IPC 调用暴露为 window.claudeLink（134 个方法，随下方 ClaudeLinkAPI 接口成员增减同步）。
 // 渲染进程 window.claudeLink.xxx() → ipcRenderer.invoke(IPC_CHANNELS.XXX) → ipc-handlers 的对应 handler。
 
 import { ipcRenderer } from 'electron';
@@ -7,7 +7,7 @@ import type { AppConfig, McpManagedServer, ModelInfo, ProviderLibrarySnapshot, P
 import type { Session, Message } from '../shared/types/session';
 import type { Task, QueueOverview } from '../shared/types/task';
 import type { AttachmentSummary, AttachmentPreviewResponse, ChatSendPayload, SendMessageResult, CloneMessageAttachmentsResult } from '../shared/types/attachment';
-import type { ChatEventPayload, QueueEventPayload, ContextStatsPayload, InteractionPromptCancelPayload, InteractionPromptPayload, InteractionPromptResponsePayload, InteractionHistoryEntry, RecordInteractionHistoryInput, StageAttachmentBytesInput, AttachmentPreviewRequest, PickAttachmentsResult, CommandChangedPayload, CommandGlobalChangedPayload, SessionCommandSnapshot, SessionCreateSpec, WebAccessInfoView, FsPreviewResult } from '../shared/types/ipc';
+import type { ChatEventPayload, QueueEventPayload, ContextStatsPayload, InteractionPromptCancelPayload, InteractionPromptPayload, InteractionPromptResponsePayload, InteractionHistoryEntry, RecordInteractionHistoryInput, StageAttachmentBytesInput, AttachmentPreviewRequest, PickAttachmentsResult, CommandChangedPayload, CommandGlobalChangedPayload, SessionCommandSnapshot, SessionCreateSpec, WebAccessInfoView, FsPreviewResult, EditLastUserMessagePayload, EditLastUserMessageResult, StopRunningTaskResult } from '../shared/types/ipc';
 import type { CliDetectionResult } from '../shared/types/cli';
 // P5 AI 回复翻译：载荷类型真相源在 shared/translation-core（先例 topic-analyzer-core 纯函数三端共用）。
 import type { TranslationEventPayload, TranslationProbeResult, TranslationStartResult, TranslationStateView, TranslationTarget } from '../shared/translation-core';
@@ -183,10 +183,23 @@ export interface TurnApiRetryTransientView {
   sdkMaxRetries?: number;
 }
 
-/** 后台任务（system task_*）记录（turn-projection.TurnBackgroundTask 镜像）。 */
+/** 后台任务（system task_*）记录（turn-projection.TurnBackgroundTask 镜像）。
+ *  P8：镜像可选元数据与终态 status（子 Agent 反查 + 刷新恢复，防终态复活）。
+ *  B1（2026-12-10）：同步增补 progressDescription/finishedAt/usage/summary/outputFile 五可选字段。 */
 export interface TurnBackgroundTaskView {
+  taskId?: string;
   startedAtServer: number;
   lastProgress?: unknown;
+  toolUseId?: string;
+  description?: string;
+  taskType?: string;
+  subagentType?: string;
+  status?: 'completed' | 'failed' | 'stopped';
+  progressDescription?: string;
+  finishedAt?: number;
+  usage?: { totalTokens?: number; toolUses?: number; durationMs?: number };
+  summary?: string;
+  outputFile?: string;
 }
 
 /** 回合投影快照（turn-projection.TurnProjectionSnapshot 镜像；serverNow 由查询时刻回填，
@@ -214,6 +227,14 @@ export interface TurnProjectionSnapshotView {
   backgroundTasks: Record<string, TurnBackgroundTaskView>;
   endedAt: number | null;
   outcome: 'success' | 'error' | 'interrupted' | null;
+  // P5（五项增强 2026-12-01）：后台驻留态（background_residency_changed 与 getRuntimeSnapshot
+  // 驱动；无进行中投影但存在驻留/待桥接摘要时主进程仍回含这些字段的快照——TC16 双端无偏差还原）。
+  backgroundResiding: boolean;
+  backgroundableToolUseIds: string[];
+  // R1-P1-05（round-001 B4 批）：驻留活跃后台任务 id 集（镜像主进程 turn-projection 快照同名字段；
+  // 渲染层 applyBackgroundResidency 据此还原驻留任务数，缺省时从非终态 backgroundTasks 派生）。
+  backgroundActiveTaskIds: string[];
+  interruptedThinkingBridge: import('../shared/types/cli').InterruptedThinkingBridgeView | null;
 }
 
 /** 进行中回合概览条目（turn-projection.TurnRunningEntry 镜像：仅未 ended 的投影）。 */
@@ -223,6 +244,11 @@ export interface TurnRunningOverviewEntry {
   generation: number;
   /** 概览捕获时刻主进程时钟（与快照 serverNow 同语义，供渲染端时钟偏移校正）。 */
   serverNow: number;
+  // ── A3（2026-12-05 七项修复）：镜像主进程三可选后台字段——纯后台驻留条目 startedAt:0 /
+  // generation:-1，渲染层据背景字段水合后台任务条、不调 markRunning（零新增 IPC 通道）。
+  backgroundResiding?: boolean;
+  backgroundActiveTaskIds?: string[];
+  backgroundableToolUseIds?: string[];
 }
 
 export interface ClaudeLinkAPI {
@@ -307,6 +333,20 @@ export interface ClaudeLinkAPI {
   onTranslationEvent: (callback: (payload: TranslationEventPayload) => void) => () => void;
   removeTranslationListener: () => void;
   sendMessage: (sessionId: string, payload: ChatSendPayload) => Promise<SendMessageResult>;
+  // P5（五项增强 2026-12-01）：运行中「中途引导」——长开流 push priority:'next' 温和注入（T1）；
+  // 附件双轨（D-03）：直传图片原生直通 / 未挂载非图片 fail-closed 拒收并保留草稿。
+  steerChat: (sessionId: string, payload: ChatSendPayload) => Promise<SendMessageResult>;
+  // P5：前台工具「转后台」——后端严校 backgroundableToolUseIds.has（D-04），未就绪返 { ok:false, message }。
+  backgroundRunningTask: (sessionId: string, toolUseId: string) => Promise<{ ok: boolean; message?: string }>;
+  // P8（五项增强 2026-12-01）：后台任务/子 Agent 独立单任务停止（8s 有界超时 + 在飞去重，
+  // 零连坐；桥接只读返 { ok:false, code:'bridge_readonly' }——D-10）。
+  stopRunningTask: (sessionId: string, taskId: string) => Promise<StopRunningTaskResult>;
+  // P6（五项增强 2026-12-01）：点胶囊 [×] 清除待桥接思考摘要（主进程 broadcast 双端同步消失）。
+  // R1-P3-02（round-001）：对齐计划 §3.4-B——返回实际是否删除了摘要（不存在=幂等 no-op 返 false）。
+  dismissInterruptedThinkingBridge: (sessionId: string) => Promise<boolean>;
+  // P7（五项增强 2026-12-01）：最后一条用户消息编辑重发与彻底撤回（原子 7 步：预检 → 停稳 →
+  // 可选 rewindFiles → CLI 截断/forkSession → 单事务清 DB+写本会话配置 → 广播 → 发新回合）。
+  editLastUserMessage: (sessionId: string, payload: EditLastUserMessagePayload) => Promise<EditLastUserMessageResult>;
   abortChat: (sessionId: string) => Promise<void>;
   /** 批次二 #3：运行中回合中途切权限档（streaming 控制请求）；无运行回合返回 false。 */
   setRunningPermissionMode: (sessionId: string, mode: string | null) => Promise<boolean>;
@@ -534,6 +574,19 @@ export function createApi(): ClaudeLinkAPI {
     },
     removeTranslationListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.TRANSLATION_EVENT),
     sendMessage: (sessionId, payload) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_SEND, sessionId, payload),
+    // P5：中途引导 / 转后台（载荷/返回形态与桌面 CHAT_SEND 同源）。
+    steerChat: (sessionId, payload) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_STEER, sessionId, payload),
+    backgroundRunningTask: (sessionId, toolUseId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.CHAT_BACKGROUND_TASK, sessionId, toolUseId) as Promise<{ ok: boolean; message?: string }>,
+    // P8：单任务停止（空参/桥接只读/无活进程/超时均结构化返回，零未捕获异常）。
+    stopRunningTask: (sessionId, taskId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.CHAT_STOP_TASK, sessionId, taskId) as Promise<StopRunningTaskResult>,
+    // P6：点胶囊 [×] 清除待桥接摘要（幂等；主进程 broadcast 同步双端）。R1-P3-02：返回实际是否删除。
+    dismissInterruptedThinkingBridge: (sessionId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.CHAT_DISMISS_THINKING_BRIDGE, sessionId) as Promise<boolean>,
+    // P7：编辑重发与彻底撤回（原子 7 步；web 端 120s 超时见 web-bridge CHANNEL_TIMEOUT_MS）。
+    editLastUserMessage: (sessionId, payload) =>
+      ipcRenderer.invoke(IPC_CHANNELS.CHAT_EDIT_LAST_USER_MESSAGE, sessionId, payload) as Promise<EditLastUserMessageResult>,
     abortChat: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ABORT, sessionId),
     setRunningPermissionMode: (sessionId, mode) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_SET_PERMISSION_MODE, sessionId, mode),
     // SA-2（回合投影只读查询）：两通道直连主进程内存投影，无 DB/事件流副作用。

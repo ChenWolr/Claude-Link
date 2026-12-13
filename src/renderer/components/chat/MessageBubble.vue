@@ -14,7 +14,21 @@ import TranslationViewport from './TranslationViewport.vue';
 import { useTranslationStore } from '../../stores/translation-store';
 import { useTranslationDisplay } from '../../composables/use-translation-display';
 
-const props = defineProps<{ message: RenderableMessage; exportMode?: boolean; interrupted?: boolean }>();
+const props = defineProps<{
+  message: RenderableMessage;
+  exportMode?: boolean;
+  interrupted?: boolean;
+  // P7（五项增强 2026-12-01）：编辑入口——true = 本消息是该会话最后一条真实用户消息。
+  canEdit?: boolean;
+  // P7：本消息正处于编辑态（原气泡保留 + 下方渲染「✎ 正在下方编辑」占位）。
+  isBeingEdited?: boolean;
+}>();
+
+// P7：编辑事件上抛（ChatPage → composer-edit-store.enterEdit）；占位点击聚焦主输入框（TC15）。
+const emit = defineEmits<{
+  edit: [message: RenderableMessage];
+  focusComposer: [];
+}>();
 
 // 导出模式用 export profile：Mermaid 渲染、代码换行、图片 eager、无灯箱按钮化。
 // 第五轮方案替换（2026-09-27）：user 气泡不再走 markdown 渲染——CommonMark 把 ≥2 连续空行
@@ -23,6 +37,12 @@ const props = defineProps<{ message: RenderableMessage; exportMode?: boolean; in
 const renderedContent = computed(() => renderMarkdown(props.message.content, props.exportMode ? 'export' : 'rich'));
 const hasContent = computed(() => props.message.content.trim().length > 0);
 const attachments = computed(() => props.message.attachments ?? []);
+
+// ── B4（2026-12-10 主对话流去噪，IR2-P2-05）：后台任务终态通知胶囊彻底退场 ──────────
+// processKind === 'system:task_notification' 不再在气泡层渲染任何胶囊/唤醒标题行（边界 2A）：
+// 该消息由 group-messages 主循环作为「不可见结构边界」消费（close(); continue;，不推入 items），
+// 故本组件不会收到它；此处亦不再保留相关 computed 与样式（自然消亡）。终态信息改由主对话
+// 派发工具行承载（taskOutcomes）。
 
 // ── P5 挂载点 A（2026-11-19 UI 五点批次）：assistant 正文位译文/原文二选一（变体三·沉浸替换式）──
 // 译文 entry 按 target {kind:'message', messageId} 从 translation-store 投影查得（状态源在主进程）。
@@ -209,8 +229,11 @@ async function copyMessage(): Promise<void> {
        wrap 承接原 align-self；A3（2026-11-23）后时间行在气泡内，wrap 内只有气泡一个子元素。 -->
   <div :class="['bubble-wrap', `bubble-wrap--${message.role}`]"
        :data-testid="message.role === 'user' ? 'user-bubble-wrap' : undefined">
+    <!-- B4（2026-12-10 主对话流去噪，IR2-P2-05）：后台终态通知胶囊分支彻底移除——
+         system:task_notification 由 group-messages 作为不可见结构边界消费（不进 items），
+         本组件不再短路渲染任何胶囊/唤醒标题行（边界 2A）；单根 .bubble-wrap 保持。 -->
     <div :class="['bubble', `bubble--${message.role}`, { 'bubble--error': message.isError === true }]">
-      <!-- UI13-P5：user 的「你」角色头移除（元信息迁至时间行；A3（2026-11-23）后在气泡内 meta--sent
+    <!-- UI13-P5：user 的「你」角色头移除（元信息迁至时间行；A3（2026-11-23）后在气泡内 meta--sent
            行）；system 本无角色头，
            assistant/tool 的「Claude」头保留（渲染逐字节不变）。v-if 排除 user 后 role 类型收窄，
            原 `role === 'user' ? '你' : 'Claude'` 三元成不可达死代码且 vue-tsc 报 TS2367，
@@ -294,7 +317,31 @@ async function copyMessage(): Promise<void> {
           class="bubble__queue-tag"
           title="此消息由队列任务到点/立即执行时发送"
         >来自队列</span>
+        <!-- P5（五项增强 2026-12-01）：运行中「中途引导」标——processKind==='user:steer' 时
+             底部 meta 渲染轻量标签（D-08：引导消息不切裂同轮去重边界，仅作视觉标识）。 -->
+        <span
+          v-if="!exportMode && message.processKind === 'user:steer'"
+          class="bubble__steer-tag"
+          title="此消息为运行中发送的中途引导（不打断当前回复）"
+        >中途引导</span>
         <span class="bubble__meta-spacer"></span>
+        <!-- A1（2026-12-05 七项修复，裁决 R6）：编辑钮内联迁入 meta--sent 行——spacer 之后、
+             copy 之前同行渲染（紧邻复制钮左侧），不再另起独立行。四门控与原 P7 独立行一致：
+             导出/只读（canEdit=false）/编辑态中/非 user 均严格隐藏。 -->
+        <button
+          v-if="!exportMode && canEdit && !isBeingEdited && message.role === 'user'"
+          type="button"
+          class="bubble__edit"
+          data-testid="message-edit-btn"
+          title="编辑并重新发送"
+          aria-label="编辑并重新发送"
+          @click="emit('edit', message)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+          </svg>
+        </button>
         <button
           v-if="!exportMode && (message.role === 'user' || message.role === 'assistant')"
           type="button"
@@ -334,7 +381,29 @@ async function copyMessage(): Promise<void> {
         </button>
       </div>
       <div v-else-if="!exportMode && (message.role === 'user' || message.role === 'assistant')" class="bubble__meta bubble__meta--bare">
+        <!-- NOTE-04（round-001）：bare 分支与 sent 分支对称——steer 消息走 bare 形态时同样渲染引导标。 -->
+        <span
+          v-if="!exportMode && message.processKind === 'user:steer'"
+          class="bubble__steer-tag"
+          title="此消息为运行中发送的中途引导（不打断当前回复）"
+        >中途引导</span>
         <span class="bubble__meta-spacer"></span>
+        <!-- A1（2026-12-05 七项修复，裁决 R6）：bare 分支对称内联——createdAt 缺失/非法退化路径
+             不丢编辑钮，同行紧邻复制钮左侧（与 sent 分支同一 v-if 门控字面，防两分支漂移）。 -->
+        <button
+          v-if="!exportMode && canEdit && !isBeingEdited && message.role === 'user'"
+          type="button"
+          class="bubble__edit"
+          data-testid="message-edit-btn"
+          title="编辑并重新发送"
+          aria-label="编辑并重新发送"
+          @click="emit('edit', message)"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+          </svg>
+        </button>
         <button
           type="button"
           class="bubble__copy"
@@ -349,6 +418,19 @@ async function copyMessage(): Promise<void> {
           </svg>
         </button>
       </div>
+      <!-- A1（2026-12-05 七项修复，裁决 R6）：编辑钮已内联迁入 meta--sent / meta--bare 两分支
+           （spacer 之后、copy 之前同行渲染），原独立行容器彻底移除——
+           任何 user 气泡形态均经 meta 链四分支之一承载按钮（v-else-if 链收尾 bare 分支
+           v-else-if="!exportMode && (user||assistant)"，与原独立行可达域完全一致）。
+           编辑态占位提示保留（点击仅聚焦主输入框，不滚动——TC15）。 -->
+      <button
+        v-if="isBeingEdited && !exportMode"
+        type="button"
+        class="bubble__editing-hint"
+        data-testid="editing-below-hint"
+        title="点击聚焦输入框"
+        @click="emit('focusComposer')"
+      >✎ 正在下方编辑</button>
     </div>
   </div>
 </template>
@@ -364,6 +446,66 @@ async function copyMessage(): Promise<void> {
   display: flex;
   flex-direction: column;
   max-width: 100%;
+}
+
+/* B4（2026-12-10 主对话流去噪，IR2-P2-05）：原终态通知胶囊样式块随胶囊渲染分支一并移除
+   （system:task_notification 不再在气泡层渲染，终态信息由主对话派发工具行承载）。 */
+
+/* A1（2026-12-05 七项修复，裁决 R6）：编辑钮（meta 行内联，紧邻复制钮左侧）——
+   与 .bubble__copy 完全同家族：padding 4px + border 1px + radius-sm + panel-soft 底，
+   间距由 .bubble__meta 的 gap: 5px 承载；13px 铅笔图标与 copy 图标同族；
+   flex-shrink: 0 防窄气泡挤压（R6），配色全走权威 token（严禁 surface/secondary/primary）。 */
+.bubble__edit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-panel-soft);
+  color: var(--color-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.bubble__edit svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  display: block;
+}
+
+/* hover 同族（copy hover 口径）：切 accent 色 + panel-soft 派生底 + accent 派生描边。 */
+.bubble__edit:hover {
+  color: var(--color-accent-strong);
+  background: color-mix(in srgb, var(--color-accent) 12%, var(--color-panel-soft));
+  border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-border));
+}
+
+.bubble__edit:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+/* P7：「正在下方编辑」占位条（气泡下方；点击仅聚焦输入框不滚动）。 */
+.bubble__editing-hint {
+  margin-top: 4px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0 4px;
+  text-align: inherit;
+}
+
+.bubble__editing-hint:hover {
+  color: var(--color-text);
 }
 
 .bubble-wrap--user {
@@ -503,6 +645,18 @@ async function copyMessage(): Promise<void> {
   letter-spacing: 0;
 }
 
+/* P5：中途引导标（与队列标同形 pill；info 色区分语义）。 */
+.bubble__steer-tag {
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-info) 14%, transparent);
+  color: var(--color-info);
+  padding: 1px 7px;
+  font-size: 0.625rem;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
 .bubble--user .bubble__role,
 .bubble--assistant .bubble__role,
 .bubble--tool .bubble__role {
@@ -572,11 +726,19 @@ async function copyMessage(): Promise<void> {
   white-space: nowrap;
 }
 
-/* 无时间行的 meta 行（A3-5）：只剩行尾复制钮——不留分隔线与 8px 上间距。 */
+/* 无时间行的 meta 行（A3-5）：只剩行尾复制钮——不留分隔线与 8px 上间距。
+   A1（2026-12-05 裁决 R6）：显式 nowrap——极短 1 字符用户消息窄气泡下，
+   编辑钮/复制钮绝不折行到下一行（内联编辑钮后行内元素增多，nowrap 是硬约束）。 */
 .bubble__meta--bare {
   margin-top: 4px;
   padding-top: 0;
   border-top: 0;
+  flex-wrap: nowrap;
+}
+
+/* A1（2026-12-05 裁决 R6）：带时间 meta 行显式 nowrap——短气泡不折行，编辑钮保持复制钮左侧同行。 */
+.bubble__meta--sent {
+  flex-wrap: nowrap;
 }
 
 .bubble__meta-spacer {

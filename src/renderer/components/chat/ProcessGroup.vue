@@ -17,6 +17,8 @@ export default { name: 'ProcessGroup' };
 import { computed, useId } from 'vue';
 import type { RenderableMessage } from '../../../shared/types/export-image';
 import type { Message } from '../../../shared/types/session';
+import { isAsyncAgentLaunchResult, type BackgroundTaskOutcome } from '../../../shared/task-notification';
+import { SUB_AGENT_TOOL_NAMES } from '../../../shared/process-kind';
 import { isFoldable, type FoldStats } from '../../utils/group-messages';
 import { useSessionStore } from '../../stores/session-store';
 import ThinkingBlock from './ThinkingBlock.vue';
@@ -30,10 +32,43 @@ const panelId = useId();
 // C：后台任务反查——该 toolUseId 是否有运行中的后台任务（task_* 的 toolUseId 匹配）。
 // 主流程工具行据此标注「后台运行中」（后台 Bash 的 tool_result 已回但实际后台仍在跑）。
 // P5（2026-10-22）：只反查当前活动会话的后台任务桶（activeBackgroundTasks）。
+// A4（2026-12-05，A4-05）：追加异步启动回执命中——配对 tool_use 为 Agent/Task 类且其
+// tool_result 内容是「异步已启动」（isAsyncAgentLaunchResult 单源判定）且无终态通知时视作
+// 仍在后台运行（防 10ms 假绿勾/防过程组静默收起），绝不把该行判成默认 ✓。
+// R1-F-A4-02（round-002）：工具类型约束不可省——普通 Read 正文也含 async_launched 字样。
 const backgroundToolUseIds = computed(() => {
+  // R1-LN-P3-2（round-002 裁定）：去掉 exportMode 早退——导出长图仍须把运行中后台行
+  // 渲染成「🔁 后台运行中」（:202 成员判定），不再因早退落回 v-else-if="result" 的默认 ✓。
+  // 内层 hasRunningBackgroundTool 自带 exportMode 早退，A4-06b（导出下停止钮不渲染）不变。
   const ids = new Set<string>();
+  // B4（2026-12-10，F-P1-06 配套）：终态 live 卡（有 status）单独收进 terminalLiveIds——
+  // 异步回执兜底须排除它们（终态已到达时不再判「后台运行中」，避免实时终态刚到时误回运行态）。
+  const terminalLiveIds = new Set<string>();
   for (const t of Object.values(store.activeBackgroundTasks)) {
-    if (t.toolUseId && !t.status) ids.add(t.toolUseId);
+    if (!t.toolUseId) continue;
+    // R3-P3-04（2026-12-10 独立评审 round3）：滞留 !status 的 live 卡不得卡住已有终态的
+    // 工具行——持久化/聚合终态（taskOutcomes）在场时不再标「后台运行中」。
+    if (!t.status && !props.taskOutcomes?.[t.toolUseId]) ids.add(t.toolUseId);
+    else terminalLiveIds.add(t.toolUseId);
+  }
+  // R1-F-A4-02（round-002）：异步回执兜底必须限定「配对 tool_use 是 Agent/Task 类」——
+  // 识别器只按 tool_result 正文判断，普通 Read 文件正文若含 async_launched 字样会被误判为
+  // 后台运行。共享识别器在 subagent-groups.ts:251-255 由 subAgentIds（子 Agent 派生 id）
+  // 约束后才消费，此处同口径：先按本组 tool_use 的 processKind 建工具名反查表。
+  // processKind 由 shared/process-kind 统一产 'tool:<name>'（主进程与渲染层同源）。
+  const toolNameByUseId = new Map<string, string>();
+  for (const m of props.messages) {
+    if (m.eventType === 'tool_use' && m.toolUseId && m.processKind?.startsWith('tool:')) {
+      toolNameByUseId.set(m.toolUseId, m.processKind.slice('tool:'.length));
+    }
+  }
+  for (const m of props.messages) {
+    if (m.eventType === 'tool_result' && m.toolUseId && !ids.has(m.toolUseId)
+      && !terminalLiveIds.has(m.toolUseId)
+      && (SUB_AGENT_TOOL_NAMES as readonly string[]).includes(toolNameByUseId.get(m.toolUseId) ?? '')
+      && isAsyncAgentLaunchResult(m.content) && !props.taskOutcomes?.[m.toolUseId]) {
+      ids.add(m.toolUseId);
+    }
   }
   return ids;
 });
@@ -43,9 +78,22 @@ const props = defineProps<{
   stats: FoldStats;
   active?: boolean;
   exportMode?: boolean;
+  // A4（2026-12-05）：后台终态映射（toolUseId → outcome；MessageList 从持久化
+  // system:task_notification + live 任务卡聚合）——本组工具行真实终态数据源。
+  taskOutcomes?: Record<string, BackgroundTaskOutcome>;
 }>();
 
 const foldable = computed(() => isFoldable(props.messages.length));
+
+// R1-F-A4-01 / lineage P2-2（round-002 裁定）：恢复组作用域——外层 computed 是全会话桶
+// 成员判定源，但「本组是否含运行中后台工具」必须先确认该 toolUseId 属于本组 messages。
+// 修复前 `backgroundToolUseIds.value.size > 0` 在会话内任何后台任务运行时把**所有**已完成
+// 历史组一起展开（双血脉探针实证：本组 messages 不含 bg-1 仍 hasRunningBackgroundTool=true）。
+// 保留 exportMode 早退（A4-06b：导出下停止钮不渲染），内层成员判定对导出面仍生效（P3-2）。
+const hasRunningBackgroundTool = computed(() => {
+  if (props.exportMode) return false;
+  return props.messages.some((m) => m.toolUseId && backgroundToolUseIds.value.has(m.toolUseId));
+});
 // hb10-CHR-03：展开态跨实例存续——manualOpen/manualClosed 以 fold 首消息 id 为键，读模块级
 // 响应式 Map foldOpenState（声明见本 SFC 顶部普通 <script> 块；hb13-v A3：reactive 使 toggle
 // 的 Map.set 触发重算——旧实现非响应式 Map 置于 setup 体内，点击无效且不跨实例）。
@@ -57,7 +105,11 @@ const manualOpen = computed(() => foldOpenState.get(foldKey.value));
 const manualClosed = computed(() => manualOpen.value === false);
 const open = computed(() => {
   if (props.exportMode) return true;
+  // A4（A4-05）：含运行中后台工具的组不静默收起——manualClosed 让位（用户显式收起仍优先？不：
+  // 后台运行中组连显式收起也保持展开态过于强制，取「未显式操作过 + 运行中 → 展开」；已显式
+  // 收起的尊重用户）。实现：manualClosed 为真仍收起；否则 hasRunningBackgroundTool 强制展开。
   if (manualClosed.value) return false;
+  if (hasRunningBackgroundTool.value) return true;
   return manualOpen.value ?? (props.active || !foldable.value);
 });
 function toggle(): void {
@@ -150,6 +202,7 @@ const items = computed<GroupItem[]>(() => {
           :message-id="item.msg!.processKind === 'redacted_thinking' ? undefined : item.msg!.id"
           :sealed="thinkingSealed"
           :exportMode="exportMode"
+          :interrupted="item.msg!.processKind === 'thinking:interrupted'"
         />
         <ApiRetryRecord
           v-else-if="item.type === 'api_retry'"
@@ -168,6 +221,7 @@ const items = computed<GroupItem[]>(() => {
           :running="stats.running && !item.result && store.sending"
           :elapsedSeconds="item.use?.toolUseId ? store.toolProgress[item.use.toolUseId] : undefined"
           :backgroundRunning="item.use?.toolUseId ? backgroundToolUseIds.has(item.use.toolUseId) : false"
+          :background-outcome="item.use?.toolUseId ? (props.taskOutcomes?.[item.use.toolUseId] ?? null) : null"
           :exportMode="exportMode"
         />
       </template>

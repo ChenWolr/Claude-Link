@@ -72,6 +72,25 @@
     "scripts/tdd-ui-polish-u9-sidebar-abort-remove-verify.ts",
     "scripts/tdd-ui-polish-u10-cli-dialog-title-verify.ts",
     "scripts/tdd-ui-polish-u11-input-focus-divider-verify.ts",
+    "scripts/tdd-translate-volcengine-replace-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-translate-bing-endpoint-remove-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-session-model-isolation-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-composer-queue-toggle-route-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-midrun-steer-bg-keepalive-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-graceful-abort-thinking-bridge-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-last-message-edit-recall-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-task-subagent-hold-stop-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-a1-last-edit-inline-verify.ts", // 2026-12-05 七项修复与后台子代理新契约卷（A1–A7）
+    "scripts/tdd-a2-edit-resend-anchor-verify.ts", // 2026-12-05 七项修复与后台子代理新契约卷（A1–A7）
+    "scripts/tdd-a3-bg-subagent-backend-verify.ts", // 2026-12-05 七项修复与后台子代理新契约卷（A1–A7）
+    "scripts/tdd-a4-bg-subagent-frontend-verify.ts", // 2026-12-05 七项修复与后台子代理新契约卷（A1–A7）
+    "scripts/tdd-a5-a6-behavior-settings-verify.ts", // 2026-12-05 七项修复与后台子代理新契约卷（A1–A7）
+    "scripts/tdd-a7-pinned-breathing-priority-verify.ts", // 2026-12-05 七项修复与后台子代理新契约卷（A1–A7）
+    "scripts/tdd-bg-subagent-backend-r2-verify.ts", // 2026-12-10 后台子任务交互重构新契约卷
+    "scripts/tdd-bg-subagent-ux-frontend-verify.ts", // 2026-12-10 后台子任务交互重构新契约卷（B3 停止按钮收口 + 输入框上方单行分类提示）
+    "scripts/lib/bg-disable-zero-guard.ts", // R3-P2-07（2026-12-11 round3 F4）：禁用键零值检测器单源（a3 A3-09 与 r2 B1-10 共享导入）
+    "scripts/selftest-settings-mapping.ts", // P3-07：J4 同步卷补收类型门禁编译面（CliUsage 导入源修正后零错误）
+    "scripts/tdd-bugfix-hb10-chat-render-p3-verify.ts", // P3-07：J4 同步卷补收类型门禁编译面
     "src/renderer/env.d.ts"
   ]
 }

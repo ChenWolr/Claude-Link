@@ -86,7 +86,10 @@ const DEFAULT_CONFIG_PATH = path.join(process.env.APPDATA ?? '', 'claude-link', 
 // 「外部备环境、脚本只断言」行为（2026-11-16 T1B 闸门修复，见头注释用法①）。
 const ISO_MODE = !process.argv.includes('--config');
 let CONFIG_PATH = argOf('--config', DEFAULT_CONFIG_PATH);
-const SHOT_DIR = path.resolve('docs/reports/web-e2e-screenshots');
+// FF-06：E2E 产物根外部可配（构建副本 + 截图统一收敛）——CLAUDE_LINK_E2E_ARTIFACT_ROOT 优先，
+// 缺省保持 docs/reports 不变（原有行为零回归）。W-changes-panel 的临时 Git 夹具落在 CACHE_ROOT 下。
+const ARTIFACT_ROOT = path.resolve(process.env.CLAUDE_LINK_E2E_ARTIFACT_ROOT || 'docs/reports');
+const SHOT_DIR = path.join(ARTIFACT_ROOT, 'web-e2e-screenshots');
 const LOG_PATH = path.join(SHOT_DIR, 'run-B1-B8.log');
 const E2E_MESSAGE_TEXT = '请只回复数字 42,不要使用任何工具';
 
@@ -144,6 +147,27 @@ function flushLog() { try { fs.mkdirSync(SHOT_DIR, { recursive: true }); fs.writ
 const results = []; // {id, status: PASS|FAIL|SKIP, note}
 let envFail = null;
 function record(id, status, note) { results.push({ id, status, note: sanitize(note) }); log(`  [${id}] ${status} ${note}`); }
+// FF-13：零写入真实对账——exists/mtime/size 三态比对。缺失前后相等（both absent）算通过；
+// 出现（absent→present）、消失（present→absent）、变更（mtime 或 size 不同）任一返回失败原因。
+// 纯函数（入参为 statSync 结果或 null），便于镜像负例独立取证。
+function reconcileZeroWrite(before, after) {
+  const present = (s) => s !== null && s !== undefined;
+  if (!present(before) && !present(after)) return { ok: true, reason: 'both-absent' };
+  if (!present(before) && present(after)) return { ok: false, reason: 'appeared' };
+  if (present(before) && !present(after)) return { ok: false, reason: 'disappeared' };
+  const mtimeChanged = before.mtimeMs !== after.mtimeMs;
+  const sizeChanged = before.size !== after.size;
+  if (mtimeChanged || sizeChanged) return { ok: false, reason: `changed(mtime=${mtimeChanged},size=${sizeChanged})` };
+  return { ok: true, reason: 'unchanged' };
+}
+// R2-P2-01②（round-003 F1）：ISO 底稿缺 ANTHROPIC_API_KEY / 真实 settings.json 不可读时的统一
+// SKIP 理由（真实 CLI 回合用例守卫共用；值不含凭据与路径——旗标由 seedIsoClaudeHomeF4 置位）。
+const SKIP_NO_SEED_REASON = 'ISO 底稿缺 ANTHROPIC_API_KEY（真实 settings.json 无该键或不可读）——CLI 大概率报 Not logged in，真实 CLI 回合用例按 SKIP 口径降级（缺底稿降级，R2-P2-01②）';
+// materializeSession 缺底稿降级哨兵（非 PreconditionError：不被主流程 exit 2 捕获，走调用方
+// catch → record(FAIL)？否——调用方 catch 记 FAIL 形态静默跑挂违背指令②，故 materializeSession
+// 的 7 个调用点 catch 内先识别哨兵转记 SKIP）。
+class SkipNoSeedError extends Error {}
+function isSkipNoSeed(e) { return e instanceof SkipNoSeedError; }
 const consoleErrors = []; // 全程：任何 console error / exception = FAIL
 const exceptions = [];
 let currentCase = '(pre)';
@@ -347,6 +371,10 @@ const W_WAKE_TEXT = '请只回复数字 42,不要使用任何工具';
 // 重试前中断在飞回合 + 删除失败会话（防残留重试梯污染后续场景）；其余失败（会话卡超时等）
 // 原样上抛不重试。
 async function materializeSession(ws, label, messageText) {
+  // R2-P2-01②（round-003 F1）：ISO 底稿缺凭据 → 真实回合必挂（Not logged in）。所有真实回合
+  // 驱动用例（W-queue-panel / W-user-timestamp / W-queue-restore-* / W-turn-footnote）统一经此
+  // 守卫按既有 SKIP 口径降级；断言面零变化（旗标常绿时守卫零行为）。
+  if (!claudeHomeSeedUsable) throw new SkipNoSeedError();
   try {
     return await materializeSessionOnce(ws, label, messageText);
   } catch (e) {
@@ -538,6 +566,20 @@ async function setChatInput(ws, text) {
 }
 async function clickSend(ws) {
   await evalExpr(ws, `document.querySelector('[data-testid="chat-send-button"]')?.click(), true`);
+}
+// R1-P1-09 同步（2026-12-03 round1 评审）：queueToggleOn 恢复纯用户显式开关——排单态/引擎
+// running 不再强制拉亮【队列】钮，期望「发送=入队」的旧步骤必须先点击
+// [data-testid="queue-mode-toggle"] 显式点亮（计划 §6.2 最小同步原则）。幂等：已亮不重复点击
+//（重复点击会翻回熄灭）。
+async function lightQueueToggle(ws, label) {
+  const before = String(await evalExpr(ws, `document.querySelector('[data-testid="queue-mode-toggle"]')?.getAttribute('aria-pressed') ?? 'missing'`));
+  if (before === 'missing') {
+    throw new Error(`${label}：queue-mode-toggle 按钮不存在（queueEnabled 未开启或桥接只读隐藏）`);
+  }
+  if (before !== 'true') {
+    await evalExpr(ws, `document.querySelector('[data-testid="queue-mode-toggle"]')?.click(), true`);
+  }
+  await waitFor(`${label}：队列钮点亮（aria-pressed=true）`, () => evalOk(ws, `document.querySelector('[data-testid="queue-mode-toggle"]')?.getAttribute('aria-pressed') === 'true'`), 5);
 }
 // 右侧活动面板展开 + 切 queue Tab（W-queue-panel 同款步骤，提炼复用；reload 后 rightTab 重置
 // 'all'，任务卡 .task-item 仅在 queue tab 渲染——T1B 队列场景断言任务卡前必走）。
@@ -813,7 +855,58 @@ const ISO_APP_CDP_PORT = 9223; // 套件不直连应用 CDP（只经 Chrome 9224
 // 入库源码零本机盘符路径，隔离与清理语义不变）。
 const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache');
 if (!fs.existsSync(CACHE_ROOT)) fs.mkdirSync(CACHE_ROOT, { recursive: true });
+// FF-06：E2E 产物根 ARTIFACT_ROOT 已在文件头定义（SHOT_DIR 依赖）；W-changes-panel 临时 Git 夹具落 CACHE_ROOT。
 const ISO_DIR = path.join(CACHE_ROOT, 'claude-link-web-e2e-iso');
+// R1-P2-04（round-002 F4）：真实 CLI 家目录隔离根——spawn 应用 env 注入 CLAUDE_CONFIG_DIR
+//（应用经 buildSpawnEnv { ...process.env } 起底透传给子 CLI），CLI transcript/配置读写全落
+// 隔离目录，随 ISO teardown 一并删除。仅 ISO 模式生效（--config 外部备环境模式 spawn 非本脚本控制）。
+const ISO_CLAUDE_HOME = ISO_MODE ? path.join(ISO_DIR, 'claude-home') : null;
+// R2-P2-01（round-003 F1）：合成底稿可用旗标——seedIsoClaudeHomeF4() 摘不到 ANTHROPIC_API_KEY
+// 或真实 settings.json 不可读时置 false，真实 CLI 回合用例按 SKIP 口径降级（指令②缺底稿降级）。
+let claudeHomeSeedUsable = true;
+// 合成 .claude.json 结构键（smoke-iso 实测形态：CLI 2.1.280 起跑只需这些键；userID/machineID 为
+// 合成占位，projects 占位空对象——应用侧与会话/项目指针无关）。
+const SEED_CLAUDE_JSON = {
+  numStartups: 1,
+  hasCompletedOnboarding: true,
+  lastOnboardingVersion: '2.1.280',
+  migrationVersion: 1,
+  userID: '0'.repeat(64),
+  machineID: '0'.repeat(64),
+  firstStartTime: '2026-01-01T00:00:00.000Z',
+  tipsHistory: {},
+  projects: {},
+};
+// settings.json 只摘真实配置里 CLI 起跑必需的 env 键（键名白名单；值原样透传进 ISO 底稿、不打印）。
+const SETTINGS_ENV_KEYS_REQUIRED = [
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  'ANTHROPIC_DEFAULT_FABLE_MODEL',
+];
+// 恒合成键（非凭据非本机信息）：MAX_THINKING_TOKENS=CLI 思考门槛触发；DISABLE_AUTOUPDATER=1
+// 禁 CLI 自更新（J11 裁定⑤）。
+const SYNTHETIC_SETTINGS_ENV = { MAX_THINKING_TOKENS: '60000', DISABLE_AUTOUPDATER: '1' };
+
+// R2-F-M-3（round-002 F2）：日志输出行本地路径脱敏——仓库绝对路径转仓库相对、用户临时/配置
+// 目录转 %TEMP%/%APPDATA%/%LOCALAPPDATA% 占位（证据日志零本机用户名与盘符字面，跨机可移植）。
+const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+function disp(p) {
+  let s = String(p ?? '');
+  const tmp = process.env.TEMP || process.env.TMP || os.tmpdir();
+  if (tmp) s = s.split(tmp).join('%TEMP%');
+  const appdata = process.env.APPDATA;
+  if (appdata) s = s.split(appdata).join('%APPDATA%');
+  const local = process.env.LOCALAPPDATA;
+  if (local) s = s.split(local).join('%LOCALAPPDATA%');
+  const home = os.homedir();
+  if (home) s = s.split(home).join('~');
+  if (REPO_ROOT && s.startsWith(REPO_ROOT + path.sep)) s = s.slice(REPO_ROOT.length + 1);
+  else if (s === REPO_ROOT) s = '.';
+  return s;
+}
 const ISO_APP_DIR = path.join(ISO_DIR, 'app'); // electron --user-data-dir：electron-store 配置随 userData 隔离（config-manager.ts name='claude-link-config'）
 const ISO_CHROME_DIR = path.join(ISO_DIR, 'chrome');
 const ISO_FIXTURE_DIR = path.join(ISO_DIR, 'fixture'); // seed workingDirectory：E2-06 夹具目录不可知问题的答案（1717 行前置的满足形态）
@@ -821,6 +914,227 @@ const ISO_CONFIG_PATH = path.join(ISO_APP_DIR, 'claude-link-config.json');
 // p5c（2026-11-20）：翻译上游 stub 日志路径（launchIsoElectron 注入给 electron 子进程；
 // W-translate 场景按行数核对请求计数）。--config 外部备环境模式无 stub 注入 → null（W-translate SKIP）。
 const TRANSLATE_STUB_LOG = ISO_MODE ? path.join(ISO_DIR, 'translate-stub.jsonl') : null;
+
+// ══ 真实 CLI 家目录隔离守卫（R1-P2-04，round-002 F4）════════════════════════
+// 运行前后只读列举真实 ~/.claude/projects/：出现与本次夹具路径对应的新目录（或残留目录内
+// 新增文件）判失败；并打印隔离目录内是否出现 projects/ 证明 transcript 落隔离目录。
+// 仅 ISO 模式执行（--config 外部备环境模式 spawn 非本脚本控制，守卫无意义）。
+// munge 口径与 CLI 落盘同源（src/shared/effort-truth.ts mungeProjectDirName）。
+function mungeProjectDirNameF4(cwd) {
+  return cwd.replace(/[^A-Za-z0-9]/g, '-');
+}
+function realClaudeProjectsDirF4() {
+  return path.join(process.env.USERPROFILE || os.homedir(), '.claude', 'projects');
+}
+function snapshotRealProjectsF4() {
+  const root = realClaudeProjectsDirF4();
+  const snap = {};
+  try {
+    for (const name of fs.readdirSync(root)) {
+      try { snap[name] = fs.readdirSync(path.join(root, name)).length; } catch { snap[name] = -1; }
+    }
+  } catch { /* 真实 projects 根不存在 = 空快照 */ }
+  return snap;
+}
+function seedIsoClaudeHomeF4() {
+  if (!ISO_CLAUDE_HOME) return;
+  fs.mkdirSync(ISO_CLAUDE_HOME, { recursive: true });
+  // CLI 启动门槛：全新 config dir 缺 hasCompletedOnboarding/凭据 → CLI 报「Not logged in」拒跑
+  //（F1 smoke-iso 实测）。R2-P2-01（round-003 F1）：底稿改合成最小形态——零真实 ~/.claude.json
+  // 读取（旧整文件复制把用户私有 CLI 配置与本机路径带进临时目录）；settings.json 仅白名单摘取
+  // CLI 起跑必需 env 键（值原样透传、零落日志）+ 合成思考/自更新键。缺 ANTHROPIC_API_KEY 或
+  // 真实 settings.json 不可读时置 claudeHomeSeedUsable=false——B3 物化链等真实 CLI 回合用例按
+  // 既有 SKIP 口径降级（B1/B2/B7/B8 与 W-* 内存/夹具注入面不触真实推理，照常跑）。
+  // 实测（F5 报告）：全新合成底稿下真实 CLI 2.1.280 正常回合并派发后台子 Agent——无 Not logged in。
+  fs.writeFileSync(path.join(ISO_CLAUDE_HOME, '.claude.json'), JSON.stringify(SEED_CLAUDE_JSON), 'utf8');
+  let pickedCount = 0;
+  try {
+    const realSettings = JSON.parse(fs.readFileSync(path.join(process.env.USERPROFILE || os.homedir(), '.claude', 'settings.json'), 'utf8'));
+    const synthetic = { env: {} };
+    for (const key of SETTINGS_ENV_KEYS_REQUIRED) {
+      if (realSettings?.env?.[key] !== undefined) { synthetic.env[key] = realSettings.env[key]; pickedCount++; }
+    }
+    for (const [k, v] of Object.entries(SYNTHETIC_SETTINGS_ENV)) synthetic.env[k] = v;
+    if (!synthetic.env.ANTHROPIC_API_KEY) {
+      claudeHomeSeedUsable = false;
+      log(`[iso-seed] 缺 ANTHROPIC_API_KEY（真实 settings.json 无该键）——真实 CLI 回合用例（B3 物化链等）将按 SKIP 口径降级`);
+    }
+    fs.writeFileSync(path.join(ISO_CLAUDE_HOME, 'settings.json'), JSON.stringify(synthetic, null, 2), 'utf8');
+  } catch (e) {
+    claudeHomeSeedUsable = false;
+    log(`[iso-seed] 缺 settings.json 底稿（真实 settings.json 不可读：${disp(String(e.message)).slice(0, 100)}）——真实 CLI 回合用例（B3 物化链等）将按 SKIP 口径降级`);
+  }
+  log(`[iso-seed] 隔离 CLI 家目录底稿=合成最小形态（.claude.json 结构键占位 + settings.json 摘取 ${pickedCount}/${SETTINGS_ENV_KEYS_REQUIRED.length} 枚白名单 env 键 + ${Object.keys(SYNTHETIC_SETTINGS_ENV).length} 枚合成键，值不落日志）`);
+}
+function diffRealProjectsF4(before, label) {
+  const after = snapshotRealProjectsF4();
+  const expectedNames = [mungeProjectDirNameF4(ISO_FIXTURE_DIR)];
+  const mungePrefix = mungeProjectDirNameF4(CACHE_ROOT);
+  const isLeakName = (k) => expectedNames.includes(k) || k.startsWith(mungePrefix);
+  const leakedNew = Object.keys(after).filter((k) => !(k in before));
+  const leakedGrown = Object.keys(after).filter((k) => k in before && before[k] >= 0 && after[k] > before[k]);
+  const hitNew = leakedNew.filter(isLeakName);
+  const hitGrown = leakedGrown.filter(isLeakName);
+  log(`[claude-home-guard ${label}] before=${Object.keys(before).length} after=${Object.keys(after).length} 新增=${leakedNew.length}（夹具名命中=${hitNew.length}）增长=${leakedGrown.length}（夹具名命中=${hitGrown.length}）`);
+  if (hitNew.length > 0) throw new Error(`真实 ~/.claude/projects/ 出现本次夹具新目录：${hitNew.join(', ')}（CLI 家目录隔离失效）`);
+  if (hitGrown.length > 0) throw new Error(`真实 ~/.claude/projects/ 残留目录新增文件：${hitGrown.join(', ')}（CLI 家目录隔离失效）`);
+}
+
+// E1 修复（round-002）：兄弟卷残留实例占用 9223/9224 的自愈——带特征护栏的 taskkill + 清理后重检。
+// 护栏：仅当占用进程命令行含 --user-data-dir= 或 --remote-debugging-port=9223/9224 才自动 taskkill /T /F
+//（防误杀用户真实浏览器）；netstat/PowerShell 手段不可用或占用进程无特征 → 报错退出，交人工处理。
+function pidHasE2eMarker(pid) {
+  let out;
+  try {
+    out = spawnSync('powershell.exe', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).stdout ?? '';
+  } catch {
+    return null; // 探测手段不可用 → 调用方按「无特征」保守处理
+  }
+  const cmd = String(out).trim();
+  return cmd.includes('--user-data-dir=') || /--remote-debugging-port=(9223|9224)\b/.test(cmd);
+}
+async function freeE2ePorts() {
+  for (const [port, what] of [[CHROME_CDP_PORT, 'Chrome 9224'], [ISO_APP_CDP_PORT, 'Electron 9223']]) {
+    // R2-P2-07（round-003 F1）：无特征占用者不立即拒绝——先给 20s 观察窗（上一条兄弟卷 teardown
+    // 后垂死 Electron 的命令行常读不到、端口随后自行释放）；窗口耗尽仍占用才按既有语义拒绝清理
+    //（疑似用户真实实例，绝不终止）。有特征占用者照旧 taskkill + 收口轮询。
+    let pids = findListenerPids(port);
+    if (pids === null) throw new PreconditionError('netstat 校验手段不可用——端口占用探测无法进行');
+    if (pids.length > 0 && pids.some((pid) => pidHasE2eMarker(pid) !== true)) {
+      await waitPortIdle(port, what);
+      pids = findListenerPids(port);
+      if (pids === null) throw new PreconditionError('netstat 校验手段不可用——端口占用探测无法进行');
+      if (pids.length === 0) continue; // 观察窗内自行释放（垂死残留收尾完成）
+    }
+    if (pids.length === 0) continue;
+    for (const pid of pids) {
+      const marked = pidHasE2eMarker(pid);
+      if (marked !== true) {
+        throw new PreconditionError(`端口 ${port}（${what}）被 PID ${pid} 占用且命令行无 E2E 特征（--user-data-dir= / --remote-debugging-port=9223/9224）——疑似用户真实实例，拒绝自动清理，请人工释放`);
+      }
+      let out;
+      try { out = spawnSync('powershell.exe', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).stdout ?? ''; } catch { out = ''; }
+      const cmdLine = String(out).trim().slice(0, 200);
+      log(`[port-heal] 端口 ${port} 被残留 E2E 进程占用：PID=${pid} cmd=${cmdLine} → taskkill /T /F`);
+      try { spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 20000 }); } catch { /* 尽力而为 */ }
+    }
+    // R5-P3-02：删旧 5s 轮询与早抛——被杀进程立即转僵尸 socket 超 5s 会提前失败、绕过尾部
+    // waitPortIdle 的 180s 僵尸等待。taskkill 后直接交 waitPortIdle 统一承接（活进程 20s 重杀上限
+    // + 僵尸 socket 180s 等待）；端口空闲确认由尾部 waitPortIdle 把关，该日志行时点相应前移（真值语义改为 taskkill 动作完成，空闲确认见 [port-wait]）。
+    log(`[port-heal] 端口 ${port} 已 taskkill（端口空闲收口见 [port-wait] 行）`);
+  }
+  // R2-P2-07：guarded 清理返回 ≠ 端口已释放——统一轮询至「端口无监听」（[port-wait] 行见 waitPortIdle）。
+  await waitPortIdle(CHROME_CDP_PORT, 'Chrome 9224');
+  await waitPortIdle(ISO_APP_CDP_PORT, 'Electron 9223');
+}
+// R2-P2-07（round-003 F1）端口等待：上一条套件 teardown 返回后 Electron/Chrome 的端口监听仍会
+// 残留一小段（编排器电池首跑 37/38 + 门禁 ②#8/#9 + 本轮背靠背两跑实测）。残留两态：
+//  ① 僵尸 socket：占用 PID 已被 taskkill、进程查无（tasklist 无此 PID），netstat 条目因孤儿句柄
+//    未清而滞留（复审观测「一两分钟后消失」）——纯 OS 清理延迟，无进程可拒绝/清理，延长等待；
+//  ② 活进程占用：命令行带 E2E 特征 = 本套件族残留实例 → 重杀（既有清理语义）；无特征 = 疑似
+//    用户真实实例 → 指令窗口（20s）后按既有语义拒绝，绝不终止。
+// 轮询间隔 500ms；发生过等待打印 [port-wait] 行；超时抛既有 PreconditionError（exit 2 语义）。
+// R3-M-02/P3-04 判活精确化：tasklist /FI 可能把 "PID eq 04" 解释为 4（实测返回 System 的 4 行）；
+// 注意：旧「整段输出包含 PID 字符串」在 /NH 文本 "System ... 4 ... 20 K" 下对目标 04 同样返 false，
+// 即「04」并非旧逻辑失败样本（纠正旧注释/报告的相反叙述）。真正缺陷是「名字/内存列含目标数字但
+// PID 列不同」（如 "SomeApp004.exe","1234"）旧子串判活会误判存活——改用 /FO CSV /NH 逐行解析，
+// 按第 2 列去引号后字符串全等判活；失败（error/status 非 0/signal）按存活保守处理（P3-04）。
+function pidExists(pid) {
+  let r;
+  try {
+    r = spawnSync('tasklist.exe', ['/FI', `PID eq ${pid}`, '/NH', '/FO', 'CSV'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+  } catch { return true; } // 同步抛错 → 探测不可用按存活保守处理
+  if (r?.error || r?.signal || (typeof r?.status === 'number' && r.status !== 0)) return true;
+  const out = r?.stdout ?? '';
+  return String(out).split(/\r?\n/).some((line) => {
+    const m = line.match(/^\s*"[^"]*","(\d+)"/);
+    return !!m && m[1] === String(pid);
+  });
+}
+async function waitPortIdle(port, what, timeoutMs = 20_000, deadResidualCapMs = 180_000) {
+  const startedAt = Date.now();
+  let lastProgressLog = 0;
+  for (;;) {
+    const pids = findListenerPids(port);
+    if (pids === null) throw new PreconditionError('netstat 校验手段不可用——端口空闲等待无法进行');
+    if (pids.length === 0) {
+      if (Date.now() - startedAt > 500) log(`[port-wait] ${port} 等待 ${Date.now() - startedAt}ms 后空闲`);
+      return;
+    }
+    const waited = Date.now() - startedAt;
+    // 分类：活进程 vs 僵尸 socket（进程查无）。
+    const alivePids = pids.filter((pid) => pidExists(pid));
+    if (alivePids.length === 0) {
+      // ① 纯僵尸 socket 残留：无进程可清理/拒绝，等待 OS 收尾（孤儿句柄释放）。
+      if (waited > deadResidualCapMs) {
+        throw new PreconditionError(`端口 ${port}（${what}）的僵尸监听条目（PID ${pids.join(',')}，进程均已不存在）等待 180s 未清——OS 孤儿句柄清理异常，请人工核查`);
+      }
+      if (waited - lastProgressLog >= 10_000) {
+        lastProgressLog = waited;
+        log(`[port-wait] ${port} 僵尸监听条目（PID ${pids.join(',')}，进程已死）等待中 ${waited}ms…`);
+      }
+    } else {
+      // ② 活进程占用：带 E2E 特征 = 残留实例（taskkill 未尽）→ 重杀；无特征 = 疑似用户真实实例 →
+      // 指令 20s 窗口后拒绝（不延长）。
+      for (const pid of alivePids) {
+        const marked = pidHasE2eMarker(pid);
+        if (marked === true) {
+          // R5-P3-01：marked 残留杀不死时外层 for(;;) 会每 500ms 无限循环重杀——此处补有界超时
+          // （与下方无特征分支共用 timeoutMs=20s 窗口），超时抛既有 PreconditionError（exit 2 语义）。
+          if (waited > timeoutMs) {
+            throw new PreconditionError(`端口 ${port}（${what}）被无法终止的残留 E2E 进程 PID ${pid} 占用（taskkill 重杀 ${waited}ms 仍未清）——请人工核查`);
+          }
+          log(`[port-wait] 端口 ${port} 残留 E2E 实例 PID=${pid} 仍在（taskkill 未尽）→ 重杀`);
+          try { spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 20000 }); } catch { /* 尽力而为 */ }
+        } else if (waited > timeoutMs) {
+          throw new PreconditionError(`端口 ${port}（${what}）被 PID ${alivePids.join(',')} 占用且命令行无 E2E 特征（--user-data-dir= / --remote-debugging-port=9223/9224）——疑似用户真实实例，拒绝自动清理，请人工释放`);
+        }
+      }
+    }
+    await sleep(500);
+  }
+}
+// E2 修复（round-002）+ P3-02：teardown EBUSY——taskkill 后轮询等进程消失（至多 5s）再删目录；
+// 残留不阻塞退出仅告警。P3-02：旧实现用 tasklist /NH + out.includes(String(pid)) 整段子串判活，
+// 名字/内存列含目标数字即误判仍在。复用同文件 pidExists 的 CSV 第 2 列精确比较；探测失败
+// （pidExists 返回保守 true）按「仍在」处理直至超时，绝不误判已消失。
+function waitForPidGone(pid, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (!pidExists(pid)) return true; // 精确 CSV 第 2 列判活：目标 PID 确已消失
+    if (Date.now() > deadline) return false;
+    spawnSync('timeout', ['/t', '1', '/nobreak'], { shell: true, windowsHide: true, timeout: 5000 });
+  }
+}
+function removeIsoDirRobust(isoDir) {
+  for (const [name, proc] of [['electron', isoElectronProc], ['chrome', isoChromeProc]]) {
+    if (proc?.pid) waitForPidGone(proc.pid);
+  }
+  rmIsoDirWithBusyReentry(isoDir, 'iso-teardown');
+}
+// P3-03：目录级 EBUSY/EPERM 有界重入——外层总上限 8s，内层用 rmSync 原生重试；
+// 目录被活进程占为 cwd 时 0-2ms 即抛 EBUSY，原生重试几乎无效，外层重入兜底。
+// 仅对 EBUSY/EPERM 重入，最终失败只告警不抛（非致命退出）。
+function syncSleepMs(ms) {
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* 平台不支持则不等待 */ }
+}
+function rmIsoDirWithBusyReentry(dir, label, totalCapMs = 8000, retryDelayMs = 500) {
+  const deadline = Date.now() + totalCapMs;
+  let lastErr = null;
+  for (;;) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 500 });
+      log('  [' + label + '] 隔离目录已删除：' + disp(dir));
+      return;
+    } catch (e) {
+      const busy = /EBUSY|EPERM/.test(String(e && (e.code || e.message)));
+      if (busy && Date.now() < deadline) { lastErr = e; syncSleepMs(retryDelayMs); continue; }
+      lastErr = e;
+      break;
+    }
+  }
+  log(`⚠️ [${label}] 隔离目录删除失败（不阻塞退出，残留于 ${disp(dir)}）：${String(lastErr?.message).slice(0, 160)}`);
+}
 
 let isoElectronProc = null;
 let isoChromeProc = null;
@@ -834,7 +1148,7 @@ function isoTeardown() {
       try { spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 20_000 }); log(`  [iso-teardown] ${name} PID ${proc.pid} 已 taskkill /T /F`); } catch { /* 尽力而为 */ }
     }
   }
-  try { fs.rmSync(ISO_DIR, { recursive: true, force: true }); log(`  [iso-teardown] 隔离目录已删除：${ISO_DIR}`); } catch (e) { log(`  [iso-teardown] 隔离目录删除失败（申报留人工清理）：${String(e.message).slice(0, 120)}`); }
+  removeIsoDirRobust(ISO_DIR);
   try { flushLog(); } catch { /* 尽力而为 */ }
 }
 if (ISO_MODE) {
@@ -985,10 +1299,13 @@ function launchIsoElectron() {
   // 注入 CLAUDE_LINK_TRANSLATE_STUB=1（translation-service 启动期挂确定性 stub transport）+
   // CLAUDE_LINK_TRANSLATE_STUB_LOG（逐请求一行 JSON 落 ISO 目录，W-translate 场景按行数核对请求
   // 计数）。W-translate 场景禁发真实翻译计费请求；其余场景不触翻译链路，env 零行为变化。
+  // R1-P2-04（round-002 F4）：追加 CLAUDE_CONFIG_DIR 隔离真实 CLI 家目录（透传子 CLI，
+  // transcript/配置读写全落隔离目录）；仅 ISO 模式注入。
+  const f4Env = ISO_CLAUDE_HOME ? { CLAUDE_CONFIG_DIR: ISO_CLAUDE_HOME } : {};
   return spawn(electronBin, ['.', `--user-data-dir=${ISO_APP_DIR}`, `--remote-debugging-port=${ISO_APP_CDP_PORT}`],
     {
       cwd: process.cwd(), stdio: 'ignore', windowsHide: true,
-      env: { ...process.env, CLAUDE_LINK_TRANSLATE_STUB: '1', CLAUDE_LINK_TRANSLATE_STUB_LOG: TRANSLATE_STUB_LOG },
+      env: { ...process.env, ...f4Env, CLAUDE_LINK_TRANSLATE_STUB: '1', CLAUDE_LINK_TRANSLATE_STUB_LOG: TRANSLATE_STUB_LOG },
     });
 }
 
@@ -1053,9 +1370,12 @@ async function ensureIsoEnvironment() {
   }, BOOTSTRAP_TIMEOUT_MS);
   guard.unref();
   try {
-    log(`ISO 自举开始（裸跑模式：脚本自建隔离环境；真实配置 ${DEFAULT_CONFIG_PATH} 只读，写入全部落 ${ISO_DIR}）`);
+    log(`ISO 自举开始（裸跑模式：脚本自建隔离环境；真实配置 ${disp(DEFAULT_CONFIG_PATH)} 只读，写入全部落 ${disp(ISO_DIR)}）`);
     // 0. Chrome 调试端口占用预检：外部 debug 实例复用 = 跨轮 profile 污染（先例：折叠键/横幅会话记忆
-    //    跨轮残留），拒绝复用、fail-fast 指引释放。
+    //    跨轮残留），拒绝复用、fail-fast 指引释放。E1（round-002）：带特征护栏的自动清理自愈。
+    //    R2-P2-07（round-003 F1）：freeE2ePorts 改 async——无特征占用者先观察窗再拒绝 + 收尾统一
+    //    轮询至端口无监听。
+    await freeE2ePorts();
     const chromePids = findListenerPids(CHROME_CDP_PORT);
     precondition(chromePids !== null, 'netstat 校验手段不可用——ISO 自举无法进行');
     precondition(chromePids.length === 0, `端口 ${CHROME_CDP_PORT} 已被占用（PID ${chromePids.join(',')}，疑似外部 headless Chrome）——ISO 模式拒绝复用（防跨轮 profile 污染），请先释放该端口`);
@@ -1070,6 +1390,8 @@ async function ensureIsoEnvironment() {
     rawConfig = seed;
     PORT = port;
     TOKEN = seed.webAccessToken;
+    // R1-P2-04（F4）：种子隔离 CLI 家目录（.claude.json/settings.json 只读底稿，剥 projects 指针）。
+    seedIsoClaudeHomeF4();
     // 4. electron（--user-data-dir 隔离；electron-store 配置随 userData；单实例锁按 userData 不与真实实例冲突）。
     isoElectronProc = launchIsoElectron();
     await waitForListener(port, 90_000, 'electron web access', isoElectronProc);
@@ -1078,7 +1400,7 @@ async function ensureIsoEnvironment() {
     precondition(chromeBin, `未发现 Chrome/Edge 可执行文件（搜索过 Program Files/LOCALAPPDATA 标准路径；可用 CLAUDE_LINK_E2E_CHROME 显式指定）`);
     isoChromeProc = launchIsoChrome(chromeBin);
     await waitForChromeTarget(30_000);
-    log(`ISO 自举完成：web access 端口=${port}，electron PID=${isoElectronProc?.pid}，chrome PID=${isoChromeProc?.pid}（${chromeBin}），ISO 目录用后删除`);
+    log(`ISO 自举完成：web access 端口=${port}，electron PID=${isoElectronProc?.pid}，chrome PID=${isoChromeProc?.pid}（${disp(chromeBin)}），ISO 目录用后删除`);
   } finally {
     clearTimeout(guard);
   }
@@ -1088,8 +1410,12 @@ async function ensureIsoEnvironment() {
 async function main() {
   // ISO 自举（裸跑默认）：先拉起隔离实例再校验——自举实例启动晚于构建，新鲜度校验恒真。
   // 外部备环境跑（--config）不走此路径，保持旧版「只校验+指引」行为。
+  // R1-P2-04（F4）：ISO 模式下运行前快照真实 ~/.claude/projects/，运行后对账零泄漏。
+  let claudeHomeGuardBefore = null;
   if (ISO_MODE) {
     await ensureIsoEnvironment();
+    claudeHomeGuardBefore = snapshotRealProjectsF4();
+    log(`[claude-home-guard] 运行前真实 ~/.claude/projects/ 目录数=${Object.keys(claudeHomeGuardBefore).length}`);
     armSuiteWatchdog();
     // p5c：W-translate 夹具落库（stub env 已注入 electron；失败 = 前置不满足 exit 2）。
     if (TRANSLATE_STUB_LOG) await seedTranslateFixtureDb();
@@ -1194,7 +1520,12 @@ async function main() {
   currentCase = 'B3';
   let b3SessionName = '';
   let b3SessionId = ''; // P12 增：B3 物化会话权威 id（终审前清理块按 id 删，防名字漂移/重名误删）。
-  try {
+  if (!claudeHomeSeedUsable) {
+    // R2-P2-01②（round-003 F1）：ISO 底稿缺 ANTHROPIC_API_KEY/真实 settings.json——真实 CLI 回合
+    // 必跑挂（Not logged in），按既有 SKIP 口径降级，不静默跑挂。
+    record('B3', 'SKIP', SKIP_NO_SEED_REASON);
+    await screenshot(ws, 'B3');
+  } else try {
     await evalExpr(ws, `document.querySelector('button.new-button')?.click(), true`);
     await waitFor('新会话输入框出现', () => evalOk(ws, `!!document.querySelector('[data-testid="chat-input-textarea"]')`), 15);
     // 选工作空间：打开 SessionToolbar 第一个 .ctl（工作空间）下拉 → 点「最近使用」中
@@ -1394,6 +1725,145 @@ async function main() {
   } catch (e) { record('B6', 'FAIL', e.message); }
   await screenshot(ws, 'B6');
 
+  // ── B6（IR2-P2-07/P3-06）双端重连对账与快照终态水合：真窗浏览器 pinia 行为验证 ──
+  // 用例正本 = 02-test-cases.md §B6 B6-01/02(前端水合层)/06/07/09；
+  // 真实浏览器 window pinia session store，喂可控 seqSnapshot / 快照对象，零真实计费。
+  {
+    const wStore = `(document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia?._s?.get('session'))`;
+    const evalWithStore = (body) => evalExpr(ws, `(async () => {
+      const st = ${wStore};
+      if (!st) return { error: 'session store 不可用' };
+      ${body}
+    })()`);
+    // B6-01/B6-07：驻留 B/C + 空概览 → 差集清口熄灭呼吸灯（含终态卡保留）。
+    currentCase = 'W-B6-01';
+    try {
+      const r = await evalWithStore(`
+        const B = 'w-b6-01-B', C = 'w-b6-01-C';
+        st.applyBackgroundResidency(B, true, ['t1'], [], 'event');
+        st.applyBackgroundResidency(C, true, ['t2'], [], 'event');
+        st.backgroundTasks[B] = { t1: { taskId: 't1', taskType: 'local_bash', startedAt: 1000 }, done: { taskId: 'done', status: 'completed', startedAt: 900 } };
+        st.backgroundTasks[C] = { t2: { taskId: 't2', taskType: 'local_bash', startedAt: 1000 } };
+        const seq = st.residencySeqSnapshot();
+        st.applyRunningOverview([], seq);
+        return {
+          bReside: st.backgroundResidingBySession[B], cReside: st.backgroundResidingBySession[C],
+          bCount: st.backgroundResidencyTaskCounts[B], cCount: st.backgroundResidencyTaskCounts[C],
+          bLive: !!st.backgroundTasks[B]?.t1, cLive: !!st.backgroundTasks[C]?.t2,
+          bTerminalKept: st.backgroundTasks[B]?.done?.status === 'completed',
+        };
+      `);
+      if (!r || r.error) throw new Error(r?.error || 'store 不可用');
+      if (r.bReside !== false || r.cReside !== false || r.bCount !== 0 || r.cCount !== 0 || r.bLive || r.cLive || !r.bTerminalKept) {
+        throw new Error(`空概览差集清口失败：${JSON.stringify(r)}`);
+      }
+      record('W-B6-01', 'PASS', 'B6-01/B6-07 空概览批量清 B/C 驻留态与未终态卡、终态卡保留（真窗浏览器）');
+    } catch (e) { record('W-B6-01', 'FAIL', e.message); }
+
+    // B6-09：慢回包序号守卫——请求后新事件推进序号，旧概览不得抹零新一轮运行态。
+    currentCase = 'W-B6-09';
+    try {
+      const r = await evalWithStore(`
+        const S = 'w-b6-09-S';
+        st.applyBackgroundResidency(S, true, ['old'], [], 'event');
+        const seqAtRequest = st.residencySeqSnapshot();
+        st.applyBackgroundResidency(S, true, ['new'], [], 'event');
+        st.applyRunningOverview([], seqAtRequest);
+        return { reside: st.backgroundResidingBySession[S], count: st.backgroundResidencyTaskCounts[S] };
+      `);
+      if (!r || r.error) throw new Error(r?.error || 'store 不可用');
+      if (r.reside !== true || r.count !== 1) throw new Error(`慢回包序号守卫失败（新运行态被抹零）：${JSON.stringify(r)}`);
+      record('W-B6-09', 'PASS', 'B6-09 慢回包序号守卫保留新一轮运行态（真窗浏览器）');
+    } catch (e) { record('W-B6-09', 'FAIL', e.message); }
+
+    // B6-02(前端水合层)/B6-06：刷新快照终态 4+1 字段完整水合、空白 outputFile 不落卡。
+    currentCase = 'W-B6-02';
+    try {
+      const r = await evalWithStore(`
+        const S = 'w-b6-02-S', now = Date.now();
+        const snap = {
+          sessionId: S, generation: 1, startedAt: now - 14200, serverNow: now,
+          phase: 'generating', streamText: '', streamTextLength: 0, truncatedText: false,
+          streamThinking: '', streamThinkingLength: 0, truncatedThinking: false,
+          streamTool: {}, truncatedTool: {}, apiRetry: null, stalled: null,
+          backgroundTasks: { t: { taskId: 't', startedAtServer: now - 14200, status: 'completed', description: '', progressDescription: '步骤 2/3', finishedAt: now, usage: { durationMs: 14200 }, summary: '打包检查完成', outputFile: '  /tmp/out.txt  ' } },
+          endedAt: now, outcome: 'success', backgroundResiding: false, backgroundActiveTaskIds: [], backgroundableToolUseIds: [], interruptedThinkingBridge: null,
+        };
+        st.backgroundTasks[S] = { t: { taskId: 't', description: '真实主标题', startedAt: 100 } };
+        st.applyRuntimeSnapshot(snap, undefined);
+        const t = st.backgroundTasks[S].t;
+        const snap2 = { ...snap, backgroundTasks: { b: { taskId: 'b', startedAtServer: now - 5000, status: 'completed', summary: '完成', outputFile: '   ' } } };
+        st.applyRuntimeSnapshot(snap2, undefined);
+        return {
+          desc: t.description, prog: t.progressDescription, dur: t.usage?.durationMs,
+          summary: t.summary, output: t.outputFile, finished: typeof t.finishedAt === 'number',
+          blankOut: st.backgroundTasks[S].b?.outputFile,
+        };
+      `);
+      if (!r || r.error) throw new Error(r?.error || 'store 不可用');
+      if (r.desc !== '真实主标题' || r.prog !== '步骤 2/3' || r.dur !== 14200 || r.summary !== '打包检查完成' || r.output !== '/tmp/out.txt' || !r.finished || r.blankOut) {
+        throw new Error(`快照终态水合不全：${JSON.stringify(r)}`);
+      }
+      record('W-B6-02', 'PASS', 'B6-02/B6-06 快照终态 4+1 字段完整水合 + 空白 outputFile 不落卡（真窗浏览器）');
+    } catch (e) { record('W-B6-02', 'FAIL', e.message); }
+
+    // R3-P2-07（round-003 F4）：W-B6-03 可见 DOM 断言 + 隔离输出文件校验——终态卡在真实浏览器
+    // DOM 渲染「查看输出」按钮，点击经真实 TASK_OUTPUT_READ IPC 读取脚本侧隔离临时输出文件并在
+    // 输出对话框逐字渲染。零计费降级口径：合成 store 数据 + 本地临时文件，零真实 CLI 回合；
+    // 输出文件位于 ISO_DIR 隔离目录随套件用后删除，零写入真实配置或真实 CLI 家目录。
+    currentCase = 'W-B6-03';
+    let isoOut = null;
+    try {
+      fs.mkdirSync(ISO_DIR, { recursive: true });
+      isoOut = path.join(ISO_DIR, 'w-b6-03-task-output.txt');
+      const OUTPUT_MARK = `W-B6-03 隔离输出校验 ${Date.now()}`;
+      fs.writeFileSync(isoOut, OUTPUT_MARK, 'utf8');
+      const dom = await evalWithStore(`
+        const activeId = st.activeSession?.id;
+        if (!activeId) return { error: '无活动会话（W-B6-03 前置失败）' };
+        st.rightTab = 'background';
+        const prevBucket = st.backgroundTasks[activeId];
+        st.backgroundTasks[activeId] = {
+          wdomt: { taskId: 'wdomt', taskType: 'local_bash', status: 'completed', startedAt: 1000, finishedAt: 2000, summary: 'DOM 校验完成', description: 'W-B6-03 DOM 校验任务', outputFile: ${JSON.stringify(isoOut)} },
+        };
+        await new Promise((r) => setTimeout(r, 300));
+        const row = document.getElementById('bg-task-wdomt');
+        if (!row) { st.backgroundTasks[activeId] = prevBucket; return { error: '终态卡未在可见 DOM 渲染（bg-task-wdomt 缺失，可见 DOM 断言失败）' }; }
+        row.querySelector('.subagent-group__header')?.click();
+        await new Promise((r) => setTimeout(r, 250));
+        const btn = row.querySelector('.bg-task__output-btn');
+        if (!btn) { st.backgroundTasks[activeId] = prevBucket; return { error: '展开后「查看输出」按钮未渲染（DOM 断言失败）' }; }
+        btn.click();
+        let content = '';
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 150));
+          content = document.querySelector('.bg-output-dialog__pre')?.textContent ?? '';
+          if (content) break;
+        }
+        const dialogOpen = !!document.querySelector('.bg-output-dialog');
+        document.querySelector('.bg-output-dialog__close')?.click();
+        await new Promise((r) => setTimeout(r, 200));
+        st.backgroundTasks[activeId] = prevBucket;
+        await new Promise((r) => setTimeout(r, 150));
+        const rowAfter = !!document.getElementById('bg-task-wdomt');
+        return { dialogOpen, content, rowAfter };
+      `);
+      if (!dom || dom.error) throw new Error(dom?.error || 'store 不可用');
+      if (!dom.dialogOpen) throw new Error('输出对话框未打开（DOM 交互链断裂）');
+      if (dom.content !== OUTPUT_MARK) {
+        throw new Error(`隔离输出文件经真实 IPC 读取内容不匹配：期望 ${JSON.stringify(OUTPUT_MARK)}，实得 ${JSON.stringify(String(dom.content).slice(0, 120))}`);
+      }
+      if (dom.rowAfter) throw new Error('恢复原桶后夹具卡残留（页面级清理失败，影响后续用例）');
+      record('W-B6-03', 'PASS', 'B6 终态卡可见 DOM：查看输出钮真窗渲染 + 真实 TASK_OUTPUT_READ 读隔离输出文件逐字一致 + 展开交互 + 恢复零残留');
+    } catch (e) { record('W-B6-03', 'FAIL', e.message); }
+    finally {
+      // R4-M-02：外部 --config 非 ISO 模式下 ISO_DIR 不随套件 teardown 删除——显式清理
+      //   W-B6-03 隔离输出夹具文件，避免残留到用户临时区（ISO 模式整目录删，清理亦无害）。
+      if (isoOut) { try { fs.rmSync(isoOut, { force: true }); } catch { /* 尽力而为 */ } }
+    }
+    await screenshot(ws, 'W-B6-03');
+  }
+
   // ── B7：错误 token → 浮层；手输正确 token → 进入；刷新免输入（P0-3）──
   // 事实（2026-10-21 实测）：同源 URL 仅 hash 变化是同文档导航，页面不重载（旧连接带着好
   // token 存活，浮层永不出现）——必须先跳 about:blank 强制下一跳为完整加载。
@@ -1460,14 +1930,34 @@ async function main() {
 
   // ── W-changes-panel：web 端选中带 git 改动 workingDir 的会话 → 右侧「改动」面板出现文件行 ──
   // 放 B8 之后：不干扰 B1-B8 的导航/会话流。B7 结束时页面已在局域网 origin（B8 PASS 被导航到
-  // TS IP 时由步骤 0 拉回）。用例自造 untracked 探针文件为载体，干净树可复跑：在 workingDir
-  // （npm run 执行 cwd）写入 .e2e-changes-probe.tmp（untracked → git status 可见 → 面板出行），
-  // finally 必清不残留；写入失败（只读挂载等）退化为面板挂载 + listChanges ok:true 兜底断言。
+  // TS IP 时由步骤 0 拉回）。FF-06：探针载体不再写工作树同名固定文件（曾可覆盖/删除用户文件），
+  // 改为缓存根下独占创建的临时 Git 夹具（git init + 空提交 → untracked 探针可见），核验所有权后
+  // 直设 activeSession.workingDir 指向夹具；finally 仅删本夹具独占目录，零触碰工作树。
   currentCase = 'W-changes-panel';
+  let changesFixtureDir = null; // finally 统一清理（独占创建、所有权已核验）
   try {
     const exceptionsBeforeW = exceptions.length;
-    const WS_TARGET = path.resolve(process.cwd());
-    // 0) 确保在局域网 origin + 桥连接。
+    // 0) 缓存根独占创建临时 Git 夹具 + 所有权核验（FF-06）。
+    changesFixtureDir = fs.mkdtempSync(path.join(CACHE_ROOT, 'w-changes-fixture-'));
+    const fixtureGitDir = path.join(changesFixtureDir, '.git');
+    // 独占创建语义：目录是本用例刚 mkdtemp 出来的空目录；核验目标探针路径原先不存在。
+    const PROBE_NAME = '.e2e-changes-probe.tmp';
+    const PROBE_PATH = path.join(changesFixtureDir, PROBE_NAME);
+    if (fs.existsSync(PROBE_PATH)) throw new Error('临时夹具探针路径预先存在——拒绝复用非独占目录');
+    // git init + 空提交（unborn HEAD 时 listChanges 走空基线分支，探针仍可见；这里建基线与真实仓库一致）。
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: changesFixtureDir, stdio: 'ignore', windowsHide: true, timeout: 10000 });
+      execFileSync('git', ['-c', 'user.name=e2e', '-c', 'user.email=e2e@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init'],
+        { cwd: changesFixtureDir, stdio: 'ignore', windowsHide: true, timeout: 10000 });
+    } catch (e) {
+      throw new Error(`临时 Git 夹具初始化失败（${String(e.message).slice(0, 120)}）——拒绝退回工作树探针`);
+    }
+    if (!fs.existsSync(fixtureGitDir)) throw new Error('临时夹具 .git 缺失——所有权核验失败');
+    fs.writeFileSync(PROBE_PATH, 'probe-e2e-owned');
+    // WS_TARGET 改为隔离夹具目录（后续所有 workingDir 断言/面板扫描均指此目录，零工作树写入）。
+    const WS_TARGET = changesFixtureDir;
+    log(`  W-changes-panel 临时夹具：${disp(WS_TARGET)}（工作树零写入，探针独占创建）`);
+    // 0a) 确保在局域网 origin + 桥连接。
     if ((await evalExpr(ws, 'location.host')) !== `${LAN_IP}:${PORT}`) {
       await navigate(ws, urls.lan);
       await waitFor('W 前置：页面渲染+桥连接（局域网）', () => evalOk(ws, connectedExpr), 30);
@@ -1475,52 +1965,25 @@ async function main() {
     // 1) 确保右侧活动面板展开（AppLayout 关闭态下只有 .reopen-task-panel「队列」按钮；已开时为 null，no-op）。
     await evalExpr(ws, `document.querySelector('.reopen-task-panel')?.click(), true`);
     await waitFor('W 前置：右侧活动面板展开（图标轨在位）', () => evalOk(ws, `!!document.querySelector('.rail')`), 10);
-    // 2) 选中 workingDir 指向仓库根的会话：优先在会话列表中找现成的点选（真实用户路径）；
-    //    列表无此类会话时，按 B3 既有兜底语义经 pinia 直设 activeSession.workingDir
-    //    （与 chooseRecent→setActiveSessionWorkingDir 同一状态位，用例内注明退化原因）。
-    const targetSessionName = await evalExpr(ws, `(() => {
+    // 2) 夹具 workingDir 不在会话列表「最近使用」中——按 B3 兜底语义经 pinia 直设
+    //    activeSession.workingDir 指向隔离夹具（与 chooseRecent→setActiveSessionWorkingDir 同一状态位）。
+    //    这是 FF-06 的核心：workingDir 指夹具而非工作树，扫描/断言零触碰用户工作树。
+    const targetSessionName = '';
+    log('  W-changes-panel：workingDir 直设缓存夹具（FF-06 隔离，非仓库根，会话来源=pinia兜底）');
+    const set = await evalExpr(ws, `(async () => {
       const app = document.querySelector('#app');
       const pinia = app && app.__vue_app__ ? app.__vue_app__.config.globalProperties.$pinia : null;
       const st = pinia && pinia._s ? pinia._s.get('session') : null;
-      if (!st) return '';
-      const hit = (st.sessions || []).find((s) => s.workingDir === ${JSON.stringify(WS_TARGET)});
-      if (hit) {
-        if (!st.activeSession || st.activeSession.id !== hit.id) {
-          // UI13-P3 侧栏卡片化适配：点选入口 .session-link → .session-card。
-          const link = [...document.querySelectorAll('.session-card')].find((l) => (l.querySelector('.session-card__name')?.innerText ?? '') === hit.name);
-          if (link) link.click();
-        }
-        return hit.name;
-      }
-      return '';
+      if (!st || !st.activeSession) return false;
+      // 用真实 store action 走 updateSession 落库——主进程 isBoundWorkingDir 允许集=会话库工作目录，
+      // 仅 pinia 内存直设会被判「工作目录不在允许列表」，故必须经 IPC 持久化后再扫。
+      await st.setActiveSessionWorkingDir(${JSON.stringify(WS_TARGET)});
+      st.activeSession.workingDir = ${JSON.stringify(WS_TARGET)};
+      return true;
     })()`);
-    if (targetSessionName) {
-      await waitFor(`W 前置：会话「${targetSessionName}」激活`, () => evalOk(ws, `document.querySelector('.session-card.active .session-card__name')?.innerText === ${JSON.stringify(targetSessionName)}`), 10)
-        .catch(() => { throw new Error(`点选带改动会话「${targetSessionName}」未激活`); });
-    } else {
-      log('  会话列表无 workingDir=仓库根的会话，按 B3 兜底语义直设 activeSession.workingDir（环境退化注明）');
-      const set = await evalExpr(ws, `(() => {
-        const app = document.querySelector('#app');
-        const pinia = app && app.__vue_app__ ? app.__vue_app__.config.globalProperties.$pinia : null;
-        const st = pinia && pinia._s ? pinia._s.get('session') : null;
-        if (st && st.activeSession) { st.activeSession.workingDir = ${JSON.stringify(WS_TARGET)}; return true; }
-        return false;
-      })()`);
-      if (set !== true) throw new Error('无活动会话且列表无带改动会话，无法建立改动载体');
-      await new Promise((r) => setTimeout(r, 300));
-    }
-    // 2.5) 自造脏载体（干净树可复跑）：在 workingDir 写 untracked 探针文件（.gitignore 未忽略、
-    //      git status --untracked-files=all 可见 → 面板出行）。写入失败（只读挂载等）置
-    //      probeWritten=false 走退化断言；finally 必清探针，任何断言失败也不残留。
-    const PROBE_PATH = path.join(WS_TARGET, '.e2e-changes-probe.tmp');
-    let probeWritten = false;
-    try {
-      fs.writeFileSync(PROBE_PATH, 'probe');
-      probeWritten = true;
-    } catch (e) {
-      log(`  探针文件写入失败（${String(e.message).slice(0, 120)}）→ 退化断言：面板挂载 + listChanges ok:true，不校验文件行`);
-    }
-    try {
+    if (set !== true) throw new Error('无活动会话，无法直设隔离夹具 workingDir');
+    await new Promise((r) => setTimeout(r, 300));
+    {
       // 3) 切「改动」Tab：rightTab 每次加载重置为 'all'，仅当尚未在 changes 时点图标轨按钮
       //    （再点当前激活同类会回 all，故不可盲点）。→ ChangesPanel 挂载（onMounted 即 refresh）。
       const needClick = await evalOk(ws, `(() => {
@@ -1538,14 +2001,6 @@ async function main() {
         })()`);
         if (railClicked !== true) throw new Error('未找到右侧活动栏「改动」按钮（button[aria-label="改动"]）');
       }
-      if (probeWritten) {
-        // 4) 断言（探针在位）：面板文件行非空（DOM 列表项选择器非空）+ 文件行列表含探针行（见下方加强说明）。
-        //    挂载 onMounted→refresh；若撞 F-5 同源守卫（同 id+wd 刚拉过——本轮 run 的前序场景已对
-        //    同 id/wd 拉过，onMounted refresh() 非 force 会被守卫短路出陈旧列表）或挂载早于切会话的
-        //    watch 收口而列表暂空/不含探针行，经 pinia 触发 changesStore.refresh(true)（面板「重试」
-        //    同参，invalidateDiffs 绕过守卫强制重拉）后复验——补拉是用户可达操作，不算放宽断言。
-        //    （2026-11-16 T1B 同步面：补拉条件由「列表空」扩为「列表空或不含探针行」——同源守卫
-        //    短路出的是非空陈旧列表，原条件对第二轮起必假红；见 t1b 点报告申报。）
         const PROBE_NAME = '.e2e-changes-probe.tmp';
         const probeRowExpr = `[...document.querySelectorAll('.changes__list .changes__row .changes__path')].some((n) => String(n.innerText).includes('${PROBE_NAME}'))`;
         const rowsShown = await waitFor('改动面板文件行渲染（含探针行）', () => evalOk(ws, probeRowExpr), 20, 300).then(() => true).catch(() => false);
@@ -1569,22 +2024,15 @@ async function main() {
         const probeHit = Array.isArray(pathTexts) ? pathTexts.find((t) => t.includes(PROBE_NAME)) : undefined;
         if (!probeHit) throw new Error(`改动面板文件行不含探针 ${PROBE_NAME}（共 ${Array.isArray(pathTexts) ? pathTexts.length : 0} 行：${(Array.isArray(pathTexts) ? pathTexts : []).join(' | ').slice(0, 160)}）`);
         if (exceptions.length > exceptionsBeforeW) throw new Error('W 用例期间出现 exceptionThrown');
-        record('W-changes-panel', 'PASS', `改动面板文件行 ≥1 且含探针行（${PROBE_NAME} 命中=${String(probeHit).slice(0, 60)}；行数=${pathTexts.length}；workingDir=…${path.sep}${path.basename(WS_TARGET)}；会话来源=${targetSessionName ? '列表点选' : 'pinia兜底'}）`);
-      } else {
-        // 4') 退化断言（探针写入失败，见 2.5 log）：面板组件挂载 + listChanges 返回 ok:true，
-        //     不依赖文件行数 ≥1（干净树下面板可能合法为空）。
-        await waitFor('改动面板挂载（.changes__header 在位）', () => evalOk(ws, `!!document.querySelector('.changes__header')`), 10);
-        const listOk = await evalOk(ws, `window.claudeLink.listChanges(${JSON.stringify(WS_TARGET)}, []).then((r) => r && r.ok === true)`);
-        if (listOk !== true) throw new Error('退化断言失败：listChanges 未返回 ok:true');
-        if (exceptions.length > exceptionsBeforeW) throw new Error('W 用例期间出现 exceptionThrown');
-        record('W-changes-panel', 'PASS', `退化断言 PASS：面板挂载 + listChanges ok:true（探针写入失败，未校验文件行；workingDir=…${path.sep}${path.basename(WS_TARGET)}；会话来源=${targetSessionName ? '列表点选' : 'pinia兜底'}）`);
-      }
-    } finally {
-      // 无条件清理（不设 probeWritten 守卫）：写中途失败残留的半创建探针文件也必清；
-      // force: true 对不存在的路径是安全 no-op。
-      fs.rmSync(PROBE_PATH, { force: true });
+        record('W-changes-panel', 'PASS', `改动面板文件行 ≥1 且含探针行（${PROBE_NAME} 命中=${String(probeHit).slice(0, 60)}；行数=${pathTexts.length}；workingDir=…${path.sep}${path.basename(WS_TARGET)}；会话来源=pinia兜底）`);
     }
   } catch (e) { record('W-changes-panel', 'FAIL', e.message); }
+  finally {
+    // FF-06：仅删除本用例独占创建的缓存夹具（所有权已核验），零触碰工作树。
+    if (changesFixtureDir) {
+      rmIsoDirWithBusyReentry(changesFixtureDir, 'W-changes-panel-fixture', 8000, 300);
+    }
+  }
   await screenshot(ws, 'W-changes-panel');
 
   // ── W-mcp-settings：web 端设置 → MCP tab 渲染 + 协议级双探针（只读，不写任何配置）──
@@ -1957,7 +2405,7 @@ async function main() {
     await waitFor('W-queue-panel：任务卡已消失', () => evalOk(ws, `![...document.querySelectorAll('.task-item .task-item__prompt')].some((n) => (n.textContent || '').includes('e2e-p1-sync'))`), 10);
     if (exceptions.length > exceptionsBeforeQ) throw new Error('W-queue-panel 用例期间出现 exceptionThrown');
     record('W-queue-panel', 'PASS', `队列面板（.queue-bar 在位）+ getQueueOverview 形状 OK（state/statusOk/tasks/executed）+ addTask 回包 {task:{id,status:'pending'},tasks[]} + tasks_changed 帧×3（帧#1 含新任务 id/status 且 sessionId 匹配、帧#2 len=2 且顺序=回包【T12-H】、删除收尾帧）+ DOM 卡出现/消失 + 会话未被切换；物化会话=${wqpSessionName}（留给 W-sidebar-actions）`);
-  } catch (e) { record('W-queue-panel', 'FAIL', e.message); }
+  } catch (e) { if (isSkipNoSeed(e)) { record('W-queue-panel', 'SKIP', SKIP_NO_SEED_REASON); } else { record('W-queue-panel', 'FAIL', e.message); } }
   await screenshot(ws, 'W-queue-panel');
 
   // ── W-sidebar-actions：web 端卡片置顶 → 取消置顶 → 删除收尾（UI13-P12；T12-C）──
@@ -1972,15 +2420,20 @@ async function main() {
   try {
     const exceptionsBeforeS = exceptions.length;
     await ensureLanBridge(ws, 'W-sidebar-actions');
-    if (!wqpSessionId) throw new Error('前置 W-queue-panel 未取得物化会话 id（该用例未 PASS 或未执行），无自建会话可操作');
-    // 0) 前置校验：active 会话即物化会话（id 比对）。
+    if (!wqpSessionId) {
+      // R2-P2-01②：W-queue-panel 缺底稿 SKIP → 无自建会话可操作——抛 SkipNoSeedError 由本用例
+      // 外层 catch 统一转记 SKIP（SKIP 记账单点：catch；旗标常绿时保持原 FAIL 文案——机制失效
+      // 不因降级通道被掩盖）。
+      if (!claudeHomeSeedUsable) throw new SkipNoSeedError();
+      throw new Error('前置 W-queue-panel 未取得物化会话 id（该用例未 PASS 或未执行），无自建会话可操作');
+    }
     const activeIdPre = await evalExpr(ws, `(() => {
-      const app = document.querySelector('#app');
-      const pinia = app && app.__vue_app__ ? app.__vue_app__.config.globalProperties.$pinia : null;
-      const st = pinia && pinia._s ? pinia._s.get('session') : null;
-      return st?.activeSession?.id ?? '';
-    })()`);
-    if (activeIdPre !== wqpSessionId) throw new Error(`active 会话非 W-queue-panel 物化会话（id=${activeIdPre} 期望=${wqpSessionId}）`);
+        const app = document.querySelector('#app');
+        const pinia = app && app.__vue_app__ ? app.__vue_app__.config.globalProperties.$pinia : null;
+        const st = pinia && pinia._s ? pinia._s.get('session') : null;
+        return st?.activeSession?.id ?? '';
+      })()`);
+      if (activeIdPre !== wqpSessionId) throw new Error(`active 会话非 W-queue-panel 物化会话（id=${activeIdPre} 期望=${wqpSessionId}）`);
     // 0.5) 确保「全部」tab 激活（groupByProject 默认 false；被前序用例改动时点回）。
     const tabAllExpr = `(() => {
       const tabs = [...document.querySelectorAll('.sidebar__tab')];
@@ -2081,7 +2534,7 @@ async function main() {
     wqpSessionName = '';
     if (exceptions.length > exceptionsBeforeS) throw new Error('W-sidebar-actions 用例期间出现 exceptionThrown');
     record('W-sidebar-actions', 'PASS', `卡片置顶（首分组头「置顶」+ 组内首卡=active 卡 ${pinObj.firstCardName} + 置顶高亮钮 pinbtn--pinned）→ 取消置顶（组头/置顶高亮钮退场，卡回「今天」日期组）→ 删除收尾（InteractionPrompt「删除」danger 双击提交，pinia sessions 无该 id、置顶组无残留）；删除会话=${wsaDeletedName}（用例自建物化卡）`);
-  } catch (e) { record('W-sidebar-actions', 'FAIL', e.message); }
+  } catch (e) { if (isSkipNoSeed(e)) { record('W-sidebar-actions', 'SKIP', SKIP_NO_SEED_REASON + '（前置：W-queue-panel 已 SKIP，无自建会话可操作）'); } else { record('W-sidebar-actions', 'FAIL', e.message); } }
   await screenshot(ws, 'W-sidebar-actions');
 
   // ── W-sidebar-collapse：侧栏折叠/展开 DOM 断言（UI13-P12；T12-D）──
@@ -2277,7 +2730,7 @@ async function main() {
     const cleaned = await deleteActiveSessionViaStore(ws);
     log(`  W-user-timestamp 测试会话删除请求${cleaned ? '已发（善后）' : '失败（遗留人工清理）'}`);
     await screenshot(ws, 'W-user-timestamp-cleaned');
-  } catch (e) { record('W-user-timestamp', 'FAIL', e.message); await screenshot(ws, 'W-user-timestamp-failed'); }
+  } catch (e) { if (isSkipNoSeed(e)) { record('W-user-timestamp', 'SKIP', SKIP_NO_SEED_REASON); } else { record('W-user-timestamp', 'FAIL', e.message); await screenshot(ws, 'W-user-timestamp-failed'); } }
 
   // ══ 八问题批次 T1B 新增 13 场景（2026-11-16；03b §1/§4/§7/§8/§11/§12/§13 + 03 §5 E2-06）══
   // 编排：W-dev-stale-banner 最先跑（其步骤②关闭横幅 + 按会话记忆，之后所有场景免受横幅干扰——
@@ -2429,10 +2882,11 @@ async function main() {
     })()`), 10);
     const snapOk = await evalOk(ws, `window.claudeLink.getMcpSnapshot().then((r) => !!r && Array.isArray(r.userServers) && Array.isArray(r.projectDirs))`);
     if (snapOk !== true) throw new Error('扫描后 getMcpSnapshot 形状异常');
-    // 6) 零写入比对（~/.claude.json）。
+    // 6) 零写入真实对账（~/.claude.json）：FF-13——缺失前后相等通过；出现/消失/变更任一失败。
     let afterStat = null;
     try { const st = fs.statSync(claudeJson); afterStat = { mtimeMs: st.mtimeMs, size: st.size }; } catch { afterStat = null; }
-    const zeroWrite = beforeStat !== null && afterStat !== null && beforeStat.mtimeMs === afterStat.mtimeMs && beforeStat.size === afterStat.size;
+    const zw = reconcileZeroWrite(beforeStat, afterStat);
+    if (zw.ok !== true) throw new Error(`~/.claude.json 零写入对账失败（${zw.reason}）——扫描疑似写了真实配置`);
     // 7) managed 栏无钮有文案（DOM 抽验；【P9（ui-v2）同步】下拉切 managed + 组头标题/顶栏
     //    scopeNoteHead 文案承载说明句）。
     const managedClicked = await mcpPickScope(ws, 'Claude Link 管理');
@@ -2446,7 +2900,7 @@ async function main() {
     if (managedState.scanBtnAbsent !== true) throw new Error('managed 栏出现了扫描钮（契约：managed 不设扫描入口）');
     if (managedState.noteHasLinkText !== true) throw new Error('managed 栏缺「link 配置实时生效，无需扫描」说明文案');
     if (exceptions.length > exceptionsBeforeM) throw new Error('W-mcp-scan 用例期间出现 exceptionThrown');
-    record('W-mcp-scan', 'PASS', `user 栏扫描钮在位可点 → loading${caughtLoading ? '态捕获（扫描中…）' : '态未捕获（亚帧级完成，20ms 轮询；按钮 disabled=loading 绑定与复位已断言，申报降级）'} → toast「扫描完成…」反馈 → 列表渲染正常 + 快照形状 OK → ~/.claude.json 零写入（mtime+size 前后一致=${zeroWrite}）→ managed 栏无扫描钮且有「link 配置实时生效，无需扫描」文案`);
+    record('W-mcp-scan', 'PASS', `user 栏扫描钮在位可点 → loading${caughtLoading ? '态捕获（扫描中…）' : '态未捕获（亚帧级完成，20ms 轮询；按钮 disabled=loading 绑定与复位已断言，申报降级）'} → toast「扫描完成…」反馈 → 列表渲染正常 + 快照形状 OK → ~/.claude.json 零写入对账 OK（${zw.reason}）→ managed 栏无扫描钮且有「link 配置实时生效，无需扫描」文案`);
   } catch (e) { record('W-mcp-scan', 'FAIL', e.message); await screenshot(ws, 'W-mcp-scan-failed'); }
   await screenshot(ws, 'W-mcp-scan');
 
@@ -2563,7 +3017,7 @@ async function main() {
     // ③ 外部进程直写 .mcp.json（本脚本=app 外部进程）+ 等 ≥去抖窗（1.5s）+ 广播余量。
     const mcpPayload = { mcpServers: { 'e2e-ext-server': { command: 'node', args: ['-e', "process.stdout.write('e2e-ok')"] } } };
     fs.writeFileSync(FIXTURE_MCPJSON, JSON.stringify(mcpPayload, null, 2));
-    log(`  外部直写 ${FIXTURE_MCPJSON}（等待 1.5s 去抖 + 广播窗）`);
+    log(`  外部直写 ${disp(FIXTURE_MCPJSON)}（等待 1.5s 去抖 + 广播窗）`);
     await sleep(3500);
     // ④ 导航回 MCP tab → fixture scope → 断言新增 server 卡片可见（广播 → 重拉链端到端）。
     // 【F5 撤绕道】P9 修复轮的「先落 connection 再切回 mcp」两跳兜底废弃：实现侧冷深链兑现
@@ -2686,6 +3140,10 @@ async function main() {
     await evalExpr(ws, `(location.hash = '#/'), true`);
     await waitFor('W-queue-restore-countdown：chat 路由就绪', () => evalOk(ws, `!!document.querySelector('button.new-button')`), 15);
     // 1) 物化专用会话（真实回合；queueEnabled=true 下直发路径 standby 不受影响）。
+    //    R2-P2-01②：缺底稿（无 ANTHROPIC_API_KEY）→ 真实回合必挂；物化守卫抛 SkipNoSeedError
+    //    前先记附属条目 SKIP——否则 gate-sample 会以 FAIL 形态静默记账（materializeSession 位于
+    //    本条目断言序列最前，gate-sample 采样逻辑未触达）。
+    if (!claudeHomeSeedUsable) record('W-queue-restore-countdown-gate-sample', 'SKIP', SKIP_NO_SEED_REASON);
     await materializeSession(ws, 'W-queue-restore-countdown', W_WAKE_TEXT);
     wqrcSid = await activeSessionId(ws);
     if (!wqrcSid) throw new Error('无法取得物化会话 id');
@@ -2730,8 +3188,11 @@ async function main() {
     }
     // 4.5) A3-3 恢复中路由不阻塞（采样捕获后执行；样本=挂起窗内 renderer 恢复门真实禁用态）。
     //      未捕获 = 确定性机制失效 → 附属条目 FAIL + 主条目中断（旧 SKIP 降级路径废弃，零降级）。
+    //      R2-P2-01②：缺底稿路径在上游已记 SKIP——此处不重复记账（正常路径 SKIP 记账点未触达）。
     if (!caughtRecovering) {
-      record('W-queue-restore-countdown-gate-sample', 'FAIL', `挂起窗（${GATE_HOLD_MS}ms）内未采到禁用态样本（共采样 ${sampleCount} 次，首采样 textareaDisabled=${firstSample?.gate.textareaDisabled} strip='${String(firstSample?.strip.text ?? '').slice(0, 24)}'）——确定性恢复窗机制失效（非时序竞速），零降级纪律改判 FAIL（旧 SKIP 降级路径废弃勿回潮）`);
+      if (results.some((r) => r.id === 'W-queue-restore-countdown-gate-sample' && r.status === 'SKIP') === false) {
+        record('W-queue-restore-countdown-gate-sample', 'FAIL', `挂起窗（${GATE_HOLD_MS}ms）内未采到禁用态样本（共采样 ${sampleCount} 次，首采样 textareaDisabled=${firstSample?.gate.textareaDisabled} strip='${String(firstSample?.strip.text ?? '').slice(0, 24)}'）——确定性恢复窗机制失效（非时序竞速），零降级纪律改判 FAIL（旧 SKIP 降级路径废弃勿回潮）`);
+      }
       throw new Error('恢复门禁用态样本未捕获（挂起窗机制失效，fix-R1-1 确定性判据未成立）');
     }
     await evalExpr(ws, `(location.hash = '#/config?tab=mcp'), true`);
@@ -2762,6 +3223,9 @@ async function main() {
       throw new Error(`恢复完成后发送仍不可用（textareaDisabled=${gateAfter.textareaDisabled}）`);
     }
     // 6) ChatInput 发送 → 入队证据三件套 + 无直发回合（T1R-1 期望 c）。
+    // R1-P1-09 同步：入队路由须显式点亮【队列】钮（排单态不再强制拉亮，倒计时态自身不再
+    // 把 toggle 顶亮——旧步骤依赖的隐式亮起已废除）。
+    await lightQueueToggle(ws, 'W-queue-restore-countdown');
     const bubblesBeforeSend = await assistantBubbleCount(ws);
     const frameBaseline1 = frameEvidence.received.length;
     await setChatInput(ws, 'e2e-t1r1-usermsg');
@@ -2804,7 +3268,7 @@ async function main() {
     if (exceptions.length > exceptionsBeforeQ1) throw new Error('W-queue-restore-countdown 用例期间出现 exceptionThrown');
     record('W-queue-restore-countdown', 'PASS', `倒计时中刷新→恢复→发送=入队全链：基线空态 standby → addTask#1 → countdown(remaining=${ovCount.state.countdownRemaining}s) → 整页刷新（等加载完成）→ 恢复后发送可用+状态横条「${stripAfter.text}」+ P35 两采样递减（${cdS1}s→${sample2.s2}s）→ 发送=入队（notice「${String(notice).slice(0, 24)}」+ 任务卡 e2e-t1r1-usermsg + tasks_changed 帧 sessionId 匹配 + assistant 气泡 ${bubblesBeforeSend}→${bubblesAfterSend} 无直发回合）+ A2-4 尾部追加 [task1, usermsg] + 原任务不打断抽样（countdown 继续/task1 pending）`);
     await screenshot(ws, 'W-queue-restore-countdown');
-  } catch (e) { record('W-queue-restore-countdown', 'FAIL', e.message); await screenshot(ws, 'W-queue-restore-countdown-failed'); }
+  } catch (e) { if (isSkipNoSeed(e)) { record('W-queue-restore-countdown', 'SKIP', SKIP_NO_SEED_REASON); } else { record('W-queue-restore-countdown', 'FAIL', e.message); await screenshot(ws, 'W-queue-restore-countdown-failed'); } }
   finally {
     // 挂起桩撤除（fix-R1-1【F5 撤绕道】同风格收口）：新文档脚本移除（防后续用例 reload 再挂起）
     // + 活动页还原真实通道（在途挂起调用经闭包 orig 照常回包，还原不撕裂；幂等——未武装时 no-op）。
@@ -2887,6 +3351,8 @@ async function main() {
     if (gateRun.textareaDisabled !== false) throw new Error(`running 恢复后发送不可用（textareaDisabled=${gateRun.textareaDisabled}）`);
     await screenshot(ws, 'W-queue-restore-running-restored');
     // 4) ChatInput 发送第二条 → 入队证据三件套。
+    // R1-P1-09 同步：running 态不再强制拉亮【队列】钮——入队路由须显式点亮。
+    await lightQueueToggle(ws, 'W-queue-restore-running');
     const frameBaseline2 = frameEvidence.received.length;
     await setChatInput(ws, 'e2e-t1r2-second：请只回复数字 42,不要使用任何工具');
     await clickSend(ws);
@@ -2910,7 +3376,7 @@ async function main() {
     if (exceptions.length > exceptionsBeforeQ2) throw new Error('W-queue-restore-running 用例期间出现 exceptionThrown');
     record('W-queue-restore-running', 'PASS', `running 中刷新→sending 恢复→发送=入队：长任务 running(currentTaskId 稳定) → 刷新（等加载完成）→ U4 无冗余执行中横条（queueStripState 不可见）+ 权威快照 running + 中断钮可见 + 执行中任务卡可见 + 发送可用 → 第二条=入队（notice 已加入队列 + 任务卡 + tasks_changed 帧 sessionId 匹配 pending）+ 无直发抽验（聊天流无该消息 user 气泡——入队消息出队前不可见）`);
     await screenshot(ws, 'W-queue-restore-running');
-  } catch (e) { record('W-queue-restore-running', 'FAIL', e.message); await screenshot(ws, 'W-queue-restore-running-failed'); }
+  } catch (e) { if (isSkipNoSeed(e)) { record('W-queue-restore-running', 'SKIP', SKIP_NO_SEED_REASON); } else { record('W-queue-restore-running', 'FAIL', e.message); await screenshot(ws, 'W-queue-restore-running-failed'); } }
   // 善后：删 pending 任务 → 中断执行中回合 → 删会话。
   try {
     if (wqrrSid) {
@@ -2964,7 +3430,7 @@ async function main() {
     if (exceptions.length > exceptionsBeforeA24) throw new Error('W-queue-restore-running-a2-4 用例期间出现 exceptionThrown');
     record('W-queue-restore-running-a2-4', 'PASS', `A2-4 直发抽验：queueEnabled=false 翻转 → 发送 e2e-a24-direct → user 气泡出现（直发）+ tasks_changed 帧零条 + 快照 tasks 空 → 收尾还原 queueEnabled=true`);
     await screenshot(ws, 'W-queue-restore-running-a2-4');
-  } catch (e) { record('W-queue-restore-running-a2-4', 'FAIL', e.message); await screenshot(ws, 'W-queue-restore-running-a2-4-failed'); } finally {
+  } catch (e) { if (isSkipNoSeed(e)) { record('W-queue-restore-running-a2-4', 'SKIP', SKIP_NO_SEED_REASON); } else { record('W-queue-restore-running-a2-4', 'FAIL', e.message); await screenshot(ws, 'W-queue-restore-running-a2-4-failed'); } } finally {
     // 恢复 queueEnabled=true 必须无条件执行（try 内失败路径若跳过还原，queueEnabled=false 会
     // 持久化到隔离配置，污染本轮后续场景与下一轮 B 链——run-2 事故根因，见 t1b 报告）。
     try {
@@ -3060,7 +3526,7 @@ async function main() {
     if (exceptions.length > exceptionsBeforeQ3) throw new Error('W-queue-restore-standby 用例期间出现 exceptionThrown');
     record('W-queue-restore-standby', 'PASS', `空态 standby 刷新→恢复→发送=直发：恢复后发送可用 + taskStore 投影 standby 过门（实现口径 standby 无暂停/熔断不渲染横条，申报）→ 直发回合完成（终态含 42）+ tasks_changed 帧零条 + 快照 tasks 空（A2.2 回归红线；熔断待命态制造依赖暂停入口未做，判据行为测试 A2-1 兜底——SKIP 申报见 t1b 报告）`);
     await screenshot(ws, 'W-queue-restore-standby');
-  } catch (e) { record('W-queue-restore-standby', 'FAIL', e.message); await screenshot(ws, 'W-queue-restore-standby-failed'); }
+  } catch (e) { if (isSkipNoSeed(e)) { record('W-queue-restore-standby', 'SKIP', SKIP_NO_SEED_REASON); } else { record('W-queue-restore-standby', 'FAIL', e.message); await screenshot(ws, 'W-queue-restore-standby-failed'); } }
   await deleteActiveSessionViaStore(ws);
   await screenshot(ws, 'W-queue-restore-standby-cleaned');
 
@@ -3203,7 +3669,7 @@ async function main() {
     // F1-2b 附属记账（fix-R1-2）：夹具注入确定性驱动 → toolSeen 恒真；缺场已在②内 FAIL 中断
     //（主条目一并 FAIL），旧「模型未配合 → SKIP-with-reason」降级路径废弃勿回潮。
     record('W-turn-footnote-tooltail', 'PASS', `F1-2b 工具+思考结尾形态：工具块（.tool-row）在末条内容区（夹具 tool_use+tool_result 注入，驱动确定性化）+ 成功脚注不可见（P2：②气泡脚注承接信息）`);
-  } catch (e) { record('W-turn-footnote', 'FAIL', e.message); await screenshot(ws, 'W-turn-footnote-failed'); }
+  } catch (e) { if (isSkipNoSeed(e)) { record('W-turn-footnote', 'SKIP', SKIP_NO_SEED_REASON); } else { record('W-turn-footnote', 'FAIL', e.message); await screenshot(ws, 'W-turn-footnote-failed'); } }
   await deleteActiveSessionViaStore(ws);
   await screenshot(ws, 'W-turn-footnote-cleaned');
 
@@ -3651,6 +4117,82 @@ async function main() {
     }
   }
 
+  // ── W-p1-translate-settings（R1-P2-17 双端补强，P1-TC06 网页面）：设置页翻译引擎列表展示
+  // 「火山翻译」且全文零「腾讯交互翻译」/qq-transmart 残留（web 端设置页真实渲染面）──
+  currentCase = 'W-p1-translate-settings';
+  try {
+    // 深链设置页 behavior tab（翻译引擎列表所在 tab；ConfigPage v-show="activeTab === 'behavior'"）。
+    await evalExpr(ws, `(location.hash = '#/config?tab=behavior'), true`);
+    await waitFor('设置页 behavior tab 翻译引擎列表就绪', () => evalOk(ws, `!!document.querySelector('.tr-eng-list')`), 20);
+    const names = await evalExpr(ws, `JSON.stringify(Array.from(document.querySelectorAll('.tr-eng-list .tr-eng-name')).map((el) => (el.textContent || '').trim()))`);
+    const namesArr = JSON.parse(names);
+    if (!Array.isArray(namesArr) || namesArr.length === 0) throw new Error('翻译引擎列表零行（渲染链断）');
+    if (!namesArr.includes('火山翻译')) throw new Error(`引擎列表缺「火山翻译」中文名：${names.slice(0, 120)}`);
+    // 全文检索零残留（设置页 behavior 面板可见文本 + 引擎 id 面双口径）。
+    const panelText = await evalExpr(ws, `(() => { const p = document.querySelector('.tr-eng-list')?.closest('.solo-card'); return (p || document.body).innerText || ''; })()`);
+    if (String(panelText).includes('腾讯交互翻译')) throw new Error('设置页残留「腾讯交互翻译」文案（P1-TC06 必红）');
+    if (String(panelText).includes('qq-transmart')) throw new Error('设置页残留 qq-transmart 文案（P1-TC06 必红）');
+    const engineText = namesArr.join('|');
+    if (engineText.includes('腾讯') || engineText.toLowerCase().includes('transmart')) throw new Error(`引擎行残留旧引擎名：${engineText}`);
+    await screenshot(ws, 'W-p1-translate-settings');
+    record('W-p1-translate-settings', 'PASS', `设置页翻译引擎列表 ${namesArr.length} 行含「火山翻译」（顺序=${namesArr.join('→')}）；behavior 面板全文零「腾讯交互翻译」/qq-transmart 残留（P1-TC06 网页面）`);
+  } catch (e) { record('W-p1-translate-settings', 'FAIL', e.message); await screenshot(ws, 'W-p1-translate-settings-failed'); }
+  // 回 chat 路由（后续用例与终审干净态）。
+  await evalExpr(ws, `(location.hash = '#/'), true`).catch(() => {});
+
+  // ── W-p4-queue-toggle-web（R1-P2-17 双端补强，P4 网页面）：queueEnabled=true 下【队列】显式
+  // 开关渲染 + 点击翻转往返 + queueEnabled=false 整钮卸载 + 恢复 true 复挂（真窗门控链）──
+  currentCase = 'W-p4-queue-toggle-web';
+  try {
+    await waitFor('chat 路由就绪（web 端）', () => evalOk(ws, `!!document.querySelector('button.new-button')`), 15);
+    const qtExpr = `document.querySelector('[data-testid="queue-mode-toggle"]')`;
+    await waitFor('W-p4 队列开关钮渲染（queueEnabled=true seed 门控）', () => evalOk(ws, `!!${qtExpr}`), 10);
+    const pressed0 = await evalExpr(ws, `${qtExpr}?.getAttribute('aria-pressed') ?? 'missing'`);
+    if (pressed0 !== 'true' && pressed0 !== 'false') throw new Error(`aria-pressed 非法初始值：${pressed0}`);
+    // 点击翻转 → 再点击复原（显式开关真窗往返；初值不假定——前序队列用例可能已翻转）。
+    await evalExpr(ws, `${qtExpr}?.click(), true`);
+    await waitFor('W-p4 点击后翻转', () => evalOk(ws, `${qtExpr}?.getAttribute('aria-pressed') === '${pressed0 === 'true' ? 'false' : 'true'}'`), 5, 200);
+    await evalExpr(ws, `${qtExpr}?.click(), true`);
+    await waitFor('W-p4 再点击复原', () => evalOk(ws, `${qtExpr}?.getAttribute('aria-pressed') === '${pressed0}'`), 5, 200);
+    // queueEnabled=false → 整钮卸载（SessionToolbar v-if 门控）；恢复 true → 复挂（seed 态还原）。
+    await evalExpr(ws, `(() => {
+      const app = document.querySelector('#app');
+      const pinia = app && app.__vue_app__ ? app.__vue_app__.config.globalProperties.$pinia : null;
+      const cs = pinia && pinia._s ? pinia._s.get('config') : null;
+      if (!cs) return false;
+      cs.config.queueEnabled = false;
+      void cs.saveConfig();
+      return true;
+    })()`);
+    await sleep(600);
+    const goneAfterOff = await evalOk(ws, `!${qtExpr}`);
+    if (goneAfterOff !== true) throw new Error('queueEnabled=false 后队列开关钮未卸载（v-if 门控失守）');
+    await evalExpr(ws, `(() => {
+      const app = document.querySelector('#app');
+      const pinia = app && app.__vue_app__ ? app.__vue_app__.config.globalProperties.$pinia : null;
+      const cs = pinia && pinia._s ? pinia._s.get('config') : null;
+      if (!cs) return false;
+      cs.config.queueEnabled = true;
+      void cs.saveConfig();
+      return true;
+    })()`);
+    await waitFor('W-p4 queueEnabled 恢复后开关钮复挂', () => evalOk(ws, `!!${qtExpr}`), 10, 250);
+    const restored = await evalExpr(ws, `${qtExpr}?.getAttribute('aria-pressed') ?? 'missing'`);
+    if (restored !== pressed0) throw new Error(`复挂后亮起态漂移：${restored} ≠ 初值 ${pressed0}（显式开关不得被开关重挂顶亮）`);
+    await screenshot(ws, 'W-p4-queue-toggle-web');
+    record('W-p4-queue-toggle-web', 'PASS', `web 端队列开关：初值 aria-pressed=${pressed0} → 点击翻转 → 再点复原 → queueEnabled=false 整钮卸载 → 恢复 true 复挂且亮起态保持显式值（P4 门控链网页面）`);
+  } catch (e) { record('W-p4-queue-toggle-web', 'FAIL', e.message); await screenshot(ws, 'W-p4-queue-toggle-web-failed'); }
+  // 恢复 seed 态收口：确保 queueEnabled=true 落盘（后续若有场景依赖；saveConfig 已在上方调用）。
+  await evalExpr(ws, `(() => {
+    const app = document.querySelector('#app');
+    const pinia = app && app.__vue_app__ ? app.__vue_app__.config.globalProperties.$pinia : null;
+    const cs = pinia && pinia._s ? pinia._s.get('config') : null;
+    if (!cs) return false;
+    cs.config.queueEnabled = true;
+    void cs.saveConfig();
+    return true;
+  })()`).catch(() => {});
+
   // ── 终审前清理块（P12 增）：B3 条件保留的会话（干净 profile 时供 B4-B6/W-changes-panel 消费）
   // 在此按 id 删除收尾——E2E 不留垃圾会话（隔离/真实 profile 同纪律）。保留前提消失（已删/不在
   // 列表）时为 no-op。不 record（非断言用例，仅善后）；清理失败只 log 不影响退出码。
@@ -3694,12 +4236,26 @@ async function main() {
     record('X-console-error', 'FAIL', `全程 console.error ${consoleErrors.length} 条：` + consoleErrors.map((x) => `[${x.case}] ${String(x.text).slice(0, 160)}`).join(' | '));
   }
 
+  // ── R1-P2-04（F4）真实 CLI 家目录隔离守卫终审：真实 ~/.claude/projects/ 零夹具新目录/残留目录
+  //    零新增文件；隔离家目录内出现 projects/ 即证明 transcript 落在隔离目录 ──
+  if (ISO_MODE && claudeHomeGuardBefore !== null) {
+    try {
+      const isoProjectsDir = path.join(ISO_CLAUDE_HOME, 'projects');
+      const isoHasProjects = fs.existsSync(isoProjectsDir) && fs.readdirSync(isoProjectsDir).length > 0;
+      log(`[claude-home-guard] 隔离家目录 projects/=${isoHasProjects ? '出现（transcript 落隔离目录 ✅）' : '未出现'}`);
+      diffRealProjectsF4(claudeHomeGuardBefore, '运行后');
+      record('X-claude-home-isolation', 'PASS', isoHasProjects ? '真实 CLI 家目录零泄漏，transcript 落隔离目录' : '真实 CLI 家目录零泄漏（本套件无真实 CLI 回合，隔离目录无 projects/ 属预期）');
+    } catch (e) {
+      record('X-claude-home-isolation', 'FAIL', String(e.message).slice(0, 300));
+    }
+  }
+
   // ── 汇总 ──
   const failCount = results.filter((r) => r.status === 'FAIL').length;
   const skipCount = results.filter((r) => r.status === 'SKIP').length;
-  log('==== B1-B8 + 既有 W-* + T1B 新增 13 场景（W-dev-stale-banner / W-mcp-scan / W-skill-refresh-web / W-mcp-external-change / W-collapse-persist / W-queue-restore-{countdown,running,running-a2-4,standby} / W-turn-footnote / W-question-{sidenav,guard,submit,single}）+ P6-B W-file-context-menu 汇总 ====');
+  log('==== B1-B8 + 既有 W-* + T1B 新增 13 场景（W-dev-stale-banner / W-mcp-scan / W-skill-refresh-web / W-mcp-external-change / W-collapse-persist / W-queue-restore-{countdown,running,running-a2-4,standby} / W-turn-footnote / W-question-{sidenav,guard,submit,single}）+ P6-B W-file-context-menu + R1-P2-17 双端补强（W-p1-translate-settings / W-p4-queue-toggle-web）汇总 ====');
   for (const r of results) log(`  ${r.id}: ${r.status} ${r.note}`);
-  log(`PASS ${results.filter((r) => r.status === 'PASS').length} / FAIL ${failCount} / SKIP ${skipCount}（证据目录 ${SHOT_DIR}）`);
+  log(`PASS ${results.filter((r) => r.status === 'PASS').length} / FAIL ${failCount} / SKIP ${skipCount}（证据目录 ${disp(SHOT_DIR)}）`);
   flushLog();
   process.exit(failCount > 0 ? 1 : 0);
 }

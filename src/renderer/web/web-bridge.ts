@@ -18,6 +18,9 @@
 
 import { ref, type Ref } from 'vue';
 import type { ClaudeLinkAPI } from '../../preload/api';
+// R3-P1-02：type-only 引入（编译期擦除，零运行时加载——不破坏本模块引导早期禁加载 store 约束），
+// 仅供 reconcileRunningOverviewAndSnapshot 的 sessionStore 形参类型推断。
+import type { useSessionStore } from '../stores/session-store';
 import { IPC_CHANNELS } from '../../shared/constants';
 import { encodeWireValue, decodeWireValue } from '../../shared/web-access-protocol';
 
@@ -58,6 +61,9 @@ export const CHANNEL_TIMEOUT_MS: Record<string, number> = {
   // token 抓取），4~6 引擎最坏 ~50s，超 60s 默认 → 照 PROVIDER_TEST_MODEL 100s 覆盖先例给
   // 120s 预算（01 §5.2.4「探测与翻译同网络语义」：网页版配置页同按钮同语义=远控）。
   [IPC_CHANNELS.TRANSLATE_PROBE]: 120_000,
+  // P7（五项增强 2026-12-01）：编辑重发与彻底撤回——含优雅停稳（≤5.5s）+ 可选 rewindFiles
+  //（短命控制 query）+ forkSession + 单事务清库 + 新回合发起，120s 预算（计划 §3.4-B）。
+  [IPC_CHANNELS.CHAT_EDIT_LAST_USER_MESSAGE]: 120_000,
 };
 
 /** 契约脚本注入用的计时器接口（签名与 globalThis 同形；生产恒用默认 globalThis）。 */
@@ -211,6 +217,19 @@ const WEB_CHANNEL_TABLE: Record<keyof ClaudeLinkAPI, string> = {
   onTranslationEvent: IPC_CHANNELS.TRANSLATION_EVENT,
   removeTranslationListener: IPC_CHANNELS.TRANSLATION_EVENT,
   sendMessage: IPC_CHANNELS.CHAT_SEND,
+  // P5（五项增强 2026-12-01）：中途引导 / 转后台（网页端与桌面同能力；键集完备性契约由
+  // tdd-web-access-wiring-verify §11.2 双向断言钉死）。
+  steerChat: IPC_CHANNELS.CHAT_STEER,
+  backgroundRunningTask: IPC_CHANNELS.CHAT_BACKGROUND_TASK,
+  // P8（五项增强 2026-12-01）：后台任务/子 Agent 独立单任务停止（默认 60s 超时远大于
+  // 后端 8s 有界超时；键集完备性由 tdd-web-access-wiring-verify §11.2 双向断言钉死）。
+  stopRunningTask: IPC_CHANNELS.CHAT_STOP_TASK,
+  // P6（五项增强 2026-12-01）：点胶囊 [×] 清除待桥接思考摘要（网页端与桌面同能力——
+  // 键集完备性由 tdd-web-access-wiring-verify §11.2 双向断言钉死）。
+  dismissInterruptedThinkingBridge: IPC_CHANNELS.CHAT_DISMISS_THINKING_BRIDGE,
+  // P7（五项增强 2026-12-01）：最后一条用户消息编辑重发与彻底撤回（网页端与桌面同能力；
+  // 超时 120s 见 CHANNEL_TIMEOUT_MS——含优雅停稳 + rewindFiles + forkSession 长操作）。
+  editLastUserMessage: IPC_CHANNELS.CHAT_EDIT_LAST_USER_MESSAGE,
   abortChat: IPC_CHANNELS.CHAT_ABORT,
   setRunningPermissionMode: IPC_CHANNELS.CHAT_SET_PERMISSION_MODE,
   // SA-2（回合投影只读查询）：快照/概览两通道（值直引 IPC_CHANNELS 常量）。
@@ -481,6 +500,13 @@ function createWebApi(): ClaudeLinkAPI {
       api[key] = (): void => {
         eventSubscribers.delete(channel);
       };
+    } else if (key === 'readTaskOutput') {
+      // R3-P2-07（round-003 F4）：D 点通道入参形状双端对齐——桌面 preload 将
+      // (outputFile) 包装成 { outputFile } 载荷 invoke（api.ts:637-638），web 通道此前裸传
+      // 字符串，主进程 handler 读 req.outputFile 得 undefined →「输出文件不可读：路径无效」
+      //（网页端「查看输出」恒 toast 失败，W-B6-03 真窗用例坐实）。此处对齐 preload 包装形态，
+      // 主进程 handler 入参形状双端一致；web-only 通路，桌面路径零改动。
+      api[key] = (outputFile: string): Promise<unknown> => invokeOverWire(channel, [{ outputFile }]);
     } else {
       // 其余 → invoke(channel, [...args])（Promise，经 wire codec 双向编解码）
       api[key] = (...args: unknown[]): Promise<unknown> => invokeOverWire(channel, args);
@@ -635,6 +661,33 @@ function backoffWait(): Promise<void> {
  *  但对齐只发生在重连 welcome 后；installWebBridge resolve 后 boot 同步 mount（其后再无 await），
  *  任何后续 WS 事件必然晚于 pinia 安装，store 访问安全。整体 try/catch 兜底，对齐失败由
  *  后续广播与既有对账机制自愈。 */
+// R3-P1-02（2026-12-11）：概览/快照对账抽为导出薄函数——行为单测可直接注入会 reject /
+// resolve([]) 的 bridgeApi 桩驱动真实对账逻辑（不再靠中文注释正则凑绿），验证对账失败时本地
+// 运行中驻留态与任务卡不被当作 [] 清理、正常空概览时正常清口。sessionStore 以 type-only 引入
+//（编译期擦除，不破坏本模块「引导早期不加载 store」约束）；bridgeApi 取 ClaudeLinkAPI 的
+// 结构子集（生产传 window.claudeLink 全量对象，桩只需实现两方法）。try/catch 静默语义与
+// 原注释原样保留（对齐失败不致命，由后续广播与既有对账机制自愈）。
+export async function reconcileRunningOverviewAndSnapshot(
+  sessionStore: ReturnType<typeof useSessionStore>,
+  bridgeApi: Pick<ClaudeLinkAPI, 'getRunningOverview' | 'getRuntimeSnapshot'>,
+): Promise<void> {
+  try {
+    // R1-P3-01（round-002 修复）：请求前取驻留事件序号快照并透传——IPC 往返期间若
+    // background_residency_changed 事件先到，迟到的概览/快照不再把事件结果覆盖回旧值。
+    const residencySeq = sessionStore.residencySeqSnapshot();
+    const overview = await bridgeApi.getRunningOverview();
+    sessionStore.applyRunningOverview(overview, residencySeq);
+    const current = sessionStore.activeSession;
+    if (current && !current.transient) {
+      const snap = await bridgeApi.getRuntimeSnapshot(current.id);
+      if (snap) sessionStore.applyRuntimeSnapshot(snap, residencySeq);
+      else sessionStore.clearProjectionMirrors(current.id, residencySeq);
+    }
+  } catch {
+    // 概览/快照对齐失败不致命
+  }
+}
+
 async function runRealignSequence(): Promise<void> {
   try {
     const { useSessionStore } = await import('../stores/session-store');
@@ -658,21 +711,15 @@ async function runRealignSequence(): Promise<void> {
     }
     // SA-4（P5 恢复接线）追加①：running 概览重对齐——断线期间开始的回合在重连后恢复侧栏
     // 黄灯/计时（无 running 会话时 overview=[] 为 no-op；已在 runningSessions 的会话由
-    // action 内部跳过，不重复 markRunning）。追加②：active 为持久会话且在 running 清单内时
-    // 拉细快照灌流式累加器与瞬态（applyRuntimeSnapshot 按长度规则采用，终态快照内部自拒）。
-    // 顺序：先订阅（App.vue 挂载（先于 loadConfig/恢复接线）注册 CHAT_EVENT 订阅，断线不注销）→ 后拉快照，与 SA-3
-    // 竞态协议一致。独立 try/catch：投影对齐失败静默，不阻断后续 reconcile/updateInfo 步骤。
-    try {
-      const overview = await window.claudeLink.getRunningOverview();
-      sessionStore.applyRunningOverview(overview);
-      const current = sessionStore.activeSession;
-      if (current && !current.transient && overview.some((e) => e.sessionId === current.id)) {
-        const snap = await window.claudeLink.getRuntimeSnapshot(current.id);
-        if (snap) sessionStore.applyRuntimeSnapshot(snap);
-      }
-    } catch {
-      // 概览/快照对齐失败不致命
-    }
+    // action 内部跳过，不重复 markRunning）。追加②：active 为持久会话即拉细快照灌流式累加器
+    // 与附着三态（applyRuntimeSnapshot 按长度规则采用；R1-P1-05：不再要求命中 running 清单——
+    // 空闲但带胶囊/驻留/任务卡的会话同样恢复；快照 null 时清理本地过期镜像，运行置位由
+    // isForegroundLive 门控承担）。顺序：先订阅（App.vue 挂载（先于 loadConfig/恢复接线）注册
+    // CHAT_EVENT 订阅，断线不注销）→ 后拉快照，与 SA-3 竞态协议一致。独立 try/catch：投影对齐
+    // 失败静默，不阻断后续 reconcile/updateInfo 步骤。
+    // R3-P1-02：try/catch 静默语义随对账体一并抽入上方导出的 reconcileRunningOverviewAndSnapshot
+    //（本处直接调用，行为零改动）。
+    await reconcileRunningOverviewAndSnapshot(sessionStore, window.claudeLink);
     void useInteractionStore().reconcile();
     const info = await window.claudeLink.getUpdateInfo();
     useUpdateStore().applyState(info.state);

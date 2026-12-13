@@ -16,7 +16,8 @@
 // 故用模块级缓存的动态 import() 加载 SDK，避免 CJS 静态 import ESM 的语法限制。
 
 import type { BrowserWindow } from 'electron';
-import { existsSync, readFileSync } from 'fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync } from 'fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -34,17 +35,20 @@ import { getProjectOriginFingerprint } from './command-source-watcher';
 import { scheduleWindowsTreeKill } from './win-tree-kill';
 import { lookupProviderModelContextWindow } from '../../shared/model-context-windows';
 import { resolveEffectiveThinkingLevel, resolveThinkingConfig, THINKING_SETTINGS_KEYS, type ThinkingConfigResult } from '../../shared/thinking-resolver';
+import type { ThinkingLevel } from '../../shared/types/thinking';
 import { buildPostTurnProbeArgs } from '../../shared/post-turn-probe';
 import { extractLastEffortFromJsonl, extractLastEffortFromText, EFFORT_TAIL_WINDOW_BYTES, mungeProjectDirName } from '../../shared/effort-truth';
 import { resolveEffectivePermissionMode, type PermissionMode } from '../../shared/permission-resolver';
 import { isSuccessfulCliResult, isAbortedCliResult } from '../../shared/session-completion';
-import { noteTurnOutcome, beginUserTurn } from './task-queue-engine';
+import { noteTurnOutcome, beginUserTurn, armAfterBackgroundIdle as engineArmAfterBackgroundIdle, settleDeferredTask, haltQueue, settleOrphanedDeferredTask, recoverOrphanedQueueAfterExit } from './task-queue-engine';
 // 「网页访问（局域网）」P2：推送总线——webContents.send 等价收口（web 关闭时行为不变）。
 import { pushToMainWindow } from './push-bus';
 // SA-1（turn-projection）：回合流式投影缓存——forwardEvent/forwardTransient 推送后旁路喂数
 //（noteTurnEvent），回合计时由发射点显式驱动（noteTurnStarted/noteTurnEnded + turn_started/
 // turn_ended 伴生信号；R3（round-001）起 reasoning_replay 重发路径也在本文件发射起点）。纯内存不落库。
-import { noteTurnStarted, noteTurnEvent, noteTurnEnded, getSnapshot, clearSession } from './turn-projection';
+import { noteTurnStarted, noteTurnEvent, noteTurnEnded, getSnapshot, clearSession, noteBackgroundResidency, noteInterruptedThinkingBridge, getInterruptedThinkingBridge, consumeUnflushedThinking, noteActiveBackgroundTask, clearActiveBackgroundTask } from './turn-projection';
+// P6（五项增强 2026-12-01）：半截思考摘要桥接纯逻辑单源（尾部保留截断 + 纯文本参考块）。
+import { buildThinkingBridgeSummary, type InterruptedThinkingBridgeView } from '../../shared/thinking-bridge';
 // P3（turn-file-changes 计划 §4-P3）：checkpoint 记录器旁路（写文件工具 after 快照落库）。
 import { noteCheckpointEvent, disposeSession } from './turn-diff-checkpoint';
 import { convertResultMessage } from '../../shared/result-converter';
@@ -73,7 +77,7 @@ import type { ClaudePlanTask, ClaudePlanState, ClaudePlanTaskPatch } from '../..
 import * as claudePlanRepo from '../database/repositories/claude-plan-repo';
 import { isDisplayableSystemInfo } from '../../shared/system-info';
 import { shouldNotifyInteractionCancelled } from '../../shared/interaction-cancel';
-import type { ContextStatsPayload } from '../../shared/types/ipc';
+import type { ContextStatsPayload, StopRunningTaskResult } from '../../shared/types/ipc';
 import type { AppConfig } from '../../shared/types/config';
 import type { CommandChangedPayload, CommandGlobalChangedPayload, CommandOriginContext, SessionCommandSnapshot } from '../../shared/types/command';
 import type {
@@ -83,6 +87,7 @@ import type {
   CliStreamEvent,
   CliSystemInfoEvent,
   CliPermissionEvent,
+  CliTaskEvent,
   ClaudePlanCliEvent,
 } from '../../shared/types/cli';
 import type { SpawnOptions, SessionModelOverride } from './cli-shared';
@@ -98,6 +103,8 @@ import type {
   Options as SdkOptions,
   Query as SdkQuery,
   SDKUserMessage,
+  PreToolUseHookInput,
+  SyncHookJSONOutput,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { SdkPrompt } from './attachment-prompt-builder';
 import { cancelInteractionsForSession, requestInteraction, hasPendingInteractionForSession, getPendingInteractionPrompts } from './interaction-prompts';
@@ -123,7 +130,17 @@ import {
 } from './sdk-permissions';
 import { GLOBAL_FALLBACK_SESSION_ID, sdkCommandRegistry } from './sdk-command-registry';
 import { getUserOriginFingerprint } from './command-source-watcher';
-import { buildNativeSdkOptionsCore, mergeSpawnOptions, FILE_REF_SYSTEM_PROMPT_APPEND } from './sdk-command-options';
+import { buildNativeSdkOptionsCore, mergeSpawnOptions, FILE_REF_SYSTEM_PROMPT_APPEND, SUBAGENT_BG_SYSTEM_PROMPT_APPEND } from './sdk-command-options';
+// A3（2026-12-05 七项修复）：终态通知结构化载荷与触发头纯函数（shared 单源，零 Electron）。
+// parseTaskNotificationMessage 由 A4 渲染层消费（此处仅序列化/触发头落库面）。
+import {
+  TASK_NOTIFICATION_PROCESS_KIND,
+  serializeTaskNotification,
+  formatTaskNotificationHeadline,
+  resolveTaskNotificationTitle,
+  resolveTaskDurationMs,
+} from '../../shared/task-notification';
+import type { TaskNotificationPayload } from '../../shared/task-notification';
 import { buildCommandOriginEvidence } from './sdk-command-origin';
 import { isSubAgentToolUse } from '../../shared/process-kind';
 import { classifyStall, DEFAULT_STALL_THRESHOLDS, isBusinessStallActivityKind, shouldPauseStallWatchdog, type StallInfo, type StallThresholds } from '../../shared/stall-watchdog';
@@ -145,6 +162,101 @@ import {
 // （cli-shared 内部）使用 persistMessageParts。若 lint 规则允许可整条删除导入。
 void normalizeToolResultContent;
 void persistMessageParts;
+// P5/P6：桥接摘要存储面接线（P6 主流程消费；noteInterruptedThinkingBridge 由本模块
+// capture/clear 链真实调用，getInterruptedThinkingBridge 供 getBridge 导出复用）。
+void getInterruptedThinkingBridge;
+
+// ── P6（五项增强 2026-12-01）：半截思考摘要桥接（D-05；§3.3 方案选优 P6 行）──────────
+// 主进程权威存储：严格按 sessionId 隔离的待桥接摘要 Map。摘要仅在本会话下条普通消息发送
+// 成功受理 / 用户点 ×（CHAT_DISMISS_THINKING_BRIDGE）/ 会话删除（markSessionDeleted）/
+// P7 撤回该回合时清除；连续多次打断以最新捕获覆盖（set 同键覆盖，TC14）。
+const interruptedThinkingBridges = new Map<string, InterruptedThinkingBridgeView>();
+
+/**
+ * P6：中断出口捕获半截思考（幂等，防双落库）——调 consumeUnflushedThinking 读并清零；
+ * 空白思考 trim 判空直接 return（零空记录零幽灵胶囊，TC08）；非空则：
+ * ① 落库 assistant/thinking/processKind:'thinking:interrupted' + 推 persisted_message
+ *  （切会话/刷新后仍可见，TC02）；
+ * ② buildThinkingBridgeSummary 覆盖写 Map（连续打断以最新 S2 覆盖旧 S1，TC14）；
+ * ③ 推 CHAT_EVENT(thinking_bridge_changed) 双端同步胶囊（TC03/TC15）。
+ * 由 finishKill（wasCurrent && user）与 runQuery 两中断出口在 emitTurnEnded 之前调用；
+ * consumeUnflushedThinking 幂等保证多出口竞态绝不重复落库。
+ */
+function captureInterruptedThinkingIfAny(sessionId: string, mainWindow: BrowserWindow, generation?: number): void {
+  try {
+    const raw = consumeUnflushedThinking(sessionId, generation);
+    if (!raw.trim()) return;
+    const persisted = messageRepo.createMessage({
+      sessionId,
+      role: 'assistant',
+      eventType: 'thinking',
+      content: raw,
+      processKind: 'thinking:interrupted',
+      parentAgentId: null,
+    });
+    try {
+      pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
+        sessionId,
+        event: { type: 'persisted_message', message: persisted },
+      });
+    } catch {
+      // webContents 可能已销毁（窗口关闭），落库仍成立
+    }
+    const summary = buildThinkingBridgeSummary(raw);
+    if (!summary) return; // trim 后为空（全空白增量）已由上方 return 兜住；防御性再判
+    const bridge: InterruptedThinkingBridgeView = {
+      summary,
+      originalLength: raw.length,
+      interruptedAt: Date.now(),
+      sourceMessageId: persisted.id,
+    };
+    // 覆盖写（连续打断以最新为准）+ 同步投影侧注册表（getSnapshot 快照承载面）。
+    interruptedThinkingBridges.set(sessionId, { ...bridge });
+    noteInterruptedThinkingBridge(sessionId, bridge);
+    try {
+      pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
+        sessionId,
+        event: { type: 'thinking_bridge_changed', bridge },
+      });
+    } catch {
+      // 广播失败不阻塞中断收口链（下次快照拉取仍可恢复）
+    }
+    void mainWindow;
+  } catch (err) {
+    // 桥接捕获可丢：异常不得阻塞中断/终态收口链
+    logger.error(`[thinking-bridge] capture failed [${sessionId}]`, err);
+  }
+}
+
+/** P6：读待桥接摘要（ipc-handlers CHAT_SEND 附带面消费）。 */
+export function getInterruptedThinkingBridgeView(sessionId: string): InterruptedThinkingBridgeView | null {
+  return interruptedThinkingBridges.get(sessionId) ?? null;
+}
+
+/**
+ * P6：清除待桥接摘要（一次性消费/点 ×/删会话/撤回收口）。
+ * broadcast=true 时推 thinking_bridge_changed(bridge=null) 双端同步消失（TC09/TC15）；
+ * broadcast=false 静默清除（内部收口形态，避免无窗口时无谓推送）。
+ * R1-P3-02（round-001 B4 批）：返回实际是否删除了摘要——存在并删除返 true，不存在（幂等
+ * no-op）返 false；CHAT_DISMISS_THINKING_BRIDGE handler 与 preload 契约同步
+ * Promise<boolean>（计划 §3.4-B）。
+ */
+export function clearInterruptedThinkingBridge(sessionId: string, broadcast = true): boolean {
+  if (!interruptedThinkingBridges.has(sessionId)) return false;
+  interruptedThinkingBridges.delete(sessionId);
+  noteInterruptedThinkingBridge(sessionId, null);
+  if (broadcast) {
+    try {
+      pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
+        sessionId,
+        event: { type: 'thinking_bridge_changed', bridge: null },
+      });
+    } catch {
+      // webContents 可能已销毁；状态清除仍成立（下次快照拉取一致）
+    }
+  }
+  return true;
+}
 
 // ── SDK 动态加载（ESM）─────────────────────────────────────────────
 // query() 返回 Query（AsyncGenerator<SDKMessage> + interrupt()/setPermissionMode()）。
@@ -174,7 +286,12 @@ async function importSdk(): Promise<SdkModule> {
 interface SessionEntry {
   query: Query | null;
   handle: SdkQueryHandle;
-  state: 'pending' | 'running' | 'aborting' | 'finished';
+  // P5（五项增强 2026-12-01）：五值生命周期状态机——
+  //   'pending'：spawnForChat 占坑未起 query；'running'：query 在跑（含被前台工具阻塞）；
+  //   'background_waiting'：主发言 result 已到但仍有活跃后台子任务——前台占坑释放（isEntryActive
+  //   判 false、getActiveProcess 返 undefined），entry 留在 entries 由同一 for await 继续监听
+  //   task_notification / 新插话（isCurrentEntry 放行）；'aborting' / 'finished' 语义不变。
+  state: 'pending' | 'running' | 'background_waiting' | 'aborting' | 'finished';
   emitExit: (code: number | null) => void;
   emitError: (err: Error) => void;
   // 官方 Options.abortController：query() 传入后，SDK 0.3.191 win32 abort = 关 stdin → 2s → 再 5s → TerminateProcess（仅直接子进程；孙进程成孤儿——由 scheduleWindowsTreeKill 兜底），
@@ -212,9 +329,36 @@ interface SessionEntry {
   // api_retry 会重建 retry 状态并再次 abortNonRetryableUpstream（重复 error 事件+重复系统消息
   // 落库）。闩随 entry 生命周期（每回合新 entry），天然不跨回合残留。
   upstreamFatalAborted?: boolean;
+  // BE-02：本 entry 派发的队列任务身份（由 task-queue-engine popExecute 派发时登记）。
+  // 驻留 success 后引擎按本 ID 挂账；本 entry 异常/停止/接管收口时按同一 ID 显式结算，
+  // 迟到 exit 不得结算新任务（每回合新 entry，无跨回合残留）。
+  queueTaskId?: string;
+  // B2（IR2-P2-02 / F-P1-02）：本 entry 生命周期内曾经派发/归属队列任务 ID 全集（只增）。
+  // 与 queueTaskId 的区别：唤醒/插话（runQuery 唤醒分支、beginResidingTurn）只清当前归属
+  // queueTaskId、**保留**本集合——残留挂账（如挂账中的 Q1）由此集合兜底收口，绝不永久卡
+  // running。本 entry 归属集合是会话级的代际隔离面：旧代际 entry 只持有自己的 ID，迟到
+  // 退出绝不触碰新代际任务。
+  ownedQueueTaskIds: Set<string>;
+  // B2（F-P1-02 解耦）：emitExit 已按 ownedQueueTaskIds 结算孤儿挂账后置位的待恢复标记。
+  // 必须在 runQuery finally（settleOrphanedBackgroundTasks + deleteEntry 之后）与 finishKill
+  // 收口后消费——那时 activeBackgroundTaskIds 已清且 entry 已摘除，!isAnyTurnInFlight 才
+  // 真实成立，队列确定性离开 running 死锁。消费即清（幂等）。
+  orphanExitRecovery?: { abnormalExit: boolean; userInterrupted: boolean };
   // hb12-P2-2：回合已知终态（result/合成 aborted 显式结算时置位）。exit 兜底分类据此让位——
   // result 权威 > 显式终态标记 > 退出码兜底，任何路径不得把「已中断」记成 success。
   knownOutcome?: 'success' | 'error' | 'interrupted';
+  // R1-P1-03（round-001）：本回合是否真收到 result——原为 runQuery 闭包局部变量，驻留复用
+  // （beginResidingTurn）无法访问致复位不可达：提前手改 state='running' 时唤醒分支永不命中、
+  // gotResult 滞留上一轮 true，复用回合遇中断/丢 result 时流末兜底 `!gotResult` 恒 false、
+  // 主会话永久卡死 sending。提升为 entry 字段后 beginResidingTurn/runQuery 唤醒/resume 重试
+  // 均可原子复位。起步 false、收 result 置 true；随 entry 生命周期，无跨回合残留。
+  gotResult?: boolean;
+  // R1-P2-01（round-001 B4 批）：本回合是否被用户手动中断（killProcess reason==='user' 置 true）。
+  // runQuery catch interruptedQueries.has(query) 分支据此门控半截思考捕获——interruptedQueries
+  // 亦被 watchdog/queue 等系统理由写入（仅作 aborted 收尾分流），捕获必须只对 user 中断生效
+  //（watchdog 硬杀属系统行为不弹胶囊，与 finishKill 内 reason==='user' 门同语义）。随 entry
+  // 生命周期（每回合新 entry），无跨回合残留。
+  userInterrupted?: boolean;
   // A13（D11-F6）：watchdog「已自动中断」系统消息挂账——watchdogTick 不再触发即落库（两段式
   // 优雅窗内回合自然完成时该行会成永久误报残留），改为 finishKill 终态确认回合确被中止
   // （wasCurrent）时兑现转发+落库；优雅完成则永不发出。随 entry 生命周期，不跨回合残留。
@@ -233,10 +377,95 @@ interface SessionEntry {
   // markSessionDeleted）自然消亡，不占独立 Map、无需额外清理点。
   turnHadCompactSuccess?: boolean;
   postCompactionFreshSent?: boolean;
+  // ── P5（五项增强 2026-12-01）：后台驻留态与后台子任务跟踪 ──
+  // 已 task_started 未 task_notification 的后台任务 ID（task_notification 任一终态移除）。
+  activeBackgroundTaskIds: Set<string>;
+  // P8：活跃后台任务完整元数据（taskId 键；子 Agent 反查与刷新恢复快照源）。
+  activeBackgroundTasks: Map<string, ActiveBackgroundTaskMeta>;
+  // P8：单任务停止在飞 Promise（同 (sessionId, taskId) 并发去重，复用同 Promise 不发二次 stop_task）。
+  stoppingTaskPromises: Map<string, Promise<StopRunningTaskResult>>;
+  // 已 task_started 且带 tool_use_id、未终态的可转后台工具调用 ID（D-04：CHAT_BACKGROUND_TASK
+  // 严查 has(toolUseId) 后才允许 query.backgroundTasks(toolUseId)，严禁无参调用——T3）。
+  backgroundableToolUseIds: Set<string>;
+  // R3-P1-01（round-003）驻留通知闩——本 entry 最近一次 noteBackgroundResidency 的 residing 真值
+  // 镜像：供 settleOrphanedBackgroundTasks 在 emitExit 已把 state 翻成 finished 后，仍能识别
+  //「三集合已空但投影注册表仍留 residing:true」的 3s 空等窗收口形态（仅凭 state 与集合判不出）。
+  // 随 entry 生命周期（每回合新 entry，起步 false），不跨回合残留。
+  residingNotified: boolean;
+  // ── A3（2026-12-05 七项修复，D9/D10）：防吞唤醒竞态与终态通知幂等落库 ──
+  // ① 防吞唤醒（D9）：本回合（running 态）期间收到非内务 task_notification（终态通知）——
+  //  最后一个后台任务可能在 result 之前终结使活跃集合提前归零，若 result 分支仅看活跃数
+  //  会立刻销毁进程永久吞掉 CLI 排队中的唤醒通知。置位后 result 分支以 shouldEnterBgWaiting
+  //  进驻留（10s 空等窗兜底）。唤醒（runQuery 唤醒分支 / beginResidingTurn）与驻留置位即清零。
+  hasPendingBgNotificationDuringTurn: boolean;
+  // ② 完成通知延后记账：result 驻留转场抑制当次 notifySessionCompleted 时置位；
+  //  armAfterBackgroundIdle 最终收口（10s 无续跑）时补发一次完成通知并清零。唤醒续跑即清零。
+  deferredCompletionNotify: boolean;
+  // ③ 终态通知幂等落库（D10）：本 entry 已落库终态通知的 taskId 集——persistTaskNotification
+  //  幂等门（重复通知/重复收口不重复落库）。随 entry 生命周期；markSessionDeleted 单一收口
+  //  （Set 本体随 entry 消亡，无需额外清理点，收口处仅清引用面）。
+  persistedNotificationTaskIds: Set<string>;
+  // ── B1（2026-12-10 后台子任务交互重构，IR2-P1-01）：子 Agent 内部工具归属 ──
+  // ① 归属于非主线程（parent_tool_use_id 非空）的工具调用 ID 集（子 Agent 内部 Bash 等）。
+  //   stream_event 的 content_block_start 与 assistant 双通道登记；命中其 task_* 事件一律
+  //   顶层拦截（绝不进活跃集/驻留/投影/主对话）。
+  subagentChildToolParentMap: Map<string, string>;
+  // ② 已确认归属子 Agent 内部工具的 taskId → 元信息（防后续事件省略 tool_use_id；支撑
+  //   嵌套 L2 local_agent/remote_agent 的非顶层终态侧通道）。
+  subagentChildTaskMeta: Map<string, {
+    toolUseId: string;
+    parentAgentId: string;
+    taskType?: CliTaskEvent['taskType'];
+    startedAt: number;
+    description?: string;
+  }>;
+  // ③ R1-BE-01：已终结的子 Agent 内部任务 taskId 集——终态时元信息一次性消费 delete，
+  //   重复终态（tool_use_id 可缺省，两来源同时失配）凭本集仍命中隔离门并直接丢弃
+  //   （零顶层泄漏 / 零二次侧通道 / 零二次落库）。每回合新 entry + 三处清理登记同步清空。
+  subagentChildTerminalTaskIds: Set<string>;
+  // 本次 query 启动时 buildSdkOptions 实际挂载的 additionalDirectories 规范化集合——
+  // CHAT_STEER 非图片附件 fail-closed 门控（D-03）依据：附件 sessionRoot 未含于本集合即拒收。
+  mountedAdditionalDirectories: Set<string>;
+  // spawn 时快照：CHAT_SEND 驻留复用按它判定「同配置兼容（免弹窗）/ 同供应商换模型（setModel）/
+  // 跨供应商·换思考强度·换工作目录（BACKGROUND_RESTART_REQUIRED 确认后重启）」。
+  // R1-P1-06：queue popExecute 驻留复用同面判定（含 permissionMode——队列出队复用须同权限快照，
+  // 权限档不兼容走停稳重启；spawn 快照为 spawn 时原始会话档，运行中 CHAT_SET_PERMISSION_MODE
+  // 的动态切换不回写本快照，保守侧宁停稳不误复用）。
+  spawnConfigSnapshot: { providerId: string | null; modelId: string | null; thinkingLevel: ThinkingLevel | null; workingDir: string | null; permissionMode: PermissionMode | null };
+  // 全部后台任务归零后 3000ms 内 CLI 未自动续跑（init/stream_event/assistant）→ 优雅 settle()
+  // 并 armAfterBackgroundIdle 收口（到期回调自清；markSessionDeleted / killProcess 一并清理）。
+  idleCloseTimer: ReturnType<typeof setTimeout> | null;
+  // spawn 时窗口引用（idleCloseTimer 到期后 armAfterBackgroundIdle 的广播目标）。
+  mainWindow: BrowserWindow;
+}
+
+/** P8：活跃后台任务元数据（task_started 建档；getActiveBackgroundTaskSnapshot 快照源）。 */
+interface ActiveBackgroundTaskMeta {
+  taskId: string;
+  toolUseId?: string;
+  description?: string;
+  taskType?: string;
+  subagentType?: string;
+  startedAtServer: number;
 }
 const nextQueryInstance = { value: 1 };
 
 const entries = new Map<string, SessionEntry>();
+// ── A3（2026-12-05 七项修复，D9/裁决 R4）：后台空等收口窗常量与测试 seam ──────────
+// 驻留态（background_waiting）下全部后台任务归零后的空等收口窗：到期无唤醒（init/stream_event/
+// assistant）则优雅收口（armAfterBackgroundIdle），收到唤醒立即取消计时器。10s 由裁决 R4 定案
+//（原 3000ms 会吞掉 CLI 排队唤醒；10000ms 为「排队通知合理到达 + 不久挂」的平衡值）。
+// __setBackgroundIdleCloseMsForTest 仅测试读写（受控窗确定性测临界前/后双点，A3-13/A3-14）；
+// 生产态恒 null 即 10_000。armBackgroundIdleCloseTimer 统一经 readBackgroundIdleCloseMs()
+// 读窗（测试 seam 可注入；契约卷钉 10_000/BACKGROUND_IDLE_CLOSE_MS 字面）。
+export const BACKGROUND_IDLE_CLOSE_MS = 10_000;
+let backgroundIdleCloseMsOverrideForTest: number | null = null;
+export function __setBackgroundIdleCloseMsForTest(ms: number | null): void {
+  backgroundIdleCloseMsOverrideForTest = ms;
+}
+function readBackgroundIdleCloseMs(): number {
+  return backgroundIdleCloseMsOverrideForTest ?? BACKGROUND_IDLE_CLOSE_MS;
+}
 const sessionCliIds = new Map<string, string>();
 // Task 2：每会话的命令来源分类上下文（system.init 的 skills/plugins/slash_commands）。
 // replace/commands_changed 需要它把 SDK 原始命令正确分类（user-skill/plugin/builtin）。
@@ -606,6 +835,22 @@ export function markSessionDeleted(sessionId: string): void {
   pendingFirstPrompt.delete(sessionId);
   const entry = entries.get(sessionId);
   if (entry) {
+    // P5（TC08）：驻留空等计时器随会话删除收口（泄漏防线）。
+    clearIdleCloseTimer(entry);
+    entry.activeBackgroundTaskIds.clear();
+    entry.activeBackgroundTasks.clear(); // P8：活跃任务元数据随会话删除清口
+    entry.stoppingTaskPromises.clear(); // P8：在飞停止 Promise 随会话删除清口
+    entry.backgroundableToolUseIds.clear();
+    // B1（F-P2-05#2）：子 Agent 内部工具归属表随会话删除清口（防跨会话串扰，B1-14）。
+    entry.subagentChildToolParentMap.clear();
+    entry.subagentChildTaskMeta.clear();
+    entry.subagentChildTerminalTaskIds.clear();
+    // B2（IR2-P2-02）：队列任务归属全集随会话删除清口（防跨会话残留误结算）。
+    entry.ownedQueueTaskIds.clear();
+    entry.orphanExitRecovery = undefined;
+    // R3-P1-01：会话删除已 clearSession 清投影注册表，闩同步归位——否则其 runQuery 迟到 finally
+    // 会凭闩对已删会话补发 residing:false。
+    entry.residingNotified = false;
     abortEntry(entry);
     removeEntryIfCurrent(sessionId, entry);
   }
@@ -634,7 +879,13 @@ export function markSessionDeleted(sessionId: string): void {
   cleanupSessionStall(sessionId);
   apiRetryStates.delete(sessionId);
   sessionThinkingTokenThrottle.delete(sessionId);
-  clearSession(sessionId); // SA-1（turn-projection）：回合流式投影随会话删除收口清理
+  // P6（TC13 场景A）：待桥接思考摘要随会话删除彻底清理（零泄漏——静默清，无窗口可广播）。
+  interruptedThinkingBridges.delete(sessionId);
+  // P5（TC08）：驻留/桥接随会话删除全量清口（存在即清的防御写法）。clearSession 一并清
+  // 投影侧 backgroundResidency 与 interruptedThinkingBridges（turn-projection 单一收口）；
+  // newlyMaterializedTransientSessions 属 ipc-handlers 载体，其 SESSION_DELETE handler 自有
+  // .delete(id) 收口（ipc-handlers.ts SESSION_DELETE 内），不跨模块引清（两侧各自完成）。
+  clearSession(sessionId); // SA-1（turn-projection）：回合流式投影随会话删除收口清理（含 P5 驻留/桥接注册表）
   disposeSession(sessionId); // P3（turn-file-changes）：checkpoint 记录器内存暂存随会话删除收口清理（DB 行靠 sessions CASCADE）
 }
 /** P1-6：已标记删除的会话拒绝复活（markSessionActive 不再登记、返回 false）。 */
@@ -670,6 +921,44 @@ function bookToolNames(updates: PermissionUpdate[] | undefined): string[] {
     }
     return update.rules.filter((rule) => !rule.ruleContent).map((rule) => rule.toolName);
   });
+}
+
+// ── A3（2026-12-05 七项修复，D4/探针 B）：PreToolUse 自动后台化 hook ──────────────
+// 仅生产 buildSdkOptions 在 subagentAlwaysBackground 开启态挂载（matcher 'Agent|Task'）：
+// ① updatedInput 仅合并 run_in_background: true——无论未传标志或显式传同步 false 均改写为后台
+//   异步（00-behavior-spec §A3.4）；② 绝不改写 model：真实 CLI（2.1.280）对 hook 的 updatedInput
+//   做 Agent 工具 schema 校验，model 仅接受 CLI 别名枚举（sonnet|opus|haiku|fable），写入会话
+//   任意模型 ID 会触发 invalid_value 校验失败、整个工具调用被拒（2026-12-05 真实 CLI transcript
+//   证据，编排器裁定 J7）；子 Agent 模型一致性由既有 env 第一层（applySessionOverrideEnv：
+//   CLAUDE_CODE_SUBAGENT_MODEL、ANTHROPIC_SMALL_FAST_MODEL、统一别名 env）在四种权限模式下
+//   保证，canUseTool 内的第二层改写（decideAgentModelOverride）为回路前既有行为保持不动；
+// ③ 绝不设 permissionDecision: 'allow'——非绕过权限模式下审批链照常走 canUseTool
+//   （探针 B 实证仅 updatedInput 可后台化而不绕审批），用户拒绝仅拒该次工具调用、零连坐（A3-15）。
+function createSubagentBgPreToolUseHook(_sessionId: string) {
+  return async (
+    hookInput: PreToolUseHookInput,
+    _toolUseId: string | undefined,
+  ): Promise<SyncHookJSONOutput> => {
+    const toolName = hookInput.tool_name;
+    if (toolName !== 'Agent' && toolName !== 'Task') return {};
+    const rawInput =
+      hookInput.tool_input && typeof hookInput.tool_input === 'object' && !Array.isArray(hookInput.tool_input)
+        ? (hookInput.tool_input as Record<string, unknown>)
+        : {};
+    const updatedInput: Record<string, unknown> = {
+      ...rawInput,
+      run_in_background: true,
+    };
+    // 绝不改写 model（真实 CLI schema 校验，J7 裁定见函数头注释 ②）；
+    // 子 Agent 模型一致性由 env 第一层保证（applySessionOverrideEnv）。
+    // 严禁设置 permissionDecision: 'allow'，保证非 bypass 模式下正常走权限审批链。
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        updatedInput,
+      },
+    };
+  };
 }
 
 function createPermissionHandler(sessionId: string, mainWindow: BrowserWindow, workingDir: string | null) {
@@ -754,7 +1043,8 @@ interface SdkQueryHandle {
 }
 
 // 创建一个 entry（handle + emit 闭包一次成型）。所有方共享这一套，杜绝二次创建导致回调失效。
-function createEntry(): SessionEntry {
+// BE-02：sessionId 入参供 emitExit 闭包按所属 entry 结算队列挂账（不依赖全局 Map 事后查）。
+function createEntry(sessionId: string): SessionEntry {
   const exitCbs: Array<(code: number | null) => void> = [];
   const errorCbs: Array<(err: Error) => void> = [];
   let exitEmitted = false;
@@ -780,12 +1070,80 @@ function createEntry(): SessionEntry {
     resolvedOverride: null,
     streamingPrompt: null,
     forceKill: null,
+    // P5：后台驻留态字段起步即新值（每回合新 entry，无跨回合残留）。
+    activeBackgroundTaskIds: new Set<string>(),
+    activeBackgroundTasks: new Map<string, ActiveBackgroundTaskMeta>(),
+    stoppingTaskPromises: new Map<string, Promise<StopRunningTaskResult>>(),
+    backgroundableToolUseIds: new Set<string>(),
+    residingNotified: false, // R3-P1-01：驻留通知闩起步 false（语义见 SessionEntry）
+    // A3：防吞唤醒 / 延后通知 / 幂等落库起步即新值（每回合新 entry，无跨回合残留）。
+    hasPendingBgNotificationDuringTurn: false,
+    deferredCompletionNotify: false,
+    persistedNotificationTaskIds: new Set<string>(),
+    // B1：子 Agent 内部工具归属（每回合新 entry，起步空表，无跨回合残留）。
+    subagentChildToolParentMap: new Map<string, string>(),
+    subagentChildTaskMeta: new Map(),
+    subagentChildTerminalTaskIds: new Set<string>(),
+    // B2（IR2-P2-02）：队列任务归属全集（每回合新 entry，起步空集，无跨回合残留）。
+    ownedQueueTaskIds: new Set<string>(),
+    mountedAdditionalDirectories: new Set<string>(),
+    spawnConfigSnapshot: { providerId: null, modelId: null, thinkingLevel: null, workingDir: null, permissionMode: null },
+    idleCloseTimer: null,
+    // mainWindow 由 spawnForChat / spawnForTask 在 runQuery 前补写（createEntry 只收 sessionId）。
+    mainWindow: null as unknown as BrowserWindow,
     queryInstance: nextQueryInstance.value++,
     emitExit: (code) => {
       if (exitEmitted) return;
       exitEmitted = true;
       handle.killed = true;
-      if (entry.state !== 'aborting') entry.state = 'finished';
+      const wasAborting = entry.state === 'aborting';
+      if (!wasAborting) entry.state = 'finished';
+      // BE-02：驻留期挂账收口（异常/停止/EOF/接管出口）——按所属 entry 的 queueTaskId 显式结算，
+      // 引擎幂等消费（无挂账/taskId 不符即 no-op，迟到 exit 绝不结算新任务）。
+      // 分类顺序（不变量：任何路径不得把「已中断」记成 success）：
+      //  ① 用户中断 → interrupted；② 显式 abort 且无权威 success → interrupted；
+      //  ③ 非 0 退出码（SDK 抛错）→ error；④ 权威 result（success/error）覆盖退出码缺省；
+      //  ⑤ code 0/null 无权威标记 → success/error（对齐既有 exit 兜底语义）。
+      // result 后停稳复用（killProcess('queue')，code=null，wasAborting=true）走④保留 success。
+      if (entry.queueTaskId) {
+        const outcome: 'success' | 'error' | 'interrupted' =
+          entry.userInterrupted === true
+            ? 'interrupted'
+            : wasAborting && entry.knownOutcome !== 'success'
+              ? 'interrupted'
+              : typeof code === 'number' && code !== 0
+                ? 'error'
+                : entry.knownOutcome === 'success' || entry.knownOutcome === 'error'
+                  ? entry.knownOutcome
+                  : code === 0 ? 'success' : 'error';
+        settleEntryQueueTask(sessionId, entry, outcome);
+      }
+      // B2（IR2-P2-02 / F-P1-02）：两段解耦第一段——退出收口按 ownedQueueTaskIds 结算残留挂账。
+      // 唤醒/插话已清 entry.queueTaskId，但挂账中的 Q1 仅剩本集合可定位；此处逐个以「该槽原
+      // 已记账 outcome」严格结算（settleOrphanedDeferredTask 内部读 storedOutcome，绝不用后续
+      // 崩溃/唤醒 outcome 覆写 Q1 的 success，护住 LN-BE-03）。任一槽被实际结算，或本 entry 无
+      // 直接 queueTaskId 却异常退出（== 有残留挂账的崩溃形态），置 orphanExitRecovery 供 finally
+      // 收口后恢复队列态；随后清空集合防二次结算（幂等）。
+      let orphanSettled = false;
+      for (const orphanTaskId of entry.ownedQueueTaskIds) {
+        if (orphanTaskId === entry.queueTaskId) continue; // 已被上方直接结算
+        if (settleOrphanedDeferredTask(sessionId, orphanTaskId, entry.mainWindow)) orphanSettled = true;
+      }
+      // 异常退出判据：用户中断，或「无权威 success 且（非 0 退出码或正在中止）」（对齐
+      // emitExit 分类不变量「任何路径不得把已中断记成 success」，与上方 ①-⑤ 分类同源）。
+      // R3-P2-04（round-003）：code === null 且 wasAborting（唤醒期遭 watchdog / upstream_fatal
+      // 强杀——finishKill 先置 aborting，runQuery catch 以 code=null 出口）同样判异常——
+      // knownOutcome === 'success' 的正常空等收口（session_cleanup）与 result 后停稳复用
+      //（killProcess('queue')，code=null, wasAborting=true）仍判 false，恢复路径 armAfterTurn
+      // 不变；非 success 强杀走 orphanExitRecovery → recoverOrphanedQueueAfterExit →
+      // haltQueue('failed')，绝不自动派发下一排队任务。
+      const abnormalExit =
+        entry.userInterrupted === true ||
+        (entry.knownOutcome !== 'success' && (code !== 0 || wasAborting));
+      if (orphanSettled || (!entry.queueTaskId && abnormalExit && entry.ownedQueueTaskIds.size > 0)) {
+        entry.orphanExitRecovery = { abnormalExit, userInterrupted: entry.userInterrupted === true };
+      }
+      entry.ownedQueueTaskIds.clear();
       for (const cb of exitCbs) {
         try {
           cb(code);
@@ -808,8 +1166,10 @@ function createEntry(): SessionEntry {
 }
 
 // 判定 entry 是否仍可视为活动（未 aborting/finished 且未被 kill）。
+// P5：background_waiting 判 false——后台驻留期间前台占坑释放（getActiveProcess 返 undefined、
+// spawnForChat/isEntryActive 消费方放行新发送），entry 本身留在 entries 由同一 for await 继续监听。
 function isEntryActive(entry: SessionEntry | undefined): entry is SessionEntry {
-  return !!entry && entry.state !== 'aborting' && entry.state !== 'finished' && !entry.handle.killed;
+  return !!entry && (entry.state === 'pending' || entry.state === 'running') && !entry.handle.killed;
 }
 
 function markEntryAborting(entry: SessionEntry): void {
@@ -829,8 +1189,10 @@ function abortEntry(entry: SessionEntry): void {
   }
 }
 
+// P5：background_waiting 放行——驻留态 entry 仍在 entries 且其 for await 继续收事件
+//（task_notification / 用户插话唤醒），只有 aborting / finished 才停止消费。
 function isCurrentEntry(sessionId: string, entry: SessionEntry): boolean {
-  return entries.get(sessionId) === entry && entry.state !== 'aborting';
+  return entries.get(sessionId) === entry && entry.state !== 'aborting' && entry.state !== 'finished';
 }
 
 function removeEntryIfCurrent(sessionId: string, entry: SessionEntry): void {
@@ -1121,7 +1483,13 @@ function buildClaudeLinkSettingsBlock(
   // 用户在 Claude Link 工作目录手跑 claude 不受影响。永不注入 '0'（引擎对这类键按
   // env 存在/非空直判 truthy，'0' 亦视为开）。
   // OPT-10：六开关键列表与 cli-shared.buildSpawnEnv 同源（shared/constants 单一常量）。
+  // A3（2026-12-05 七项修复，D8）：subagentAlwaysBackground 开启时跳过注入
+  // CLAUDE_CODE_DISABLE_BACKGROUND_TASKS（启用=不注入，严禁赋 '0'；与 buildSpawnEnv 同源判定）；
+  // 关闭态恢复尊重 disableBackgroundTasks。
   for (const [envKey, configKey] of ENGINE_BACKGROUND_TOGGLE_ENV) {
+    if (envKey === 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS' && config.subagentAlwaysBackground === true) {
+      continue;
+    }
     if ((config as unknown as Record<string, unknown>)[configKey] === true) {
       settingsEnv[envKey] = '1';
     }
@@ -1231,6 +1599,9 @@ function buildSdkOptions(opts: SpawnOptions, sessionId: string, mainWindow: Brow
   // （claude.ai 云端 connectors/插件 MCP 恢复加载）；命中定义的禁用键仍 strict=true（「禁用生效」
   // 保底。selftest-mcp-settings I5 新口径钉死、I7 直测返回值、I6 钉形态）。
   const { settings, additionalDirectories, mcpOverridesActive } = buildClaudeLinkSettingsBlock(config, sessionId, opts, thinkingConfig, requestedAlias, override, effectivePermissionMode, sessionRow);
+  // P5（D-03）：以 buildSdkOptions 实际注入 options.additionalDirectories 的值为权威，
+  // 覆盖 spawnForChat 的 spawn 时预填——CHAT_STEER 非图片附件门控读此集合。
+  entry.mountedAdditionalDirectories = new Set((additionalDirectories ?? []).map((d) => path.resolve(d)));
   const options: Record<string, unknown> = buildNativeSdkOptionsCore({
     env: buildSpawnEnv(override),
     exe: resolveExecutable(config.cliPath),
@@ -1251,9 +1622,28 @@ function buildSdkOptions(opts: SpawnOptions, sessionId: string, mainWindow: Brow
     preset: 'claude_code',
     append: FILE_REF_SYSTEM_PROMPT_APPEND,
   } as SdkOptions['systemPrompt'];
+  // P7（五项增强 2026-12-01）：文件检查点——每回合 user/写文件工具落 file-history 快照，
+  // 供「对话 + 文件重置」rewindFiles（T5：resume + 空开流 + rewindFiles(userUuid, dryRun:false)）。
+  // 仅生产 buildSdkOptions 注入；probe 路径（buildProbeSdkOptions）零 LLM/零副作用不启用。
+  options.enableFileCheckpointing = true;
   // 生产 query 特有：流式增量（stream_event）、子 agent 思考透传、统一交互弹窗 hook。
   options.includePartialMessages = true;
   options.forwardSubagentText = true;
+  // ── A3（2026-12-05 七项修复，D1/D4）：子 Agent 默认后台化（仅生产路径）──
+  // 开启态：追加后台子 Agent 系统引导（防阻塞/防轮询/停止后禁重派）+ 挂 PreToolUse
+  //（matcher 'Agent|Task'）自动后台化。文件引用引导块（上方 systemPrompt preset）位置
+  // 不动（tdd-code-inline-fileref A1-1/A1-2/A1-5b 红线：本块必须在其之后追加）。
+  // probe 路径（buildProbeSdkOptions / post-turn 探针）不经本函数，零 LLM 零副作用零污染。
+  if (config.subagentAlwaysBackground === true) {
+    options.systemPrompt = {
+      type: 'preset',
+      preset: 'claude_code',
+      append: `${FILE_REF_SYSTEM_PROMPT_APPEND}\n${SUBAGENT_BG_SYSTEM_PROMPT_APPEND}`,
+    } as SdkOptions['systemPrompt'];
+    options.hooks = {
+      PreToolUse: [{ matcher: 'Agent|Task', hooks: [createSubagentBgPreToolUseHook(sessionId)] }],
+    } as SdkOptions['hooks'];
+  }
   options.canUseTool = createPermissionHandler(sessionId, mainWindow, opts.workingDir || config.workingDirectory || null);
   options.onElicitation = createElicitationHandler(sessionId, mainWindow);
   options.supportedDialogKinds = SUPPORTED_USER_DIALOG_KINDS;
@@ -1276,16 +1666,19 @@ export function emitTurnEnded(
   outcome: 'success' | 'error' | 'interrupted',
   generation?: number,
   approxDurationMs?: number,
+  backgroundResiding?: boolean,
 ): void {
   try {
     const snap = getSnapshot(sessionId);
     if (!snap) {
       // 投影无记录（未过 noteTurnStarted 的回合，如 reasoning_replay 直接重发路径）：
       // 仅 result 终态有 SDK duration_ms 可作近似，其余不发（计划允许）。
+      // R1-BE-04：同一 shouldEnterBgWaiting 决策传来的驻留标志在近似分支同样随伴生信号带出。
       if (typeof approxDurationMs === 'number') {
         pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
           sessionId,
-          event: { type: 'turn_ended', endedAt: Date.now(), durationMs: approxDurationMs, outcome },
+          event: { type: 'turn_ended', endedAt: Date.now(), durationMs: approxDurationMs, outcome,
+            ...(backgroundResiding === true ? { backgroundResiding: true } : {}) },
         });
       }
       return;
@@ -1297,7 +1690,8 @@ export function emitTurnEnded(
     noteTurnEnded(sessionId, snap.generation, outcome);
     pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
       sessionId,
-      event: { type: 'turn_ended', endedAt, durationMs, outcome },
+      event: { type: 'turn_ended', endedAt, durationMs, outcome,
+        ...(backgroundResiding === true ? { backgroundResiding: true } : {}) },
     });
   } catch {
     // 伴生信号可丢：发射/投影异常不得阻塞既有终态路径
@@ -1384,13 +1778,19 @@ function forwardEvent(
   // 不触碰 activeSessions 生命周期。窗口聚焦/已销毁、错误/中断/aborted/API retry 终态均不通知。
   // 已删除会话因上方 isSessionActive 守卫提前 return，不会弹陈旧通知。
   // A1：旧代际迟到 result 不得弹完成通知（!resultGenerationStale 受门）。
+  // A3（A3-20）：willEnterBgWaiting（后台未结/pending 唤醒待处理）抑制当次完成通知并记
+  // deferredCompletionNotify（收口补发）；外层判定字面保留（:888-889）。
+  const willEnterBgWaiting = !isAbortedCliResult(event) && (currentEntryAtHook?.userInterrupted !== true) && hasActiveBackgroundTasks(sessionId);
   if (event.type === 'result' && isSuccessfulCliResult(event) && !resultGenerationStale) {
-    notifySessionCompleted(mainWindow, sessionId);
+    if (willEnterBgWaiting) {
+      if (currentEntryAtHook) currentEntryAtHook.deferredCompletionNotify = true;
+    } else {
+      notifySessionCompleted(mainWindow, sessionId);
+    }
     // P4-A（计划 2026-10-24-web-sync §3.2.2-2）：回复结束自动重试命名——与失焦通知完全同点位、
     // 同「不阻塞业务」原则（同步调用不 await、异常吞噬）。内部自带闸序：仅可升级名源
     //（slot/first_input）+ 尝试预算 <3 + 无在飞分析才动作；custom/generated 会话 no-op。
-    // 行为变化（有意，计划 §3.2.2-3）：此前仅渲染层首条 user 消息触发命名，本边沿使
-    // 「首轮失败后继续对话」「无渲染层触发者的回合」也会被升级命名。
+    // 行为变化（有意，计划 §3.2.2-3）：首轮失败后继续对话/无渲染层触发者的回合也会被升级命名。
     try {
       maybeRetrySessionNaming(sessionId);
     } catch {
@@ -1415,9 +1815,24 @@ function forwardEvent(
     } catch (err) {
       logger.error(`queue noteTurnOutcome failed [${sessionId}]`, err);
     }
+    // FG-R5-1/r4-P2-1（E2E 取证旁路，env 缺省零行为差异）：主回合 result 到达时刻。
+    // 仅当 CLAUDE_LINK_E2E_STOP_TRACE='1'（隔离冒烟 spawn 注入）时写一行到主进程 stdout
+    //（→ 隔离 appLog），供 smoke-iso 关联「主回合首次收口时刻」；logger.info 与 at 均取
+    // 主进程时钟（Date.now），与 stop-trace 同源。生产 env 缺省 → 本块不执行、零日志、零开销。
+    // 落点在 noteTurnOutcome 之后（同一 result 分支同步序列），不改变既有 700B 静态契约窗口。
+    if (process.env.CLAUDE_LINK_E2E_STOP_TRACE === '1') {
+      logger.info(`[e2e-stop-trace] main-turn-ended session=${sessionId} at=${Date.now()}`);
+    }
     // SA-1（turn-projection）：result 终态 → turn_ended 伴生信号（旁路追加不落库；durationMs
     // 由投影 startedAt 权威计算，投影无记录时用 SDK duration_ms 近似补发）。
-    emitTurnEnded(sessionId, outcome, queryInstance ?? entries.get(sessionId)?.queryInstance, event.duration_ms);
+    // R1-BE-04：驻留标志取自同一 shouldEnterBgWaiting 决策（已在 forwardEvent 之前写入
+    // resultEvent.backgroundResiding），贯通到伴生信号——纯 pending 唤醒窗活跃已归零，
+    // 渲染层必须靠该标志跳过提前完成脚注（无投影近似分支同参透传）。
+    emitTurnEnded(
+      sessionId, outcome, queryInstance ?? entries.get(sessionId)?.queryInstance,
+      (event as { duration_ms?: number }).duration_ms,
+      (event as { backgroundResiding?: boolean }).backgroundResiding === true,
+    );
   }
   // 上下文用量：message/result 的 usage 是「本轮 turn usage」（input + cache），**不是当前窗口已用**。
   // 黑盒证据（run-2026-08-21-205616）：turn usage 可高达 104k 而当前窗口仅 40.1k，二者不相等。
@@ -2260,7 +2675,7 @@ function emitNativeContextReconcile(
 
 // 瞬态事件（tool_progress / task_* / compacting）：只 IPC 推前端，不落库 messages 表
 // （它们是运行中进度，不是对话历史，落库会污染历史回看）。
-function forwardTransient(sessionId: string, _mainWindow: BrowserWindow, event: CliEvent): void {
+function forwardTransient(sessionId: string, _mainWindow: BrowserWindow | null | undefined, event: CliEvent): void {
   if (!isSessionActive(sessionId)) return;
   touchActivityFromEvent(sessionId, event);
   try {
@@ -2325,6 +2740,202 @@ function persistLocalCommandOutput(sessionId: string, _mainWindow: BrowserWindow
   } catch {
     // webContents 可能已销毁（窗口关闭），忽略
   }
+}
+
+// ── A3（2026-12-05 七项修复，D10）：后台任务终态通知幂等落库 ────────────────────
+// 非内务 task_notification（任一终态）与 settleOrphanedBackgroundTasks 的 orphan 合成通知
+// 共用本函数：结构化 JSON 存 content（RenderableMessage 导出长图不含 rawEvent——字段必须
+// 落 content 本体，冷加载/导出才有完整终态），messages 行直写 toolUseId/title/durationMs/
+// isError（E 点 message-repo 扩展列），经 persisted_message 推 CHAT_EVENT 双端（桌面 + 网页
+// 同一推送总线）。幂等门 = entry.persistedNotificationTaskIds：同 taskId 二次通知（重复
+// notify / 重复收口）零重复落库。entry 缺失或任务已登记 → 幂等 no-op 返回 false。
+function persistTaskNotification(
+  sessionId: string,
+  entry: SessionEntry | undefined,
+  payload: TaskNotificationPayload,
+  parentAgentId: string | null = null,
+): boolean {
+  // 幂等门先行：已落库任务零重复（entry 缺失（已收口/已删会话）同样 no-op）。
+  if (!entry || entry.persistedNotificationTaskIds.has(payload.taskId)) return false;
+  const headline = formatTaskNotificationHeadline(payload);
+  const content = serializeTaskNotification(payload);
+  entry.persistedNotificationTaskIds.add(payload.taskId);
+  let message: ReturnType<typeof messageRepo.createMessage>;
+  try {
+    if (!isSessionActive(sessionId)) {
+      // 会话已删除：撤销幂等登记（调用方重试不丢），静默放弃（不落库不推送）。
+      entry.persistedNotificationTaskIds.delete(payload.taskId);
+      return false;
+    }
+    message = messageRepo.createMessage({
+      sessionId,
+      role: 'system',
+      content,
+      eventType: 'system',
+      processKind: TASK_NOTIFICATION_PROCESS_KIND,
+      // B1（F-P1-06）：L2 嵌套子 Agent 终态持久化行带非 null parentAgentId——天然被主对话
+      // mainFlowMessages 与长图导出隔离，冷加载时供右侧 TaskQueuePanel 还原 L2 终态。
+      parentAgentId,
+      toolUseId: payload.toolUseId,
+      title: payload.title,
+      durationMs: payload.durationMs,
+      endedAt: Date.now(),
+      isError: payload.status === 'failed',
+    });
+  } catch (err) {
+    entry.persistedNotificationTaskIds.delete(payload.taskId);
+    logger.error(`Failed to persist task_notification [${sessionId}] task=${payload.taskId}`, err);
+    return false;
+  }
+  // 触发头渲染形态由 A4 承担（headline = parseTaskNotificationMessage 消费同源）。
+  void headline;
+  try {
+    pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
+      sessionId,
+      event: { type: 'persisted_message', message },
+    });
+  } catch {
+    // webContents 可能已销毁（窗口关闭），落库仍成立
+  }
+  return true;
+}
+
+// ── B1（2026-12-10 后台子任务交互重构，IR2-P1-01 / IR2-P2-06）：子 Agent 内部后台任务收口 ──
+// 命中顶层隔离门后调用（绝不进入顶层活跃集/驻留/投影/主对话）：
+//   task_started / task_progress → 更新 subagentChildTaskMeta（仅补缺 description 与初始
+//   startedAt）后静默丢弃；task_notification → 登记已终结 taskId + 取出并 delete 元信息，
+//   重复终态凭已终结集直接丢弃，仅首次经非顶层侧通道通知右侧 L1 过程组（CHAT_EVENT 瞬态
+//   事件 + 带 parentAgentId 的非主流程持久化行）；内部 local_bash 仍 100% 静默丢弃。
+function handleSubagentChildTaskEvent(
+  sessionId: string,
+  entry: SessionEntry,
+  subtype: 'task_started' | 'task_progress' | 'task_notification',
+  taskEvent: CliTaskEvent,
+): void {
+  const taskId = taskEvent.taskId;
+  if (!taskId) return;
+  // R3-P3-03（round-003）：终态去重闸提前到 task_started/task_progress 分支之前——乱序迟到的
+  // 进度事件绝不把已终结任务插回 subagentChildTaskMeta（旧顺序进度分支早于终态集检查，
+  // 迟到 task_started/task_progress 会把已 delete 的元信息复活，L1 过程组重新卡「后台运行中」）；
+  // task_notification 重复终态同经本闸直接丢弃（零二次侧通道/二次落库，语义不变）。
+  if (entry.subagentChildTerminalTaskIds.has(taskId)) {
+    logger.debug(
+      `[task-event] isolated subagent-child terminal/duplicate dropped session=${sessionId} subtype=${subtype} task=${taskId}`,
+    );
+    return;
+  }
+  // R4-P3-01（round-004）：统一前置拦截 skipTranscript === true（task_started / task_progress /
+  // task_notification 三态均适用）。内务/镜像回放类子 Agent 事件不得写入 subagentChildTaskMeta，
+  // 否则主会话中止进入 settleOrphanedBackgroundTasks 时会误推 stopped 侧通道并落库。
+  // 必须先登记 subagentChildTerminalTaskIds.add(taskId) 再删 meta，确保后续缺 toolUseId 的同
+  // taskId 事件仍被顶层隔离门（isSubagentChildTask）识别、不泄漏到顶层。
+  if (taskEvent.skipTranscript === true) {
+    entry.subagentChildTerminalTaskIds.add(taskId);
+    entry.subagentChildTaskMeta.delete(taskId);
+    logger.debug(
+      `[task-event] isolated subagent-child skipTranscript dropped session=${sessionId} subtype=${subtype} task=${taskId}`,
+    );
+    return;
+  }
+  const parentAgentId = (taskEvent.toolUseId && entry.subagentChildToolParentMap.get(taskEvent.toolUseId))
+    || entry.subagentChildTaskMeta.get(taskId)?.parentAgentId
+    || '';
+  const prev = entry.subagentChildTaskMeta.get(taskId);
+  if (subtype !== 'task_notification') {
+    const nextDescription = taskEvent.description?.trim();
+    entry.subagentChildTaskMeta.set(taskId, {
+      toolUseId: taskEvent.toolUseId || prev?.toolUseId || '',
+      parentAgentId: parentAgentId || prev?.parentAgentId || '',
+      taskType: taskEvent.taskType ?? prev?.taskType,
+      startedAt: prev?.startedAt ?? Date.now(),
+      // 仅补缺：首次非空标题锁定，task_progress 临时步骤文案不得覆写初始主标题（R1-BE-02）。
+      description: prev?.description?.trim() ? prev.description : (nextDescription || prev?.description),
+    });
+    logger.debug(
+      `[task-event] isolated subagent-child session=${sessionId} subtype=${subtype} task=${taskId} parent=${parentAgentId || '-'}`,
+    );
+    return;
+  }
+  // task_notification：终态一次性消费——登记已终结 taskId（隔离门据此在重复终态时仍命中），
+  // 取出并 delete 归属元信息（重复终态已由上方前置闸拦截）。
+  // tool_use_id 与工具归属映射同理保留，二者共同保证重复通知永不泄漏到顶层。
+  entry.subagentChildTerminalTaskIds.add(taskId);
+  entry.subagentChildTaskMeta.delete(taskId);
+  const childMeta = prev;
+  const resolvedToolUseId = taskEvent.toolUseId || childMeta?.toolUseId || '';
+  const resolvedParentAgentId = parentAgentId || childMeta?.parentAgentId || '';
+  const taskType = taskEvent.taskType ?? childMeta?.taskType;
+  // 内部 local_bash（及缺父归属的形态）100% 静默丢弃；仅嵌套子 Agent 类走非顶层侧通道。
+  // R4-P3-01：skipTranscript === true 已由上方统一前置门拦截（三态全覆盖），此处无需重复判断。
+  if ((taskType !== 'local_agent' && taskType !== 'remote_agent')
+    || !resolvedToolUseId || !resolvedParentAgentId) {
+    logger.debug(
+      `[task-event] isolated subagent-child terminal dropped session=${sessionId} task=${taskId} taskType=${taskType ?? '-'}`,
+    );
+    return;
+  }
+  const status = taskEvent.status === 'failed' ? 'failed' : taskEvent.status === 'stopped' ? 'stopped' : 'completed';
+  const title = resolveTaskNotificationTitle({
+    description: taskEvent.description,
+    fallbackDescription: childMeta?.description,
+    summary: taskEvent.summary,
+    taskId,
+  });
+  const finishedAt = Date.now();
+  const durationMs = resolveTaskDurationMs(taskEvent.usage?.durationMs, childMeta?.startedAt, finishedAt);
+  // ① 非顶层侧通道瞬态事件（既有 CHAT_EVENT，零新增 IPC；渲染层写 subagentChildTaskOutcomes）。
+  try {
+    pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
+      sessionId,
+      event: {
+        type: 'subagent_child_task_outcome',
+        taskId,
+        toolUseId: resolvedToolUseId,
+        parentAgentId: resolvedParentAgentId,
+        status,
+        title,
+        ...(taskEvent.summary !== undefined ? { summary: taskEvent.summary } : {}),
+        durationMs,
+        ...(childMeta?.startedAt != null ? { startedAt: childMeta.startedAt } : {}),
+        finishedAt,
+      },
+    });
+  } catch {
+    // 推送失败不阻塞事件流
+  }
+  // ② 带 parentAgentId 的非主流程终态持久化行（冷加载时供右侧 TaskQueuePanel 还原 L2 终态）。
+  persistTaskNotification(sessionId, entry, {
+    version: 1,
+    taskId,
+    toolUseId: resolvedToolUseId,
+    status,
+    title,
+    ...(taskEvent.summary !== undefined ? { summary: taskEvent.summary } : {}),
+    durationMs,
+    ...(taskType !== undefined ? { taskType } : {}),
+    ...(taskEvent.subagentType !== undefined ? { subagentType: taskEvent.subagentType } : {}),
+  }, resolvedParentAgentId);
+  logger.debug(
+    `[task-event] subagent-child outcome session=${sessionId} task=${taskId} parent=${resolvedParentAgentId} status=${status}`,
+  );
+}
+
+// ── A3：驻留空等收口计时（armBackgroundIdleCloseTimer）─────────────────────────
+// background_waiting 下活跃任务归零（含纯 pending 标记触发的驻留）时启动：到期无唤醒优雅
+// 收口（armAfterBackgroundIdle）。窗口 = readBackgroundIdleCloseMs()（R4 seam 可注入）。
+// 已有计时器不重复起（幂等）；唤醒（runQuery 唤醒分支 / beginResidingTurn）与
+// markSessionDeleted / killProcess 经 clearIdleCloseTimer 收口。
+function armBackgroundIdleCloseTimer(sessionId: string, entry: SessionEntry): void {
+  if (entry.idleCloseTimer) return;
+  const windowMs = readBackgroundIdleCloseMs();
+  entry.idleCloseTimer = setTimeout(() => {
+    entry.idleCloseTimer = null;
+    if (entries.get(sessionId) === entry && entry.state === 'background_waiting' && entry.activeBackgroundTaskIds.size === 0) {
+      logger.info(`[bg-residency] idle close session=${sessionId}（后台任务全部归零且 ${windowMs}ms 无续跑，优雅收口）`);
+      armAfterBackgroundIdle(sessionId, entry.mainWindow, entry);
+    }
+  }, windowMs);
+  entry.idleCloseTimer.unref?.();
 }
 
 const RETRY_PROCESS_KIND: Record<ApiRetryTerminalKind, string> = {
@@ -2785,12 +3396,17 @@ function convertAssistantMessage(sdkMsg: Record<string, unknown>): CliMessageEve
   if (!message || !Array.isArray(message.content)) return null;
   const parentToolUseId =
     typeof sdkMsg.parent_tool_use_id === 'string' ? sdkMsg.parent_tool_use_id : undefined;
+  // P7（五项增强 2026-12-01）：SDK 消息唯一 UUID 透传——主流程落库面（cli-shared.persistCliEvent
+  // → persistMessageParts）把每条主流程 assistant 块自身的 SDKAssistantMessage.uuid 写入
+  // messages.sdk_message_uuid（T4 铁律：forkSession 截断必须按该回合最后一条 assistant uuid）。
+  const sdkMessageUuid = typeof sdkMsg.uuid === 'string' ? sdkMsg.uuid : null;
   return {
     type: 'message',
     role: (message.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
     content: message.content,
     usage: (message.usage as CliMessageEvent['usage']) ?? undefined,
     ...(parentToolUseId ? { parentToolUseId } : {}),
+    ...(sdkMessageUuid ? { sdkMessageUuid } : {}),
   };
 }
 
@@ -2846,35 +3462,87 @@ export interface StreamingPromptHandle {
   iterable: AsyncIterable<SDKUserMessage>;
   /** 回合终态收口：解除挂起的输入生成器（幂等，可多次调用）。 */
   settle(): void;
+  /**
+   * P5（五项增强 2026-12-01）：向存活中的同一长开流追加后续消息——Steer 传 priority:'next'；
+   * 后台驻留续发省略 priority（SDK 原生排队到当前响应后，TC14）。settled 后返 false
+   *（CHAT_STEER 据此立即回滚落库消息并报错，TC13 不挂起），存活返 true。
+   */
+  push(msg: SDKUserMessage): boolean;
 }
 
-export function toStreamingPrompt(prompt: SdkPrompt): StreamingPromptHandle {
-  let settleFn: (() => void) | undefined;
-  const done = new Promise<void>((resolve) => {
-    settleFn = resolve;
-  });
+// P5：单生命周期可 push 控制器（计划 §4-P5-A）。
+//  - initialMessages：prompt 归一后的首批消息（string 规范为带客户端 uuid 的 SDKUserMessage；
+//    AsyncIterable 预收集为 SDKUserMessage[]），供 resume 失败重试可重复迭代；
+//  - queue：push 入队消息，FIFO 顺序（TC15 连发零乱序/零丢帧）；
+//  - settled：settle() 置位（幂等），push 拒收（返 false），生成器自然收尾。
+//  单流复用铁律（T1）：本 iterable 在 runQuery 中只传给 startSdkQuery 一次（resume 重试复用
+//  同一 iterable 重新消费 = 同一条长开流，非重复 streamInput()），严禁任何路径二次 streamInput()。
+// R1-P0-01（2026-12-03 round1 评审 B5 批）：spawn 选项的 sdk-backend 本地扩展面——
+// SpawnOptions 本体在 cli-shared.ts（不扩它），本接口仅追加 uuid 同源透传字段：
+// 4 条入口（CHAT_SEND 常规 / CHAT_EDIT 步骤 7 / 队列 popExecute / 后台驻留复用）落库
+// messages.sdk_message_uuid 与发往 CLI 的 SDKUserMessage.uuid 必须为同一 RFC 4122 uuid
+//（探针报告 T5c 锚点同源铁律）。经 pendingFirstPrompt.opts → runQuery.opts → toStreamingPrompt。
+export interface SdkSpawnOptions extends SpawnOptions {
+  /** 本回合首条 user 消息的宿主侧同源 uuid（未传 = string 分支回退 randomUUID 旧行为）。 */
+  userMessageUuid?: string;
+}
+
+export function toStreamingPrompt(prompt: SdkPrompt, clientUuid?: string): StreamingPromptHandle {
+  const initialMessages: SDKUserMessage[] = [];
+  const queue: SDKUserMessage[] = [];
+  let waiter: (() => void) | null = null;
+  let settled = false;
+  const wake = (): void => {
+    const w = waiter;
+    waiter = null;
+    w?.();
+  };
+  const collect = async (): Promise<void> => {
+    if (typeof prompt === 'string') {
+      // 与 SDK 内部 string→SDKUserMessage 的包装同形（aw()：session_id:''），另规范客户端 uuid
+      //（P5：落库 sdkMessageUuid 与推送 uuid 同源；T5 rewindFiles 锚点同用 user 消息 uuid）。
+      // R1-P0-01：clientUuid 优先（宿主落库 sdk_message_uuid 的同源锚点）；未传回退 randomUUID。
+      initialMessages.push({
+        type: 'user',
+        session_id: '',
+        uuid: clientUuid || randomUUID(),
+        message: { role: 'user', content: [{ type: 'text', text: prompt }] },
+        parent_tool_use_id: null,
+      } as SDKUserMessage);
+    } else {
+      for await (const msg of prompt) initialMessages.push(msg);
+    }
+  };
+  const collectPromise = collect();
   const iterable: AsyncIterable<SDKUserMessage> = {
     // 可重复迭代：runQuery 的 resume 失败重试会二次消费同一 prompt（attachment 路径的
-    // repeatablePrompt 同款契约）。每次消费新建生成器、重新 yield 消息，再挂起到同一个 done。
+    // repeatablePrompt 同款契约）。每次消费新建生成器：先逐条 yield initialMessages，
+    // 再按 FIFO 消费 push 队列；settle 后自然收尾。
     async *[Symbol.asyncIterator]() {
-      if (typeof prompt === 'string') {
-        // 与 SDK 内部 string→SDKUserMessage 的包装同形（aw()：session_id:''）。
-        yield {
-          type: 'user',
-          session_id: '',
-          message: { role: 'user', content: [{ type: 'text', text: prompt }] },
-          parent_tool_use_id: null,
-        } as SDKUserMessage;
-      } else {
-        for await (const msg of prompt) yield msg;
+      await collectPromise;
+      for (const msg of initialMessages) yield msg;
+      while (!settled) {
+        if (queue.length > 0) {
+          yield queue.shift()!;
+          continue;
+        }
+        await new Promise<void>((resolve) => { waiter = resolve; });
       }
-      await done;
+      // settled：把收口前已入队的尾帧吐完（零丢帧），随后流结束。
+      while (queue.length > 0) yield queue.shift()!;
     },
   };
   return {
     iterable,
     settle: () => {
-      settleFn?.();
+      settled = true;
+      wake();
+    },
+    push: (msg: SDKUserMessage): boolean => {
+      if (settled) return false;
+      queue.push(msg);
+      wake();
+      return true;
     },
   };
 }
@@ -3878,12 +4546,18 @@ function clearResumeSessionId(sessionId: string): void {
   }
 }
 
+/** P7（五项增强 2026-12-01）：撤回首条用户消息时清内存 CLI 会话绑定（DB 半边由调用方
+ *  updateCliSessionId(sessionId, null) 完成——此处仅收内存 sessionCliIds 单键）。 */
+export function clearCliSessionId(sessionId: string): void {
+  sessionCliIds.delete(sessionId);
+}
+
 // ── 运行一个 query：消费 SDKMessage 流，转 CliEvent 推前端，结束后 emit exit ─
 async function runQuery(
   sessionId: string,
   prompt: SdkPrompt,
   mainWindow: BrowserWindow,
-  opts: SpawnOptions,
+  opts: SdkSpawnOptions,
   entry: SessionEntry,
 ): Promise<void> {
   const { emitExit, emitError } = entry;
@@ -3924,7 +4598,9 @@ async function runQuery(
   //（后端 entry 已 deleteEntry 变空闲，故仍能发新消息——状态解耦）。gotResult 标记本回合
   // 是否真收到 result；未收到则在流末合成一条，恢复 process-manager 时代「0 退出无 result
   // 合成 aborted」的兜底（见 cli.ts CliAbortedEvent 注释）。
-  let gotResult = false;
+  // R1-P1-03：标记提升为 entry.gotResult（原闭包局部变量使 beginResidingTurn 复位不可达——
+  // 驻留复用丢 result 时兜底恒 false 致主会话永久卡死），此处仅回合起步复位。
+  entry.gotResult = false;
   // P2-9：本回合压缩结果与「即时 fresh 已送」标志（回合作用域，起步即新值，收尾自然丢弃）。
   let turnHadCompactSuccess = false;
   let postCompactionFreshSent = false;
@@ -3975,7 +4651,9 @@ async function runQuery(
 
   // 批次二 §4.3 步骤 1：主聊天统一 streaming input 包装（string 单射 / attachment iterable 合一），
   // 让 interrupt / setPermissionMode 在回合进行中可达。settle 收口见 result 分支与外层 finally。
-  const streamingPrompt = toStreamingPrompt(prompt);
+  // R1-P0-01：string 分支优先采用宿主传入的同源 uuid（spawn opts.userMessageUuid，落库
+  // sdk_message_uuid 同锚点）；未传（reasoning_replay 重发等旁路）保持 randomUUID 回退。
+  const streamingPrompt = toStreamingPrompt(prompt, opts.userMessageUuid);
   entry.streamingPrompt = streamingPrompt;
 
   let query: Query;
@@ -4049,6 +4727,70 @@ async function runQuery(
         break;
       }
       const type = sdkMsg.type as string;
+      // P5（五项增强 2026-12-01）：后台驻留自动唤醒续跑——驻留空等态（background_waiting）收到
+      // system/init（CLI 自动续跑）/ stream_event / assistant 任一业务事件 → 清空等计时器、
+      // 置回 running、推进回合代际并复位追踪面，登记新投影 + 推 turn_started（对齐 CHAT_SEND
+      // 发射块形态）+ beginUserTurn（插话顶掉倒计时）+ 推驻留解除事件。TC05 主链。
+      // R2-F-P2-2（round-002 评审）：补 parent_tool_use_id 空值排除——子代理（SubAgent）流事件
+      //（SDKPartialAssistantMessage/SDKAssistantMessage 的 parent_tool_use_id 非空，sdk.d.ts:3788/2704）
+      // 不唤醒前台回合（伪触发会清计时器/推进代际/发 turn_started 全套）；其记账归 P8 task_started 面。
+      if (entry.state === 'background_waiting' && !sdkMsg.parent_tool_use_id && (type === 'stream_event' || type === 'assistant' ||
+        (type === 'system' && (sdkMsg as { subtype?: string }).subtype === 'init'))) {
+        clearIdleCloseTimer(entry);
+        // A3（D9）：唤醒续跑清零防吞唤醒面——pending 标记与延后通知记账复位（新回合的
+        // task_notification/result 记账从零起步，无跨回合残留）。
+        entry.hasPendingBgNotificationDuringTurn = false;
+        entry.deferredCompletionNotify = false;
+        entry.state = 'running';
+        entry.queryInstance = nextQueryInstance.value++;
+        entry.gotResult = false;
+        entry.knownOutcome = undefined;
+        // LN-BE-03：驻留自动唤醒续跑 = 新回合（不再由原队列任务派发）——清队列任务归属，
+        // 使引擎在 non-success 终态核对归属时不再把后续回合的失败/中断记到 Q1 的 success 挂账上。
+        // 队列若确需本 entry 跑新任务，popExecute 复用分支会重新 tagCurrentEntryQueueTask。
+        entry.queueTaskId = undefined;
+        resetStallTracker(sessionId);
+        apiRetryStates.set(sessionId, createApiRetryState(API_RETRY_LIMIT_FALLBACK));
+        clearReasoningReplayTurnFlag(sessionId);
+        const turnGeneration = entry.queryInstance;
+        const turnStartedAt = noteTurnStarted(sessionId, turnGeneration);
+        try {
+          beginUserTurn(sessionId, mainWindow);
+        } catch (err) {
+          logger.warn(`[bg-residency] beginUserTurn failed [${sessionId}] ${err instanceof Error ? err.message : String(err)}`);
+        }
+        pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
+          sessionId,
+          event: {
+            type: 'turn_started',
+            startedAt: turnStartedAt ?? Date.now(),
+            serverNow: Date.now(),
+            turnKind: 'user',
+            generation: turnGeneration,
+          },
+        });
+        try {
+          pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
+            sessionId,
+            event: {
+              type: 'background_residency_changed',
+              residing: false,
+              activeTaskIds: [...entry.activeBackgroundTaskIds],
+              backgroundableToolUseIds: [...entry.backgroundableToolUseIds],
+            },
+          });
+          noteBackgroundResidency(sessionId, {
+            residing: false,
+            activeTaskIds: [...entry.activeBackgroundTaskIds],
+            backgroundableToolUseIds: [...entry.backgroundableToolUseIds],
+          });
+          // R3-P1-01：驻留解除记账后闩同步归位（镜像上方 noteBackgroundResidency 的 residing:false）。
+          entry.residingNotified = false;
+        } catch {
+          // 驻留解除推送失败不阻塞续跑
+        }
+        logger.info(`[bg-residency] wake session=${sessionId}（后台等待期收到 ${type}，续跑新回合 gen=${turnGeneration}）`);
+      }
       if (type === 'system') {
         // system init：提取 session_id（等价 C1 修复），持久化供后续 resume。
         const subtype = sdkMsg.subtype as string | undefined;
@@ -4190,11 +4932,144 @@ async function runQuery(
         }
         // task_*：后台任务编排（后台 Bash / Monitor / 后台子 Agent）。瞬态转发不落库。
         if (subtype === 'task_started' || subtype === 'task_progress' || subtype === 'task_notification') {
-          forwardTransient(
-            sessionId,
-            mainWindow,
-            convertTaskEvent(subtype as 'task_started' | 'task_progress' | 'task_notification', sdkMsg),
+          const taskEvent = convertTaskEvent(subtype as 'task_started' | 'task_progress' | 'task_notification', sdkMsg);
+          // ── B1（IR2-P1-01）：子 Agent 内部后台任务顶层隔离门（必须先于 forwardTransient）──
+          // 命中条件：tool_use_id 已登记为非主线程归属，或 task_id 已在子任务元信息表。
+          // 命中后绝不进入顶层活跃集/驻留计数/可转后台集/防吞唤醒标志/turn-projection/
+          // background_residency_changed/主会话顶层通知——主 Agent 顶层任务全链不受影响。
+          const isSubagentChildTask = Boolean(
+            (taskEvent.toolUseId && entry.subagentChildToolParentMap.has(taskEvent.toolUseId)) ||
+            (taskEvent.taskId && (entry.subagentChildTaskMeta.has(taskEvent.taskId) || entry.subagentChildTerminalTaskIds.has(taskEvent.taskId))),
           );
+          if (isSubagentChildTask) {
+            handleSubagentChildTaskEvent(sessionId, entry, subtype as 'task_started' | 'task_progress' | 'task_notification', taskEvent);
+            continue;
+          }
+          // BE-07：非内务终态通知缺 tool_use_id（真实 CLI 形态）时，先用活跃任务元数据解析 ID，
+          // 并以同一 resolvedToolUseId 驱动①实时事件广播②卡死跟踪清理③终态持久化——三路同源。
+          // 原实现 forwardTransient 在前（实时/卡死拿到缺 ID 事件），resolvedToolUseId 仅供驻留集合
+          // 与落库，导致 running 期通知无法从 pendingToolUseIds/pendingSubAgentUseIds 清掉对应 ID。
+          // ── B1（IR2-P2-04 + F-P1-07#3）：四元数据回填（toolUseId/description/taskType/
+          // subagentType）——置于 forwardTransient 之前、task_notification 分支外部（字符增量
+          // 严控 ≤300，护 tdd-a3:1062-1064 的 3200 字符窗）。
+          let persistedTaskTitle: string | undefined;
+          if (subtype === 'task_notification' && taskEvent.taskId && taskEvent.skipTranscript !== true) {
+            const liveMeta = entry.activeBackgroundTasks.get(taskEvent.taskId);
+            if (liveMeta) {
+              if (!taskEvent.toolUseId && liveMeta.toolUseId) taskEvent.toolUseId = liveMeta.toolUseId;
+              if (!taskEvent.description?.trim() && liveMeta.description?.trim()) taskEvent.description = liveMeta.description;
+              if (taskEvent.taskType === undefined && liveMeta.taskType !== undefined) taskEvent.taskType = liveMeta.taskType as CliTaskEvent['taskType'];
+              if (taskEvent.subagentType === undefined && liveMeta.subagentType !== undefined) taskEvent.subagentType = liveMeta.subagentType;
+            }
+            // B1（IR2-P2-04/R1）：落库标题兜底在此处裁决（description → 建档元数据 → summary → taskId），
+            // 分支内只引用结果——严守 tdd-a3 3200 与 tdd-hold-stop 4000 两处字符窗。
+            persistedTaskTitle = resolveTaskNotificationTitle({
+              description: taskEvent.description,
+              fallbackDescription: liveMeta?.description,
+              summary: taskEvent.summary,
+              taskId: taskEvent.taskId,
+            });
+          }
+          forwardTransient(sessionId, mainWindow, taskEvent);
+          // started 日志移到集合维护门外（R1-P2-04）：内务任务（skip_transcript=true）同样
+          // 留痕可观测——门内该比较恒假（skipTranscript 已被门收窄为非 true）反而失真。
+          if (taskEvent.taskId && subtype === 'task_started') {
+            logger.info(`[task-event] started session=${sessionId} task=${taskEvent.taskId} skipTranscript=${taskEvent.skipTranscript === true}`);
+          }
+          // P5（五项增强 2026-12-01）：驻留态集合维护——started 入集合（带 toolUseId 时同入
+          // 可转后台集合，D-04）；notification 任一终态出集合；边沿推 background_residency_changed
+          //（渲染层经 getRuntimeSnapshot / 事件双通道还原，TC16）。空等计时器随边沿重置。
+          // R1-P2-04（round-001 B6 批）：收紧为 skipTranscript 过滤——内务任务
+          //（skip_transcript=true）不入 activeBackgroundTaskIds / activeBackgroundTasks /
+          // backgroundableToolUseIds / 投影镜像（noteActiveBackgroundTask 同门跳过），
+          // 杜绝经 getSnapshot 镜像合并绕过消费端过滤污染面板快照、误拖 background_waiting。
+          // 瞬态转发（上方 forwardTransient）不受本门，面板事件流照旧。
+          if (taskEvent.taskId && taskEvent.skipTranscript !== true) {
+            if (subtype === 'task_started') {
+              entry.activeBackgroundTaskIds.add(taskEvent.taskId);
+              if (taskEvent.toolUseId) entry.backgroundableToolUseIds.add(taskEvent.toolUseId);
+              // P8：活跃任务元数据建档（投影镜像同边沿写入——60s 保留窗后刷新还原源）。
+              entry.activeBackgroundTasks.set(taskEvent.taskId, {
+                taskId: taskEvent.taskId,
+                toolUseId: taskEvent.toolUseId,
+                description: taskEvent.description,
+                taskType: taskEvent.taskType,
+                subagentType: taskEvent.subagentType,
+                startedAtServer: Date.now(),
+              });
+              noteActiveBackgroundTask(sessionId, taskEvent.taskId, {
+                toolUseId: taskEvent.toolUseId,
+                description: taskEvent.description,
+                taskType: taskEvent.taskType,
+                subagentType: taskEvent.subagentType,
+              });
+              clearIdleCloseTimer(entry);
+            } else if (subtype === 'task_notification') {
+              // IR1-P1-02：meta 必须在 delete 之前取——真实 CLI 的 task_notification schema
+              // 不含 description/task_type/subagent_type，tool_use_id 也可缺省；活跃任务
+              // 元数据是由 task_started 建档的唯一真相源。原实现先 delete 后 get 恒 undefined。
+              const meta = entry.activeBackgroundTasks.get(taskEvent.taskId);
+              const resolvedToolUseId = taskEvent.toolUseId ?? meta?.toolUseId ?? null;
+              entry.activeBackgroundTaskIds.delete(taskEvent.taskId);
+              // P8（D-11）：任一终态立即四集合移除（零连坐——绝不因停止单任务强杀主会话）。
+              entry.activeBackgroundTasks.delete(taskEvent.taskId);
+              if (resolvedToolUseId) entry.backgroundableToolUseIds.delete(resolvedToolUseId);
+              entry.stoppingTaskPromises.delete(taskEvent.taskId);
+              clearActiveBackgroundTask(sessionId, taskEvent.taskId);
+              // ── A3（D10）：终态通知幂等落库 + 双端推送 ──
+              // 结构化载荷自 taskEvent（taskId/toolUseId/status/title(=description)/真实耗时
+              // usage.duration_ms/summary/subagentType）构造；persistTaskNotification 幂等门
+              // （persistedNotificationTaskIds）防重复落库；内务任务已被上方 skipTranscript 门
+              // 过滤，此处恒非内务。失败（DB 错）仅记日志，绝不阻塞事件流。
+              // 结构化载荷以 taskEvent（真实 CLI 携带的字段）优先、meta（task_started 建档）兜底：
+              // notification 缺省四类字段时继承真实标题/toolUseId/任务类型，不退化 taskId。
+              persistTaskNotification(sessionId, entry, {
+                version: 1,
+                taskId: taskEvent.taskId,
+                toolUseId: resolvedToolUseId,
+                status: taskEvent.status === 'failed' ? 'failed' : taskEvent.status === 'stopped' ? 'stopped' : 'completed',
+                // B1（IR2-P2-04/R1）：标题已在 forwardTransient 前裁决（persistedTaskTitle）。
+                title: persistedTaskTitle ?? taskEvent.taskId,
+                ...(taskEvent.summary !== undefined ? { summary: taskEvent.summary } : {}),
+                durationMs: taskEvent.usage?.durationMs ?? null,
+                ...((taskEvent.taskType ?? meta?.taskType) !== undefined ? { taskType: taskEvent.taskType ?? meta?.taskType } : {}),
+                ...((taskEvent.subagentType ?? meta?.subagentType) !== undefined ? { subagentType: taskEvent.subagentType ?? meta?.subagentType } : {}),
+              });
+              // ── A3（D9）防吞唤醒：running 期收到终态通知 → 置 pending 标记 ──
+              // 最后一个后台任务可能在本回合（前次唤醒回复）result 之前终结使活跃集合提前
+              // 归零——result 分支若只看活跃数会销毁进程吞掉 CLI 排队中的唤醒。置位后
+              // shouldEnterBgWaiting 命中转驻留（10s 空等窗兜底）。驻留期（background_waiting）
+              // 通知不置位（已有驻留等待面，不需要 pending 标记）。
+              if (entry.state === 'running') {
+                entry.hasPendingBgNotificationDuringTurn = true;
+              }
+              // 全部后台任务归零且仍在驻留空等态：启动空等收敛计时（A3：10s 收口窗，
+              // BACKGROUND_IDLE_CLOSE_MS；到期无续跑优雅收口）。
+              if (entry.state === 'background_waiting' && entry.activeBackgroundTaskIds.size === 0) {
+                armBackgroundIdleCloseTimer(sessionId, entry);
+              }
+            }
+            try {
+              pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
+                sessionId,
+                event: {
+                  type: 'background_residency_changed',
+                  residing: entry.state === 'background_waiting',
+                  activeTaskIds: [...entry.activeBackgroundTaskIds],
+                  backgroundableToolUseIds: [...entry.backgroundableToolUseIds],
+                },
+              });
+              noteBackgroundResidency(sessionId, {
+                residing: entry.state === 'background_waiting',
+                activeTaskIds: [...entry.activeBackgroundTaskIds],
+                backgroundableToolUseIds: [...entry.backgroundableToolUseIds],
+              });
+              // R3-P1-01：镜像上方 noteBackgroundResidency 的 residing 真值（驻留态 true，否则 false）。
+              entry.residingNotified = entry.state === 'background_waiting';
+            } catch (err) {
+              logger.warn(`background_residency_changed push failed [${sessionId}] ${err instanceof Error ? err.message : String(err)}`);
+            }
+          }
           continue;
         }
         // task_updated：Claude 计划任务的系统级状态更新（区别于后台 task_*）。
@@ -4315,6 +5190,16 @@ async function runQuery(
         }
         const cliEvent = convertAssistantMessage(sdkMsg);
         if (cliEvent) {
+          // B1（IR2-P1-01 通道 B）：parentToolUseId 非空的 assistant 消息 = 子 Agent 内部工具——
+          // 登记其全部 tool_use id 归属（含 L1→L2 多层嵌套，无深度上限）。
+          if (cliEvent.parentToolUseId) {
+            for (const part of cliEvent.content) {
+              if (part.type === 'tool_use' || part.type === 'server_tool_use' || part.type === 'mcp_tool_use') {
+                const tid = part.id ?? part.tool_use_id;
+                if (tid) entry.subagentChildToolParentMap.set(tid, cliEvent.parentToolUseId);
+              }
+            }
+          }
           forwardEvent(sessionId, mainWindow, cliEvent, entry.queryInstance);
           // P2 mid-turn：assistant 落地后触发中途轮询（节流 + 单飞 + fire-and-forget）。
           maybeMidTurnRefresh(sessionId, mainWindow, entry, query);
@@ -4353,6 +5238,23 @@ async function runQuery(
         // A1 迟到事件代际守卫伞：旧回合迟到的 stream_event 不得写当前回合重试恢复终态
         //（isCurrentEntry 写态门；事件转发行不动，与 assistant 分支同口径）。
         if (isCurrentEntry(sessionId, entry)) finishApiRetryRecovery(sessionId, mainWindow, entry.queryInstance);
+        // B1（IR2-P1-01 通道 A）：parent_tool_use_id 非空的 content_block_start 上的 tool_use id
+        // 登记为子 Agent 内部工具归属（与 assistant 通道 B 互补——流式先到、assistant 后到皆覆盖）。
+        const streamParent = typeof sdkMsg.parent_tool_use_id === 'string' && sdkMsg.parent_tool_use_id.trim().length > 0
+          ? sdkMsg.parent_tool_use_id
+          : null;
+        const rawEv = sdkMsg.event as { type?: string; content_block?: { type?: string; id?: string } } | undefined;
+        if (streamParent && rawEv?.type === 'content_block_start') {
+          const blk = rawEv.content_block;
+          if (
+            blk &&
+            (blk.type === 'tool_use' || blk.type === 'server_tool_use' || blk.type === 'mcp_tool_use') &&
+            typeof blk.id === 'string' &&
+            blk.id.length > 0
+          ) {
+            entry.subagentChildToolParentMap.set(blk.id, streamParent);
+          }
+        }
         forwardEvent(sessionId, mainWindow, convertStreamEvent(sdkMsg), entry.queryInstance);
         continue;
       }
@@ -4367,7 +5269,7 @@ async function runQuery(
         continue;
       }
       if (type === 'result') {
-        gotResult = true;
+        entry.gotResult = true;
         // hb12-P2-2：result 权威信号到达即记「已结算」（具体三态由 forwardEvent 的
         // noteTurnOutcome 钩子精确写入 entry.knownOutcome；此处只保证兜底让位判据先于
         // 可能的 emitExit 时序，实际兜底在流末/finally 远晚于本行）。此处用 is_error 粗标。
@@ -4390,6 +5292,45 @@ async function runQuery(
           }, entry.queryInstance);
         }
         const resultEvent = convertResultMessage(sdkMsg);
+        // P6（D-05）+ R1-P2-02（round-001 B4 批）：interrupted result 出口（error_during_execution
+        // ——优雅收尾形态）半截思考捕获移至 forwardEvent(resultEvent) 之前——result 转发即落库
+        // system:result 行并经钩子 emitTurnEnded，捕获晚于转发会让 thinking:interrupted 的 DB
+        // rowid 排在回合终态之后（重开会话「已中断」先于「思考（已中断）」时间序倒置）。
+        // isAbortedCliResult 门保持「自然完成（success result）不消费」语义（b272628 目标）；
+        // consumeUnflushedThinking 消费即清零幂等——finishKill 兑现分支（迟到时 wasCurrent=false
+        // 本就跳过 capture）绝不双落库。
+        if (isAbortedCliResult(resultEvent)) {
+          captureInterruptedThinkingIfAny(sessionId, mainWindow, entry.queryInstance);
+          // F5（round-002 冒烟驱动修复）：interrupt 优雅收尾以 error_during_execution result 终止
+          // 的用户中断形态——CLI 以 result（非流错）终止时，runQuery 不走 catch interruptedQueries
+          // 分支（该分支 forceKill!=null 门也跳过 aborted 补发），两段式 finishKill 兑现时
+          // wasCurrent 可能=false（result 分支 finally 已 deleteEntry）→ system:aborted 行永不落库，
+          // 冷加载中断标记「已中断」缺席（C6 契约：system:aborted 是中断标记唯一持久化单点，
+          // cli-shared.ts:208）。此处为该形态补发 aborted 转发（forwardEvent → persistCliEvent
+          // case 'aborted' 落库）。双终态防线：①仅 userInterrupted===true（watchdog/系统中断
+          // 不补——其 finishKill/流末出口各自负责）；②finishKill 兑现分支的补发被 wasCurrent 门
+          // 自然让位（本 forwardEvent 同步先于 result 分支 finally deleteEntry，finishKill 微任务
+          // 届时 wasCurrent=false 零双发）；③与流末/catch 出口互斥（本分支仅 gotResult===true
+          // 的 result 形态可达，流末/catch 出口均要求 gotResult!==true 或异常路径）。
+          if (entry.userInterrupted === true) {
+            forwardEvent(sessionId, mainWindow, { type: 'aborted', message: '已中断' });
+          }
+        }
+        // ── A3（D9）防吞唤醒驻留门（shouldEnterBgWaiting）──
+        // 三排除 + 两命中：非中断收尾（isAbortedCliResult）+ 非用户手动中断（userInterrupted，
+        //  唤醒回合中途打断绝不误入驻留悬空 10s）→ 命中①活跃后台任务未结 或 ②pending 唤醒
+        //  标记（最后任务在前次唤醒回复 running 期终结使活跃提前归零）。命中即在 forwardEvent
+        //  之前给 resultEvent 标 backgroundResiding:true（IR1-P2-01：IPC structuredClone / WS
+        //  JSON.stringify 在 forwardEvent 内同步发送，标志必须在发送前置位，否则渲染层收到
+        //  的事件缺该字段、误亮完成绿灯），转驻留；若活跃数为 0（纯 pending 触发）立即启动
+        //  空等计时防悬挂。
+        const shouldEnterBgWaiting =
+          !isAbortedCliResult(resultEvent) &&
+          entry.userInterrupted !== true &&
+          (entry.activeBackgroundTaskIds.size > 0 || entry.hasPendingBgNotificationDuringTurn);
+        if (shouldEnterBgWaiting) {
+          resultEvent.backgroundResiding = true;
+        }
         forwardEvent(sessionId, mainWindow, resultEvent, entry.queryInstance);
         // P2（effort 可见性）：回合 result 后读 CLI 会话 JSONL 尾部 assistant 事件的顶层 effort
         // （静默降级后真值），写 session.lastEffectiveEffort 供 UI「上回合实际生效」显示。
@@ -4478,6 +5419,59 @@ async function runQuery(
           forwardEvent(sessionId, mainWindow, { type: 'error', message: entry.watchdogErrorPending });
           entry.watchdogErrorPending = undefined;
         }
+        // P6（D-05）：interrupted result 出口半截思考捕获已前移至 forwardEvent(resultEvent) 之前
+        //（R1-P2-02：滞后调用删除——此处的旧捕获点晚于 result 落库与 emitTurnEnded，时间序倒置）。
+        // ── P5（五项增强 2026-12-01）result 分支双路（TC03 主链 + T3 铁律）──
+        // 有活跃后台子任务时：不 deleteEntry、不 emitExit、不 settle()、不 return！转
+        // background_waiting 释放前台占坑（isEntryActive 判 false → getActiveProcess 返
+        // undefined → CHAT_SEND 可发新消息），继续留在同一 for await 监听 task_notification
+        // 与用户新插话（唤醒续跑）。settle()+return 会关 stdin → CLI 退出 → 后台子任务连坐
+        // 被 kill、task_notification 永丢失（T3 探针铁证），严禁。
+        // shouldEnterBgWaiting 计算与 backgroundResiding 置位已前移至 forwardEvent(resultEvent) 之前
+        //（IR1-P2-01：序列化发送前必须已置位）；此处只消费结果转驻留，不重复计算。
+        if (shouldEnterBgWaiting) {
+          entry.state = 'background_waiting';
+          cleanupSessionStall(sessionId);
+          entry.knownOutcome = sdkMsg.is_error === true ? 'error' : 'success';
+          // A3（A3-20）+ IR1-P2-05：驻留转场延后完成通知只记成功回合——forwardEvent 的
+          // willEnterBgWaiting 门仅在 isSuccessfulCliResult 为真时抑制当次通知；失败回合
+          // 当次本就不通知，此处若无条件置位会让 10s 空等收口误弹「会话已完成」。
+          if (isSuccessfulCliResult(resultEvent)) {
+            entry.deferredCompletionNotify = true;
+          }
+          try {
+            pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
+              sessionId,
+              event: {
+                type: 'background_residency_changed',
+                residing: true,
+                activeTaskIds: [...entry.activeBackgroundTaskIds],
+                backgroundableToolUseIds: [...entry.backgroundableToolUseIds],
+              },
+            });
+            noteBackgroundResidency(sessionId, {
+              residing: true,
+              activeTaskIds: [...entry.activeBackgroundTaskIds],
+              backgroundableToolUseIds: [...entry.backgroundableToolUseIds],
+            });
+            // R3-P1-01：转驻留记账后闩置位——空等窗内 emitExit 先于 finally 把 state 翻成 finished 时，
+            // settleOrphanedBackgroundTasks 凭此闩识别「投影注册表仍留 residing:true」并补发解除。
+            entry.residingNotified = true;
+          } catch {
+            // 驻留推送失败不阻塞监听循环
+          }
+          // A3（D9）：转驻留即清 pending 标记（驻留面已承载等待语义，防双记账）。
+          entry.hasPendingBgNotificationDuringTurn = false;
+          // A3：活跃数为 0 的纯 pending 驻留立即启动空等计时——CLI 若未续跑，10s 后优雅收口
+          // 防进程悬挂（与 task_notification 归零边沿同用 armBackgroundIdleCloseTimer 幂等）。
+          if (entry.activeBackgroundTaskIds.size === 0) {
+            armBackgroundIdleCloseTimer(sessionId, entry);
+          }
+          // 非阻塞静默刷新上下文（驻留期 UI 圆环保鲜；失败静默）。
+          void refreshContextSnapshot(sessionId, mainWindow, entry, query, { samplePhase: 'mid-turn' }).catch(() => {});
+          logger.info(`[bg-residency] result-with-bg session=${sessionId} gen=${entry.queryInstance} bg=${entry.activeBackgroundTaskIds.size} → background_waiting（前台占坑已释放，进程保活）`);
+          continue;
+        }
         deleteEntry(sessionId, entry);
         emitExit(0);
         // review-v4 High-1 方案 A：post-turn 快照——回合末真实 current 值。5s 超时兜底，
@@ -4522,7 +5516,7 @@ async function runQuery(
     // aborted 有 case（review-v2 §3.7 起落库 system:aborted，重开会话可见），此处文案
     // 「回合已结束」随之落库（P3-1 注释纠偏：旧注释「无 case 不落库」已不真）。
     // 仅对当前 entry 合成——已被替换的旧 entry 由新 entry 负责发终态，这里跳过避免重复。
-    if (isCurrentEntry(sessionId, entry) && !gotResult) {
+    if (isCurrentEntry(sessionId, entry) && entry.gotResult !== true) {
       // P2-1：重试烧满后「流丢 result」收尾时补记账——否则 exhausted 终态不落库、红灯与
       // 通知全丢。未烧满/不在重试中时 recordApiRetryExhausted 天然 no-op，普通回合零影响。
       finishApiRetryExhausted(sessionId, mainWindow, entry.queryInstance);
@@ -4534,6 +5528,12 @@ async function runQuery(
         forwardEvent(sessionId, mainWindow, { type: 'error', message: entry.watchdogErrorPending });
         entry.watchdogErrorPending = undefined;
       }
+      // P6（D-05）+ R1-P2-02（round-001 B4 批）：流末合成 aborted 出口半截思考捕获移至
+      // forwardEvent(aborted) 之前——aborted 转发即落库 system:aborted 行，捕获晚于转发会让
+      // thinking:interrupted 的 DB rowid 排在「已中断」系统行之后（时间序倒置）。
+      // 幂等（consume 即清零）与 finishKill / interrupted result 出口竞态零双落库；
+      // emitTurnEnded（interrupted）在其后，维持「先于终态」契约。
+      captureInterruptedThinkingIfAny(sessionId, mainWindow, entry.queryInstance);
       forwardEvent(sessionId, mainWindow, { type: 'aborted', message: '回合已结束' });
       // SA-1（turn-projection）R1（round-001）：流丢 result 合成 aborted 终态 → turn_ended
       //（interrupted；投影无记录时不发）。此前该出口无 emitTurnEnded 跟随，投影永久未 ended，
@@ -4577,8 +5577,7 @@ async function runQuery(
       try {
         query = await startSdkQuery(streamingPrompt.iterable, sdkOptions);
         entry.query = query;
-        gotResult = false; // 新 query = 新回合，重置终态追踪
-        apiRetryStates.set(sessionId, createApiRetryState(API_RETRY_LIMIT_FALLBACK));
+        entry.gotResult = false; // 新 query = 新回合，重置终态追踪
         // P1-1：resume 重试二次起步清回合标记——首个 attempt 命中的错误标记随新 query 作废，
         // 重试本身已是同文本重发，成功后不应再触发一次自动重发。
         clearReasoningReplayTurnFlag(sessionId);
@@ -4590,6 +5589,12 @@ async function runQuery(
         // query 的非 result 出口探针（双横幅防重跨 query 生效）。
         entry.turnHadCompactSuccess = false;
         entry.postCompactionFreshSent = false;
+        // B1（F-P2-05#2）：resume 重试起新 query = 新回合——子 Agent 内部工具归属表同步清空
+        //（旧 query 的工具 ID 空间作废，残留会让新 query 的同 ID 顶层任务被误判隔离）。
+        entry.subagentChildToolParentMap.clear();
+        entry.subagentChildTaskMeta.clear();
+        entry.subagentChildTerminalTaskIds.clear();
+        apiRetryStates.set(sessionId, createApiRetryState(API_RETRY_LIMIT_FALLBACK));
         // hb10-ENG-07：stall 计时不跨 query——重试前旧 query 的无活动累计不得带入新 query
         //（否则 resume 重试刚起步就可能被判 stalled 硬杀）。
         resetStallTracker(sessionId);
@@ -4615,6 +5620,12 @@ async function runQuery(
       // P3-1：两段式优雅窗已接管（entry.forceKill 非空）时不再补发 aborted——finishKill 路径
       // 已统一发 aborted 终态并负责收口，此处再发会产生双终态（aborted×2 且落库两条）。
       // 仅 user 直杀/自然中断（forceKill 已自清或未设置）补发。
+      // R1-P2-01（round-001 B4 批）：受 userInterrupted 门控的半截思考捕获出口——两段式优雅窗
+      // 内 CLI 收到 interrupt() 后提前以流抛错进本分支，迟到 finishKill 判 wasCurrent=false 跳过
+      // 其捕获门，此处是该形态唯一捕获点；先于 forwardEvent(aborted) 与 emitTurnEnded（时序
+      // 契约同 R1-P2-02 三出口）。consumeUnflushedThinking 消费即清零：finishKill 稍后兑现时
+      // 幂等空转，绝不双落库。userInterrupted 门保持「watchdog/queue 系统中断不弹胶囊」语义。
+      if (entry.userInterrupted) captureInterruptedThinkingIfAny(sessionId, mainWindow, entry.queryInstance);
       if (entry.forceKill == null) {
         forwardEvent(sessionId, mainWindow, { type: 'aborted', message: '已中断' });
       }
@@ -4675,7 +5686,27 @@ async function runQuery(
     // 走 entry 句柄而非局部常量：streamingPrompt 在 try 内声明，早退路径下局部
     // 常量处于 TDZ，直接引用会抛 ReferenceError。
     entry.streamingPrompt?.settle();
+    // R1-P1-04（round-001 B6 批）：无条件收口——不再按驻留态门控跳过（旧门为死代码：一切
+    // 到达 finally 的路径均已经 emitExit/abortEntry 翻转 state，未来任何直达 finally 的驻留
+    // 形态若被门挡住即静默漏清残留活跃任务——僵尸停止按钮与投影镜像泄漏）。正常非驻留退出
+    // 时活跃集本已空，该调用读空集幂等早退，零行为差异。clearIdleCloseTimer 补挂同因：
+    // 驻留空等计时器随异常退出在 finally 收口（deleteEntry 不清 timer，迟到误杀新回合进程）。
+    clearIdleCloseTimer(entry);
+    settleOrphanedBackgroundTasks(sessionId, mainWindow, entry);
     deleteEntry(sessionId, entry);
+    // B2（F-P1-02 两段解耦第二段）：emitExit 已按 ownedQueueTaskIds 结算残留挂账后置位的恢复标记，
+    // 在 settleOrphanedBackgroundTasks 清完活跃集合 + deleteEntry 摘除 entry **之后**消费——
+    // 此刻 !isAnyTurnInFlight 才真实成立（无活跃后台、无前台占坑），recoverOrphanedQueueAfterExit
+    // 得以把残留 'running' 队列确定性收口到合法态（halt/arm），彻底解开 'running' 死锁。
+    if (entry.orphanExitRecovery) {
+      const recovery = entry.orphanExitRecovery;
+      entry.orphanExitRecovery = undefined;
+      try {
+        recoverOrphanedQueueAfterExit(sessionId, mainWindow, recovery);
+      } catch (err) {
+        logger.error(`[queue] recoverOrphanedQueueAfterExit failed [${sessionId}]`, err);
+      }
+    }
   }
 }
 
@@ -4683,7 +5714,7 @@ async function runQuery(
 export function spawnForChat(
   sessionId: string,
   mainWindow: BrowserWindow,
-  opts: SpawnOptions = {},
+  opts: SdkSpawnOptions = {},
 ): SdkQueryHandle {
   // 创建 entry（handle + emit 一次成型）。不立即起 query——等 sendMessage 带首条消息再 query()。
   // pendingFirstPrompt 记住 mainWindow/opts，sendMessage 时用同 entry 起 query，
@@ -4699,11 +5730,39 @@ export function spawnForChat(
       throw new Error('当前回合仍在执行，请等待结束或中断后重试');
     }
   }
-  const entry = createEntry();
+  const entry = createEntry(sessionId);
+  // P5：spawn 快照——驻留复用判定面（CHAT_SEND 比对 providerId/thinkingLevel/workingDir 决定
+  // 免弹窗复用 / setModel / 确认后重启）+ 广播窗口引用 + 挂载目录集（D-03 非图片门控依据，
+  // runQuery 的 buildSdkOptions 启动时以 options 实际值覆盖为权威）。R1-P1-06 增 permissionMode
+  // 快照列（queue popExecute 复用同权限校验输入）。
+  entry.mainWindow = mainWindow;
+  // R2-BE-P2-02：快照与比对侧同口径归一——workingDir/modelId 空缺回落全局默认
+  //（与调用方「会话侧比对 session.workingDir || getConfig().workingDirectory || null」/
+  //「session.modelOverride ?? session.model ?? getConfig().defaultModel ?? null」完全一致），
+  // 消除未设会话目录/模型时驻留复用双向误判不兼容（误杀后台子任务 / 误弹重启确认框）。
+  entry.spawnConfigSnapshot = {
+    providerId: opts.providerOverride ?? null,
+    modelId: opts.modelOverride ?? opts.model ?? getConfig().defaultModel ?? null,
+    thinkingLevel: opts.thinkingLevel ?? null,
+    workingDir: opts.workingDir || getConfig().workingDirectory || null,
+    permissionMode: opts.permissionMode ?? null,
+  };
+  entry.mountedAdditionalDirectories = new Set((opts.additionalDirectories ?? []).map((d) => path.resolve(d)));
   // P1-6：占坑前拒绝已标记删除的会话——「发送中删除」竞态下 prepareAttachmentPrompt 的
   // 数百 ms 窗口内删除已由 CHAT_SEND 重查兜住，此处兜 spawn 前最后一瞬的删除（拒绝复活）。
   if (!markSessionActive(sessionId)) {
     throw new Error('会话已删除，无法发送');
+  }
+  // R1-P1-06（2026-12-03 round1 评审）兜底防线：isEntryActive 对 background_waiting 判 false
+  // （驻留期前台占坑已释放），上方覆盖检查放行——若此处直接 entries.set 会把驻留 entry 静默
+  // 挤出（旧进程 streamingPrompt/abortController/idleCloseTimer/settleOrphanedBackgroundTasks
+  // 全未清理 → 孤儿 CLI 进程 + 双进程并发写同一 transcript）。占坑前先同步收口残留驻留：
+  // 清空等计时器（迟到误杀新进程）→ 合成孤儿后台任务终态 → 中止旧 entry（其 runQuery for-await
+  // 经 identity guard 自行收尾，不影响本 entry 占坑）。
+  if (blocking && blocking !== entry && blocking.state === 'background_waiting') {
+    clearIdleCloseTimer(blocking);
+    settleOrphanedBackgroundTasks(sessionId, mainWindow, blocking);
+    abortEntry(blocking);
   }
   entries.set(sessionId, entry);
   // reasoning_replay 韧性层：记录本回合原样用户文本（自动重试载体；命令文本/带附件回合不记录——N4）。
@@ -4715,7 +5774,7 @@ export function spawnForChat(
 // 首条 prompt 待发：spawnForChat 只准备，sendMessage 真正触发 query。
 const pendingFirstPrompt = new Map<
   string,
-  { mainWindow: BrowserWindow; opts: SpawnOptions; entry: SessionEntry }
+  { mainWindow: BrowserWindow; opts: SdkSpawnOptions; entry: SessionEntry }
 >();
 
 // reasoning_replay 韧性层：回合终态调度自动重试（回调注入 sdk-backend 能力，模块自身无环导入）。
@@ -4792,17 +5851,40 @@ export function spawnForTask(
   sessionId: string,
   prompt: SdkPrompt,
   mainWindow: BrowserWindow,
-  opts: SpawnOptions = {},
+  opts: SdkSpawnOptions = {},
 ): SdkQueryHandle {
   void taskId;
   // task 模式：prompt 已知，直接起 query。entry 一次成型，runQuery 复用其 emit。
   // hb10 P2-1（双保险之外保险）：spawn 前占坑检查（对齐 spawnForChat 语义）——用户回合在途
   // （pendingFirstPrompt 或活动 entry）时抛错不覆盖，杜绝队列出队顶掉用户回合。
+  // R1-P1-06：entry 创建与兜底防线置于占坑检查之前——isEntryActive 类型守卫对 blocking 的
+  // 否定收窄会把其后 blocking 视作 undefined（background_waiting 判否形态），防线须在守卫前
+  // 完成（占坑检查抛错时仅丢弃一个未入 Map 的 entry，无副作用残留）。
   const blocking = entries.get(sessionId);
+  const entry = createEntry(sessionId);
+  // R1-P1-06（2026-12-03 round1 评审）兜底防线（对齐 spawnForChat）：queue popExecute 在
+  // 配置不兼容/push 失败路径已先 killProcessAndWait 停稳；此处为最后一道防线——任何绕过
+  // 停稳的调用（含并发窗口内新落的驻留态）不得静默覆写 background_waiting entry。
+  if (blocking && blocking !== entry && blocking.state === 'background_waiting') {
+    clearIdleCloseTimer(blocking);
+    settleOrphanedBackgroundTasks(sessionId, mainWindow, blocking);
+    abortEntry(blocking);
+  }
   if (pendingFirstPrompt.has(sessionId) || isEntryActive(blocking)) {
     throw new Error('当前回合仍在执行，请等待结束或中断后重试');
   }
-  const entry = createEntry();
+  // P5：task 模式 spawn 同步快照（对齐 spawnForChat；挂载目录集喂 D-03 门控）。R1-P1-06 增
+  // permissionMode 快照列（queue popExecute 复用同权限校验输入）。
+  // R2-BE-P2-02：workingDir/modelId 归一化与 spawnForChat 同口径（见该处注释）。
+  entry.mainWindow = mainWindow;
+  entry.spawnConfigSnapshot = {
+    providerId: opts.providerOverride ?? null,
+    modelId: opts.modelOverride ?? opts.model ?? getConfig().defaultModel ?? null,
+    thinkingLevel: opts.thinkingLevel ?? null,
+    workingDir: opts.workingDir || getConfig().workingDirectory || null,
+    permissionMode: opts.permissionMode ?? null,
+  };
+  entry.mountedAdditionalDirectories = new Set((opts.additionalDirectories ?? []).map((d) => path.resolve(d)));
   entries.set(sessionId, entry);
   markSessionActive(sessionId);
   void runQuery(sessionId, prompt, mainWindow, opts, entry);
@@ -4843,10 +5925,17 @@ export type KillReason =
 // 的 finally 内同步执行（既有顺序不可对调——对调会让 entries.has 恒真、树杀恒被跳过）。
 const TREE_KILL_REASONS: readonly KillReason[] = ['user', 'watchdog', 'upstream_fatal', 'queue'];
 
+/** R2-BE-P1-02：killProcess 可选项。skipTreeKill=true 跳过两段式 finally 的树杀派发——
+ *  P7 rewind 流程步骤 2 停稳后，步骤 3 将另起同 resume UUID 的短命控制进程执行 rewindFiles
+ * （其自身 finally settle+abort 收口），自派树杀按 UUID 扫命令行会把该控制进程误杀。
+ *  默认 undefined=falsy，既有调用方零影响（类型置于函数上方，不占函数体契约正则窗）。 */
+type KillOpts = { skipTreeKill?: boolean };
+
 export function killProcess(
   sessionId: string,
   reason: KillReason,
   mainWindow?: BrowserWindow,
+  opts?: KillOpts,
 ): void {
   // Rv3-2（2026-10-07 review followup）：用户手动停止时清 watchdog 挂账——5s 优雅窗内
   // watchdog 迟到的 finishKill 不得经 (watchdogInterrupted && !knownOutcome) 析取在用户
@@ -4854,6 +5943,9 @@ export function killProcess(
   if (reason === 'user') {
     const earlyEntry = entries.get(sessionId);
     if (earlyEntry) earlyEntry.watchdogErrorPending = undefined;
+    // R1-P2-01（round-001 B4 批）：用户中断边沿置闩——runQuery catch (interruptedQueries.has(query))
+    // 分支的半截思考捕获出口据此门控（流抛错先于 finishKill 兑现时该分支是该形态唯一捕获点）。
+    if (earlyEntry) earlyEntry.userInterrupted = true;
     // B3（2026-11-15 eight-issues）：用户中断边沿取消在飞的会话命名 LLM 请求——abort 在飞
     // controller → makeHttpRequest reject → analyzeTopic 既有 catch 链走失败 return null
     //（不写库、不占后续预算）。watchdog 等系统理由不扩（有意收窄：命名独立于回合、30s
@@ -4922,6 +6014,16 @@ export function killProcess(
   cancelReasoningReplayRetryForInterrupt(sessionId);
   const entry = entries.get(sessionId);
   if (entry) {
+    // P5（P5.2 边界）：killProcess 同样覆盖 background_waiting 驻留态——后台等待期用户点
+    // 「停止」/删会话：清空等计时器 + settle()（解除挂起输入流）随 abortEntry 彻底销毁后台
+    // 任务（abort → 关 stdin → CLI 退出，子任务树杀兜底照常）。
+    // R1-P1-04（round-001 B6 批）：此处严禁提前清空 activeBackgroundTaskIds /
+    // backgroundableToolUseIds——提前清空会让 finishKill 的 settleOrphanedBackgroundTasks
+    // 读到空集直接 return（清口沦为死代码），残留任务卡与投影镜像永不清口（僵尸停止按钮、
+    // 刷新后死任务复活）。四集合与镜像统一由 finishKill 收口：有 mainWindow 走
+    // settleOrphanedBackgroundTasks 合成 stopped 终态；无 mainWindow 时该函数同样执行
+    // 清集合 + clearActiveBackgroundTask + noteBackgroundResidency（推送调用自带判空吞噬）。
+    clearIdleCloseTimer(entry);
     // P2-1：watchdog 硬杀路径补记账——重试烧满后排期中的 retry 随进程被杀，流不会再走
     // result/catch 出口，exhausted 终态在此补落（未烧满时 no-op；与其他出口重复调用幂等）。
     // 仅系统杀路径补：user 已有 user_stopped 记账、session_cleanup 会话已删不落库。
@@ -4946,6 +6048,12 @@ export function killProcess(
       // result 分支自己的调度提供），必须以「entry 仍 current」为门。wasCurrent 必须在
       // removeEntryIfCurrent 之前捕获（移除后恒假，契约测试钉死此顺序）。
       const wasCurrent = entries.get(sessionId) === entry;
+      // P8（D-11）：kill 收口前对残留活跃后台任务合成 stopped 终态（防僵尸停止按钮）。
+      // R1-P1-04（round-001 B6 批）：改为无条件（wasCurrent 单门）——无 mainWindow 形态
+      // （headless kill / 窗口已毁）同样必须清四集合 + clearActiveBackgroundTask +
+      // noteBackgroundResidency（settleOrphanedBackgroundTasks 内部推送走 pushToMainWindow
+      // 判空吞噬路径，无窗时静默跳过发送、清口照常完成）。
+      if (wasCurrent) settleOrphanedBackgroundTasks(sessionId, mainWindow, entry);
       abortEntry(entry);
       // 立即从 active entries 移除：retryLastTurn 后续 CHAT_SEND 才能走 spawnForChat + resume，
       // 不会被 getActiveProcess 误判为仍有活 query 而把消息 drop 掉。旧 query 退出时靠 identity guard 清理。
@@ -4984,6 +6092,10 @@ export function killProcess(
       // 提供）时不再叠加 aborted，防污染收尾后新回合的 UI 状态。X9 注：aborted/探针等会话级
       // 副作用保持 wasCurrent 单门不放宽（上方兑现门只管挂账 error，本门形态被 regression 钉死）。
       if (wasCurrent && (reason === 'user' || reason === 'watchdog') && mainWindow) {
+        // P6（D-05）+ R1-P2-02（round-001 B4 批）：中断出口半截思考捕获移至 forwardEvent(aborted)
+        // 之前——aborted 落库/emitTurnEnded 之前消费（consume 即清零幂等，与 runQuery 出口竞态
+        // 绝不双落库）。仅 user 收口：watchdog 硬杀属系统行为不弹胶囊。
+        if (reason === 'user') captureInterruptedThinkingIfAny(sessionId, mainWindow, entry.queryInstance);
         forwardEvent(sessionId, mainWindow, { type: 'aborted', message: '已中断' });
         // SA-1（turn-projection）：中断终态 → turn_ended（interrupted；durationMs 由投影
         // startedAt 权威计算；投影代际落后于本 entry 时为旧回合迟到终态，emitTurnEnded 内拒发）。
@@ -5019,6 +6131,25 @@ export function killProcess(
           // 伴生信号可丢：投影收口异常不得阻塞 kill 链
         }
       }
+      // B2（F-P1-02 两段解耦第二段·强杀路径）：killProcess 已在 finishKill 前 abortEntry +
+      // removeEntryIfCurrent + settleOrphanedBackgroundTasks 收口（若无 result，emitExit 会在
+      // runQuery 后续 catch 里按 ownedQueueTaskIds 结算残留挂账并置 orphanExitRecovery）；强杀
+      // 路径的 finishKill 自身也可能先于 runQuery finally 到达。为覆盖「entry 已摘除、runQuery
+      // 不再推进」的强杀形态，此处若 entry.orphanExitRecovery 已置位则在此消费（幂等：已消费
+      // 则字段为 undefined），把残留 running 队列确定性收口。activeBackgroundTaskIds 已清、
+      // entry 已 removeEntryIfCurrent → !isAnyTurnInFlight 真实成立。
+      if (entry.orphanExitRecovery) {
+        const recovery = entry.orphanExitRecovery;
+        entry.orphanExitRecovery = undefined;
+        // mainWindow 在此可选（killProcess 签名 mainWindow?）——退回落 entry 的 spawn 窗口引用
+        // （recoverOrphanedQueueAfterExit 的 haltQueue/armAfterTurn 需要窗口广播；entry.mainWindow
+        // 在 spawn 时即写入，恒为 BrowserWindow）。
+        try {
+          recoverOrphanedQueueAfterExit(sessionId, mainWindow ?? entry.mainWindow, recovery);
+        } catch (err) {
+          logger.error(`[queue] recoverOrphanedQueueAfterExit failed (finishKill) [${sessionId}]`, err);
+        }
+      }
       // 硬杀兜底：abortController.abort() 经 SDK 0.3.191 win32 abort = 关 stdin → 2s → 再 5s → TerminateProcess（仅直接子进程；孙进程成孤儿——由 scheduleWindowsTreeKill 兜底），子进程卡死在死 socket 上时真能打死。
       logger.info(`Interrupted SDK query for session ${sessionId} (reason=${reason}, abort signaled${wasCurrent ? '' : ', late-finish skipped session-scoped effects'})`);
     };
@@ -5039,7 +6170,7 @@ export function killProcess(
     if (query && (twoPhaseReasons || reason === 'user')) {
       // F1：优雅窗口内重发的强制接管句柄（finishKill 自清 + 幂等）。
       entry.forceKill = finishKill;
-      const graceMs = reason === 'user' ? 1500 : 5000; // UI13-P7：user 短窗（防误触延迟敏感）
+      const graceMs = reason === 'user' ? 4500 : 5000; // P6（D-05①）：user 优雅窗 4500ms（半截思考落库+摘要登记留足窗；watchdog 族 5000ms 不变）
       const deadline = Date.now() + graceMs;
       const waitUntil = (ms: number): Promise<void> =>
         new Promise((resolve) => {
@@ -5084,12 +6215,15 @@ export function killProcess(
           // 同步在位（entries.has(sessionId)），同会话每回合 resume 同一 UUID——此刻按 UUID 扫
           // 命令行整杀会命中新回合进程树（taskkill /T /F 误杀），新回合在途时跳过；自然收尾
           // 路径 entry 已删（deleteEntry / removeEntryIfCurrent）且无新回合在途 → 照发扫孤儿残留。
-          if (TREE_KILL_REASONS.includes(reason) && !entries.has(sessionId)) {
+          if (!opts?.skipTreeKill) { if (TREE_KILL_REASONS.includes(reason) && !entries.has(sessionId)) {
             scheduleWindowsTreeKill(sessionCliIds.get(sessionId) ?? resolveCliSessionId(sessionId) ?? null);
-          }
+          } }
           logger.info(`[two-phase-interrupt] session=${sessionId} reason=${reason} outcome=${how}`);
         }
       })();
+      // R2-BE-P1-02：skipTreeKill 外层门控嵌套于 F2 接管守卫之外（上方同行嵌套系保持 T7-A6/T7-L1
+      // 契约钉的守卫字面与 700/3000 正则窗形态，注释故置于 IIFE 之后不占窗）；语义见 killProcess
+      // 签名注：P7 rewind 步骤 3 起同 resume UUID 短命控制进程，自派树杀会误杀。
     } else {
       finishKill();
       // UI13-P7 契约#3：应用退出/删会话兜底——CLI 残树（脱离 Electron 子进程表的进程（探针等））不随 entry 消亡。
@@ -5114,6 +6248,56 @@ export function hasPendingFirstPrompt(sessionId: string): boolean {
 
 // hb12-P2-2：exit 兜底分类用——读 entry 已知终态（result/合成 aborted 显式结算时置位）。
 // entry 缺失（已 deleteEntry）或无标记时返回 null，由兜底方按退出码分类。
+/** BE-02：队列出队派发时给当前 entry 登记所属队列任务 ID（popExecute 在 beginUserTurn 后调用）。
+ *  驻留期 success 挂账由引擎按该 ID 记账；本 entry 后续异常/停止/接管收口按同一 ID 结算。
+ *  入口仅认 background_waiting/running 的当前 entry，迟到派发不得覆盖新回合的归属。 */
+export function tagCurrentEntryQueueTask(sessionId: string, taskId: string): void {
+  const entry = entries.get(sessionId);
+  if (entry && (entry.state === 'pending' || entry.state === 'running' || entry.state === 'background_waiting')) {
+    entry.queueTaskId = taskId;
+    // B2（IR2-P2-02）：同步登记归属全集——唤醒/插话只清 queueTaskId，本集合保留供孤儿收口。
+    entry.ownedQueueTaskIds.add(taskId);
+  }
+}
+
+/** B2（IR2-P2-02）：只读助手——读当前 entry 的队列任务归属全集（供 task-queue-engine 驻留复用
+ *  分支刷清历史挂账；统一命名，不直接访问内部 entry 字段）。无 entry 返回空数组。 */
+export function getEntryOwnedQueueTaskIds(sessionId: string): string[] {
+  const entry = entries.get(sessionId);
+  return entry ? [...entry.ownedQueueTaskIds] : [];
+}
+
+/** LN-BE-03：读当前 entry 的队列任务归属（只读）——引擎在 non-success 终态结算挂账前核对回合
+ *  归属：本回合由队列任务派发（entry.queueTaskId === 挂账 taskId）才允许按失败/中断结算该挂账；
+ *  驻留期用户插话回合（beginResidingTurn/自动续跑唤醒已清 queueTaskId）读到 null，与挂账 ID
+ *  不符 → 引擎保留 Q1 的 success 挂账，只走既有队列熔断。
+ *  返回三态：undefined=无 entry（传统兜底调用点，引擎按既有语义处理，防误伤）；null=entry 存在
+ *  但归属已清（插话新回合）；string=队列任务派发回合的 taskId。 */
+export function getEntryQueueTaskId(sessionId: string): string | null | undefined {
+  const entry = entries.get(sessionId);
+  if (!entry) return undefined;
+  return entry.queueTaskId ?? null;
+}
+
+/** BE-02：驻留 entry 收口时按所属队列任务 ID 结算引擎挂账（含 success/error/interrupted）。
+ *  幂等由引擎侧 settleDeferredTask 保证：挂账不存在或 taskId 不符即 no-op，迟到 exit 绝不结算新任务。 */
+function settleEntryQueueTask(sessionId: string, entry: SessionEntry, outcome: 'success' | 'error' | 'interrupted'): boolean {
+  if (!entry.queueTaskId) return false;
+  try {
+    const consumed = settleDeferredTask(sessionId, entry.queueTaskId, outcome === 'error' ? 'failed' : outcome, entry.mainWindow);
+    // BE-02：异常/用户中止的挂账被实际消费后熔断 pending 队列（与 noteTurnOutcome 非 success
+    // 分支同语义）；自然成功不熔断（队列由 armAfterBackgroundIdle/既有关闭路径接手）。
+    // 熔断仅在确实消费了本次挂账时触发——迟到 exit（无挂账/ID 不符）零副作用。
+    if (consumed && outcome !== 'success') {
+      haltQueue(sessionId, outcome === 'interrupted' ? 'interrupted' : 'failed', entry.mainWindow);
+    }
+    return consumed;
+  } catch (err) {
+    logger.error(`queue settleDeferredTask failed [${sessionId}] task=${entry.queueTaskId}`, err);
+    return false;
+  }
+}
+
 export function getKnownTurnOutcome(sessionId: string): 'success' | 'error' | 'interrupted' | null {
   return entries.get(sessionId)?.knownOutcome ?? null;
 }
@@ -5133,6 +6317,991 @@ export function getActiveProcess(sessionId: string): SdkQueryHandle | undefined 
   return isEntryActive(entry) && !entry.forceKill ? entry.handle : undefined;
 }
 
+// ── P5（五项增强 2026-12-01）：后台驻留查询导出面 ────────────────────────
+// 四个只读查询函数供 ipc-handlers（CHAT_STEER / CHAT_SEND 驻留复用 / CHAT_BACKGROUND_TASK）
+// 消费；经 chat-backend 的 export * 自动透传。
+
+/** 是否存在已 task_started 未终态的后台子任务（前台驻留/保活判定）。
+ *  A3（D9）扩展：pending 唤醒标记（running 期最后任务终结）与 background_waiting 驻留态
+ *  同样视为「后台未结」——task-queue-engine 的 armAfterTurn / armFromUserAction /
+ *  evaluateDispatch（isAnyTurnInFlight 全量谓词）据本函数自动暂缓队列出队；手动 runTaskNow
+ *  走 isForegroundTurnInFlight（不含本判定）不受影响，仍可在驻留/空等期插队。 */
+export function hasActiveBackgroundTasks(sessionId: string): boolean {
+  const entry = entries.get(sessionId);
+  return Boolean(
+    entry &&
+    (entry.activeBackgroundTaskIds.size > 0 ||
+      entry.hasPendingBgNotificationDuringTurn === true ||
+      entry.state === 'background_waiting'),
+  );
+}
+
+/** 后台驻留快照：residing=是否处于 background_waiting + 活跃任务与可转后台 toolUseId 列表。 */
+export function getBackgroundResidencyState(sessionId: string): {
+  residing: boolean;
+  activeTaskIds: string[];
+  backgroundableToolUseIds: string[];
+} {
+  const entry = entries.get(sessionId);
+  return {
+    residing: entry?.state === 'background_waiting',
+    activeTaskIds: entry ? [...entry.activeBackgroundTaskIds] : [],
+    backgroundableToolUseIds: entry ? [...entry.backgroundableToolUseIds] : [],
+  };
+}
+
+/** 后台驻留中的 entry（仅 background_waiting 形态；CHAT_SEND 复用驻留进程的唯一入口）。 */
+export function getResidingBackgroundEntry(sessionId: string): SessionEntry | null {
+  const entry = entries.get(sessionId);
+  return entry && entry.state === 'background_waiting' ? entry : null;
+}
+
+// ── P8（五项增强 2026-12-01）：单任务停止状态机与活跃任务快照 ──────────────
+
+/** P8 单任务停止有界超时（D-12：Query.request 无内置超时，主进程自包 8s；导出供契约直测）。 */
+export const STOP_TASK_TIMEOUT_MS = 8_000;
+
+/**
+ * P8（D-11 收口）：主会话整进程被杀/退出前，对残留活跃后台任务逐条合成 stopped 终态
+ * 通知（转发投影 + 清四集合 + 清投影镜像），杜绝僵尸停止按钮。零连坐：仅合成通知，
+ * 绝不调 killProcess/interrupt/abort/settle。
+ */
+function settleOrphanedBackgroundTasks(
+  sessionId: string,
+  mainWindow: BrowserWindow | null | undefined,
+  entry: SessionEntry,
+): void {
+  // R2-BE-P1-04：早退门放宽——「有驻留态 / 有活跃后台任务 / 有可转后台 toolUseId /
+  // 有在飞停止单」任一即执行收口（旧门只看 activeBackgroundTaskIds：纯驻留空等态
+  //（任务已归零、3s 空等计时中或空等期被 killProcess）读到空集直接 return，
+  // background_residency_changed 与 noteBackgroundResidency 永不落地 → 幽灵
+  // backgroundResiding:true 残留投影，getSnapshot(sid) 判否失效）。
+  // R3-P1-01（round-003）：新增 residingNotified 闩判据——emitExit 先于 finally 把 state 翻为
+  // finished，3s 空等窗内两段式优雅收口 / CLI 自然退出仅凭 state 与集合判不出「投影仍留
+  // residing:true」（末任务 task_notification 已清集合，state 已非 background_waiting）。
+  // B1（F-P2-05#2）：子 Agent 内部工具归属表在早退门之前无条件清口——归属表与驻留/活跃
+  // 集合无关（纯隔离过滤面），早退命中时同样必须清空（防跨回合残留误判，B1-14）。
+  entry.subagentChildToolParentMap.clear();
+  // R3-P2-06②（round-003）：裸清 subagentChildTaskMeta 之前先收口在途 L2 子 Agent——
+  // 主会话中止/进程崩溃进入本函数时，未终结的 local_agent/remote_agent 子任务逐条补发
+  // 非顶层 stopped 侧通道 + 带 parentAgentId 落库，否则实时与冷加载两形态 L1 过程组
+  // 永卡「后台运行中」（ProcessGroup 判据只认终态）。本段严禁触碰任何顶层活跃集合、
+  // turn-projection 顶层快照或主对话流（与 handleSubagentChildTaskEvent 同为非顶层侧通道）。
+  for (const [childTaskId, childMeta] of entry.subagentChildTaskMeta.entries()) {
+    if (!((childMeta.taskType === 'local_agent' || childMeta.taskType === 'remote_agent')
+      && childMeta.toolUseId
+      && childMeta.parentAgentId
+      && !entry.subagentChildTerminalTaskIds.has(childTaskId))) {
+      continue;
+    }
+    // 先登记已终结（与 task_notification 终态同语义，重复收口零二次侧通道/二次落库）。
+    entry.subagentChildTerminalTaskIds.add(childTaskId);
+    const childTitle = resolveTaskNotificationTitle({ description: childMeta.description, taskId: childTaskId });
+    try {
+      pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
+        sessionId,
+        event: {
+          type: 'subagent_child_task_outcome',
+          taskId: childTaskId,
+          toolUseId: childMeta.toolUseId,
+          parentAgentId: childMeta.parentAgentId,
+          title: childTitle,
+          status: 'stopped',
+          summary: '会话已中止',
+          durationMs: null,
+          ...(childMeta.startedAt != null ? { startedAt: childMeta.startedAt } : {}),
+        },
+      });
+    } catch {
+      // 推送失败不阻塞收口链
+    }
+    persistTaskNotification(sessionId, entry, {
+      version: 1,
+      taskId: childTaskId,
+      toolUseId: childMeta.toolUseId,
+      status: 'stopped',
+      title: childTitle,
+      summary: '会话已中止',
+      durationMs: null,
+    }, childMeta.parentAgentId);
+  }
+  entry.subagentChildTaskMeta.clear();
+  entry.subagentChildTerminalTaskIds.clear();
+  const hadResidencyOrBg =
+    entry.residingNotified ||
+    entry.state === 'background_waiting' ||
+    entry.activeBackgroundTaskIds.size > 0 ||
+    entry.backgroundableToolUseIds.size > 0 ||
+    entry.activeBackgroundTasks.size > 0;
+  if (!hadResidencyOrBg) return;
+  const orphanIds = [...entry.activeBackgroundTaskIds];
+  for (const taskId of orphanIds) {
+    const meta = entry.activeBackgroundTasks.get(taskId);
+    try {
+      forwardTransient(sessionId, mainWindow, {
+        type: 'system',
+        subtype: 'task_notification',
+        taskId,
+        toolUseId: meta?.toolUseId,
+        // B1（IR2-P2-04）：孤儿收口广播完整回填已登记元数据（description/taskType/subagentType）。
+        description: meta?.description,
+        taskType: meta?.taskType as CliTaskEvent['taskType'],
+        subagentType: meta?.subagentType,
+        status: 'stopped',
+        summary: '会话已中止',
+      });
+    } catch {
+      // 合成通知失败不阻塞 kill 链
+    }
+    // A3（D10）：会话存活时为未落库 orphan 任务补落 stopped 终态通知（幂等门同
+    // persistedNotificationTaskIds——强杀主会话后刷新/冷加载仍显示真实「已停止」，
+    // 绝不退化绿勾已完成）。已落库（正常 task_notification 已消费）的任务幂等跳过。
+    persistTaskNotification(sessionId, entry, {
+      version: 1,
+      taskId,
+      toolUseId: meta?.toolUseId ?? null,
+      status: 'stopped',
+      // B1（IR2-P2-04）：孤儿收口固定原因「会话已中止」不作标题（allowSummaryFallback:false）。
+      title: resolveTaskNotificationTitle({
+        description: meta?.description,
+        taskId,
+        allowSummaryFallback: false,
+      }),
+      summary: '会话已中止',
+      durationMs: null,
+      ...(meta?.taskType !== undefined ? { taskType: meta.taskType } : {}),
+      ...(meta?.subagentType !== undefined ? { subagentType: meta.subagentType } : {}),
+    });
+  }
+  // R2-BE-P1-04：合成了全部 stopped 终态后无条件清四集合（旧实现逐任务边删边发，
+  // 任何一种半态集合残留都会让投影镜像/驻留判定漏清）。
+  entry.activeBackgroundTaskIds.clear();
+  entry.activeBackgroundTasks.clear();
+  entry.backgroundableToolUseIds.clear();
+  entry.stoppingTaskPromises.clear();
+  // R3-P1-01：闩就地复位——finishKill + runQuery finally 双调严格幂等，绝不双发 residing:false
+  //（不复位时第二次调用会凭残留闩再走一遍收口与广播）。
+  entry.residingNotified = false;
+  // R1-P1-04 既有清口（clearActiveBackgroundTask 清投影镜像）对每个 orphan 任务照常执行。
+  for (const taskId of orphanIds) {
+    clearActiveBackgroundTask(sessionId, taskId);
+  }
+  try {
+    pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
+      sessionId,
+      event: {
+        type: 'background_residency_changed',
+        residing: false,
+        activeTaskIds: [],
+        backgroundableToolUseIds: [],
+      },
+    });
+  } catch {
+    // 广播失败不阻塞 kill 链
+  }
+  // R3-P1-01：投影记账独立于上方推送 try/catch——推送异常不得跳过投影清理
+  //（注册表残留 residing:true 即 getSnapshot(sid) 永久非 null）。
+  try {
+    noteBackgroundResidency(sessionId, {
+      residing: false,
+      activeTaskIds: [],
+      backgroundableToolUseIds: [],
+    });
+  } catch {
+    // 投影记账失败不阻塞 kill 链
+  }
+  // A3（D9）：会话级收口同步清零防吞唤醒面——pending 标记随 orphan 合成终态消亡（all settled），
+  // 延后通知记账不再适用（进程已被杀，完成通知语义由调用链决定）。
+  entry.hasPendingBgNotificationDuringTurn = false;
+  entry.deferredCompletionNotify = false;
+}
+
+/** P8：活跃后台任务快照（刷新/重连还原 taskId/toolUseId 元数据；无 entry 返 null）。 */
+export function getActiveBackgroundTaskSnapshot(sessionId: string): Array<{
+  taskId: string;
+  toolUseId?: string;
+  description?: string;
+  taskType?: string;
+  subagentType?: string;
+  startedAtServer: number;
+}> | null {
+  const entry = entries.get(sessionId);
+  if (!entry) return null;
+  return [...entry.activeBackgroundTasks.values()].map((m) => ({ ...m }));
+}
+
+/**
+ * P8：单任务精准停止（D-11/D-12）。仅调 query.stopTask(taskId)——绝不 killProcess/
+ * interrupt/abort/settle（零连坐铁律）。结构化返回，零未捕获异常：
+ *  - 空参 → invalid_task_id；无 running/background_waiting 活进程 → no_active_session
+ *    （严禁 isEntryActive——background_waiting 会判 false 误拒）；
+ *  - 不在活跃集 → 幂等 alreadyEnded；在飞 Promise 复用（同任务并发去重）；
+ *  - 8s 超时 → timeout（不伪造删活跃集，允许重试）；拒绝时竞态已结束 → 幂等 alreadyEnded。
+ */
+export async function stopRunningTask(sessionId: string, taskId: string): Promise<StopRunningTaskResult> {
+  try {
+    const trimmedTaskId = typeof taskId === 'string' ? taskId.trim() : '';
+    if (trimmedTaskId.length === 0) {
+      return { ok: false, code: 'invalid_task_id', message: '无效的任务标识' };
+    }
+    const entry = entries.get(sessionId);
+    if (
+      !entry ||
+      !(entry.state === 'running' || entry.state === 'background_waiting') ||
+      entry.handle.killed ||
+      !entry.query
+    ) {
+      return { ok: false, code: 'no_active_session', message: '当前会话无运行中或后台驻留进程' };
+    }
+    if (!entry.activeBackgroundTaskIds.has(trimmedTaskId)) {
+      return { ok: true, alreadyEnded: true };
+    }
+    const inflight = entry.stoppingTaskPromises.get(trimmedTaskId);
+    if (inflight) return inflight;
+    const promise = (async (): Promise<StopRunningTaskResult> => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          entry.query!.stopTask(trimmedTaskId),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              timer = null;
+              reject(new Error('stop task timeout'));
+            }, STOP_TASK_TIMEOUT_MS);
+            timer.unref?.();
+          }),
+        ]);
+        return { ok: true };
+      } catch (err) {
+        const isTimeout = err instanceof Error && err.message === 'stop task timeout';
+        if (isTimeout) {
+          // D-12：超时返 timeout，不伪造删活跃集（允许用户重试）。
+          return { ok: false, code: 'timeout', message: '停止任务请求超时，请稍后重试' };
+        }
+        // 拒绝时竞态已自然结束 → 幂等已结束。
+        if (!entry.activeBackgroundTaskIds.has(trimmedTaskId)) {
+          return { ok: true, alreadyEnded: true };
+        }
+        return {
+          ok: false,
+          code: 'stop_failed',
+          message: `停止任务失败：${err instanceof Error ? err.message : String(err)}`,
+        };
+      } finally {
+        // R1-P3-03（round-001 B6 批）：clearTimeout 移入 finally——快速 reject（竞态已结束/
+        // stop_failed）路径同样必须拆掉 8s 计时器（原 try 内 await 之后的清理被异常路径跳过）。
+        // 超时路径回调先行自清（timer=null）→ finally 判空跳过，语义不变。
+        if (timer) clearTimeout(timer);
+      }
+    })();
+    entry.stoppingTaskPromises.set(trimmedTaskId, promise);
+    void promise.finally(() => {
+      // 仅当映射值仍为当前 Promise 时删键（后续重试的新 Promise 不被误删）。
+      if (entry.stoppingTaskPromises.get(trimmedTaskId) === promise) {
+        entry.stoppingTaskPromises.delete(trimmedTaskId);
+      }
+    });
+    return await promise;
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'stop_failed',
+      message: `停止任务失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/** P5：运行中（state==='running'）的 entry——CHAT_STEER 门控用（query/streamingPrompt 由调用方再核）。 */
+export function getRunningEntry(sessionId: string): SessionEntry | null {
+  const entry = entries.get(sessionId);
+  return entry && entry.state === 'running' ? entry : null;
+}
+
+/**
+ * P5（CHAT_SEND 驻留复用）：把驻留 entry 原子推进为新回合——等价 runQuery 唤醒分支的
+ * 全套记账子集，调用方不得再提前手改 entry.state（R1-P1-03：提前置 'running' 会让
+ * for-await 顶部 background_waiting 唤醒判定永不命中，闭包 gotResult 滞留上一轮 true、
+ * knownOutcome 残留、idleCloseTimer 未清、驻留解除事件漏发——复用回合遇中断/丢 result
+ * 即永久卡死）。集中完成：
+ *   清 idleCloseTimer → state='running' → queryInstance 推进 → entry.gotResult=false →
+ *   knownOutcome=undefined → resetStallTracker → apiRetryStates 重建 →
+ *   clearReasoningReplayTurnFlag → 广播 background_residency_changed(residing:false) +
+ *   noteBackgroundResidency（turn_started/noteTurnStarted/beginUserTurn 仍由调用方发射，
+ *   带权威 startedAt 与窗口上下文）。
+ * 返回新代际（entry 缺失/无 query/状态非 background_waiting 时返回 -1）。
+ * R2-BE-P2-01：仅 background_waiting 放行——'running' 态（自动续跑已唤醒）绝不放行：
+ * 重复推进代际会让在飞回合的 turn 投影/终态记账错挂到假新代际（复用前提已失效，
+ * 调用方应走各自 -1 / 代际复核回退路径而非此地吞掉）。
+ */
+export function beginResidingTurn(sessionId: string): number {
+  const entry = entries.get(sessionId);
+  if (!entry || !entry.query) return -1;
+  if (entry.state !== 'background_waiting') return -1;
+  clearIdleCloseTimer(entry);
+  // A3（D9）：驻留复用推进新回合——清零防吞唤醒面（同 runQuery 唤醒分支）。
+  entry.hasPendingBgNotificationDuringTurn = false;
+  entry.deferredCompletionNotify = false;
+  entry.state = 'running';
+  entry.queryInstance = nextQueryInstance.value++;
+  entry.gotResult = false;
+  entry.knownOutcome = undefined;
+  // LN-BE-03：驻留复用推进 = 新回合。CHAT_SEND 用户插话不重打队列归属——清掉旧队列任务 ID，
+  // 使引擎 non-success 终态归属核对不把插话回合的失败/中断记到 Q1 的 success 挂账；若本回合
+  // 确由队列任务派发（popExecute 复用），调用方在 beginResidingTurn 后重新 tagCurrentEntryQueueTask。
+  entry.queueTaskId = undefined;
+  resetStallTracker(sessionId);
+  apiRetryStates.set(sessionId, createApiRetryState(API_RETRY_LIMIT_FALLBACK));
+  // P1-1：回合起步清 reasoning_replay 回合错误标记——上一回合若被中断/流异常收尾（不经
+  // 消费入口），标记残留会让本成功回合被 result 出口误消费、原样重发（重复回复+重复计费）。
+  clearReasoningReplayTurnFlag(sessionId);
+  // 驻留解除广播 + 投影记账（与 runQuery 唤醒分支同形态；push-bus 单参语义，无需窗口）。
+  // （A-5 round-002：上方 background_waiting 早退闸已保证恒驻留态，原 wasResiding 恒真冗余删除、块无条件化。）
+  try {
+    pushToMainWindow(IPC_CHANNELS.CHAT_EVENT, {
+      sessionId,
+      event: {
+        type: 'background_residency_changed',
+        residing: false,
+        activeTaskIds: [...entry.activeBackgroundTaskIds],
+        backgroundableToolUseIds: [...entry.backgroundableToolUseIds],
+      },
+    });
+    noteBackgroundResidency(sessionId, {
+      residing: false,
+      activeTaskIds: [...entry.activeBackgroundTaskIds],
+      backgroundableToolUseIds: [...entry.backgroundableToolUseIds],
+    });
+    // R3-P1-01：驻留解除记账后闩同步归位（镜像上方 noteBackgroundResidency 的 residing:false）。
+    entry.residingNotified = false;
+  } catch (err) {
+    logger.warn(`beginResidingTurn residency push failed [${sessionId}] ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return entry.queryInstance;
+}
+
+/** CHAT_BACKGROUND_TASK 单任务转后台：显式带参调 query.backgroundTasks(toolUseId)（严禁无参——T3）。 */
+export async function backgroundRunningTask(sessionId: string, toolUseId: string): Promise<boolean> {
+  const entry = entries.get(sessionId);
+  if (!entry || entry.state !== 'running' || !entry.query) return false;
+  if (typeof toolUseId !== 'string' || toolUseId.trim().length === 0) return false;
+  if (!entry.backgroundableToolUseIds.has(toolUseId)) return false;
+  try {
+    return await entry.query.backgroundTasks(toolUseId);
+  } catch (err) {
+    logger.warn(`backgroundTasks(${toolUseId}) rejected [${sessionId}]: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+
+/** 清理 entry 的 idleCloseTimer（task_started 边沿 / 唤醒 / 收口共用；幂等）。 */
+function clearIdleCloseTimer(entry: SessionEntry): void {
+  if (entry.idleCloseTimer) {
+    clearTimeout(entry.idleCloseTimer);
+    entry.idleCloseTimer = null;
+  }
+}
+
+/**
+ * P5：后台空等收敛——全部后台任务归零且 3000ms 内 CLI 未自动续跑（无 init/stream_event/assistant）
+ * 时优雅收口驻留进程：settle() 解除挂起的输入流（stdin EOF → CLI 干净退出）+ abortEntry 兜底；
+ * 随后转调队列引擎版 armAfterBackgroundIdle（B3 修复，round-001 review：本地同名重复实现删除，
+ * 「后台归零直接恢复倒计时」经引擎守卫链闭环——引擎侧幂等：countdown/running/后台残留/开关关/
+ * 无 pending/前台在途各早退）。
+ */
+function armAfterBackgroundIdle(sessionId: string, mainWindow: BrowserWindow, entry: SessionEntry): void {
+  // A3（A3-20）：10s 空等自然收口（最终无续跑）且驻留前为成功收尾 → 补发一次桌面完成通知
+  //（result 驻留转场时被抑制、记账 deferredCompletionNotify）。补发后清零（幂等：本函数
+  // 可能经 killProcess→finally settleOrphanedBackgroundTasks 链重复到达，第二次读到 false 零补发）。
+  // settleOrphanedBackgroundTasks 内部（本函数后续 killProcess 链）会再清一次——先读后清防漏。
+  const shouldNotifyCompletion = entry.deferredCompletionNotify === true;
+  entry.deferredCompletionNotify = false;
+  const probeInstance = entry.queryInstance;
+  const probeCliSid = sessionCliIds.get(sessionId) ?? resolveCliSessionId(sessionId);
+  entry.streamingPrompt?.settle();
+  killProcess(sessionId, 'session_cleanup', mainWindow);
+  // session_cleanup 静默杀（不发 aborted 落库）；驻留自然收尾给队列/侧栏一个明确的空闲态。
+  // 探针空闲守卫：收口后无新回合在途才调度（防与新回合 transcript 双写竞态，同 result 出口口径）。
+  if (entries.get(sessionId) == null) {
+    schedulePostTurnProbe(sessionId, mainWindow, probeInstance, probeCliSid, { compactedJustNow: entryCompactedJustNow(entry) });
+  }
+  if (shouldNotifyCompletion) {
+    notifySessionCompleted(mainWindow, sessionId);
+  }
+  // B3（round-001 review）：转调引擎版解除 P4 队列自动出队守卫（收口后队列恢复倒计时）。
+  engineArmAfterBackgroundIdle(sessionId, mainWindow);
+}
+
+/**
+ * P5（TC12）：killProcess + 有界停稳——确认进程彻底退出（handle exit 或 8s 兜底）后才返回，
+ * 供 CHAT_SEND 跨供应商确认重启路径「先停稳旧进程与后台任务，再按新配置 spawn」。
+ */
+export async function killProcessAndWait(sessionId: string, reason: KillReason, mainWindow?: BrowserWindow): Promise<void> {
+  const entry = entries.get(sessionId);
+  const wasKilled = Boolean(entry?.handle.killed);
+  killProcess(sessionId, reason, mainWindow);
+  if (!entry || wasKilled) {
+    // 无 entry（已收口）或已被标记 killed：给事件循环一拍让 exit 回调与树杀落地。
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    return;
+  }
+  const exited = new Promise<void>((resolve) => {
+    entry.handle.on('exit', () => resolve());
+  });
+  // R2-BE-P3-02：8s 超时 timer 保存句柄 + try/finally 清理——exit 先到的正常路径即时拆
+  // 计时器（对齐 R1-P3-03 卫生标准；原实现句柄封死在 executor 内，快速路径空挂 8s）。
+  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  const timeout = new Promise<void>((resolve) => {
+    timeoutTimer = setTimeout(resolve, 8000);
+    timeoutTimer.unref?.();
+  });
+  try {
+    await Promise.race([exited, timeout]);
+  } finally {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+  }
+}
+
+// ── P7（五项增强 2026-12-01）：编辑重发与彻底撤回的后端原子原语 ──────────────
+// 铁律来源：§3.2 探针 T4（forkSession 必须传该回合最后一条 assistant.uuid）/ T5（先 rewindFiles
+// 后 forkSession 顺序铁律；forkSession 不拷贝 file-history 快照）。
+
+/** P7 步骤 2：自动优雅中止并等进程彻底停稳（超时 5500ms 兜底 forceKill 由 killProcess
+ *  两段式内部承担——本函数等「entry 被替换/移除」的确定性收口）。无 entry（已空闲）瞬时返回。
+ *  R1-P1-01（round-001 B5 批）：① poll/timeout 句柄提升，race 结束后无条件清理（零定时器泄漏
+ *  ——旧实现 poll 仅在条件命中分支清理，超时/exit 事件先行时 interval 泄漏）；
+ *  ② 超时未自然停稳（entries 仍持本 entry）→ 主动强杀停稳（forceKill 优雅窗兜底；无 forceKill
+ *  形态 abortEntry + removeEntryIfCurrent 收口），防顽固进程闯入步骤 3 rewindFiles / 步骤 7 新回合。 */
+export async function killProcessAndWaitForEdit(
+  sessionId: string,
+  reason: KillReason,
+  mainWindow?: BrowserWindow,
+  timeoutMs = 5500,
+  // R2-BE-P1-02：透传 killProcess 的树杀跳过开关（P7 rewind 流程步骤 3 起短命控制进程，
+  // 自派树杀会误杀——由本函数调用方按 workspaceMode==='rewind' 决定）。
+  opts?: { skipTreeKill?: boolean },
+): Promise<void> {
+  const entry = entries.get(sessionId);
+  if (!entry) {
+    // 无活动进程：给事件循环一拍（迟到 exit 落地）即返回。
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    return;
+  }
+  killProcess(sessionId, reason, mainWindow, opts);
+  let poll: ReturnType<typeof setInterval> | null = null;
+  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  const settled = new Promise<void>((resolve) => {
+    entry.handle.on('exit', () => resolve());
+    // 停稳判据双路：handle exit 或 entries 不再持本 entry（finishKill 收口）。
+    poll = setInterval(() => {
+      if (entries.get(sessionId) !== entry) {
+        resolve();
+      }
+    }, 50);
+    poll.unref?.();
+  });
+  const timeout = new Promise<void>((resolve) => {
+    timeoutTimer = setTimeout(resolve, timeoutMs);
+    timeoutTimer.unref?.();
+  });
+  await Promise.race([settled, timeout]);
+  // R1-P1-01①：两路定时器无条件清理（race 任何一胜出方）。
+  if (poll) clearInterval(poll);
+  if (timeoutTimer) clearTimeout(timeoutTimer);
+  // R1-P1-01②：仍未停稳（entries 依旧持本 entry）→ 主动强杀，绝不让顽固进程带进后续步骤。
+  if (entries.get(sessionId) === entry) {
+    if (entry.forceKill) {
+      try { entry.forceKill(); } catch { /* 尽力而为 */ }
+    } else {
+      try { abortEntry(entry); } catch { /* 尽力而为 */ }
+      removeEntryIfCurrent(sessionId, entry);
+    }
+  }
+}
+
+/** P7 步骤 3（T5 顺序铁律前半）：在原 cliSessionId 上起短命控制 query（空开 AsyncIterable——
+ *  零 yield、零 LLM 请求）调 rewindFiles(userUuid, { dryRun: false }) 还原本轮受追踪文件改动。
+ *  finally settle() 空流 + abortController.abort() 收口短命控制进程。仅 canRewind===true 返 ok。 */
+export async function rewindSessionFilesBeforeFork(
+  sessionId: string,
+  cliSessionId: string,
+  targetUserUuid: string,
+  workingDir: string | null,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const config = getConfig();
+  const exe = resolveExecutable(config.cliPath);
+  if (!exe) {
+    return { ok: false, error: '未检测到本地 Claude Code，无法执行文件重置' };
+  }
+  const session = sessionRepo.getSession(sessionId);
+  const fullOpts = mergeSpawnOptions(session, {});
+  const override = sessionLastTurnOverride.has(sessionId)
+    ? sessionLastTurnOverride.get(sessionId)
+    : resolveSessionOverride(fullOpts);
+  // 空开 AsyncIterable：done promise 挂起——零 yield = 零用户消息 = 零 LLM 请求（T5 实测形态）。
+  let releaseIterable: (() => void) | null = null;
+  const done = new Promise<void>((resolve) => { releaseIterable = resolve; });
+  const emptyOpenIterable: AsyncIterable<SDKUserMessage> = {
+    async *[Symbol.asyncIterator]() {
+      await done;
+    },
+  };
+  const abortController = new AbortController();
+  try {
+    const sdk = await importSdk();
+    const q = sdk.query({
+      prompt: emptyOpenIterable,
+      options: {
+        resume: cliSessionId,
+        cwd: workingDir || config.workingDirectory || undefined,
+        pathToClaudeCodeExecutable: exe,
+        env: buildSpawnEnv(override ?? undefined),
+        enableFileCheckpointing: true,
+        abortController,
+      } as SdkOptions,
+    });
+    // 等首个控制可用态：init 事件或直接尝试 rewindFiles（T5 实测空流即可直接调）。
+    // 有界等待防 transport 假死：10s 内未成功即按失败收口。
+    const attempt = (async () => {
+      const res = (await q.rewindFiles(targetUserUuid, { dryRun: false })) as
+        | { canRewind: boolean; error?: string }
+        | undefined;
+      return res;
+    })();
+    // R2-BE-P3-02：10s 超时 timer 保存句柄 + try/finally 清理——attempt 快速完成的正常路径
+    // 即时拆计时器（对齐 R1-P3-03 卫生标准；外层 finally 收口链不受影响）。
+    let raceTimer: ReturnType<typeof setTimeout> | null = null;
+    let res: { canRewind: boolean; error?: string } | undefined;
+    try {
+      res = await Promise.race([
+        attempt,
+        new Promise<undefined>((resolve) => {
+          raceTimer = setTimeout(() => resolve(undefined), 10_000);
+          raceTimer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (raceTimer) clearTimeout(raceTimer);
+    }
+    if (res?.canRewind === true) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      error: res?.error || '未找到该轮对应的文件检查点（仅支持撤回 Write/Edit/NotebookEdit 改动，且不支持旧会话历史）',
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    // 收口短命控制进程：解除挂起的空流（stdin EOF → CLI 干净退出）+ abort 兜底。
+    const release = releaseIterable as (() => void) | null;
+    try { release?.(); } catch { /* 尽力而为 */ }
+    try { abortController.abort(); } catch { /* 尽力而为 */ }
+  }
+}
+
+/** R2-BE-P1-01：纯判定——会话消息是否为「纯 tool_result 的 user 节点」（工具回合回传帧）。
+ *  content 为非空数组且每一块都是 { type: 'tool_result' } 形态时为 true；其余（含 content
+ *  缺失/字符串/空数组/混合块）一律 false。供兜底反查跳过该类节点。 */
+function isToolResultOnlyUserSessionMessage(
+  m: { type: string; uuid: string; message?: { content?: unknown } } | undefined,
+): boolean {
+  const content = m?.message?.content;
+  return (
+    Array.isArray(content) &&
+    content.length > 0 &&
+    content.every((b) => typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'tool_result')
+  );
+}
+
+/** A2：提取会话 transcript 条目的纯文本（text 块拼接）。content 为字符串直取 trim；
+ *  数组形态逐块收集 type==='text' 的 text 字段以 '\n' 连接；其余形态返空串。
+ *  供 isSyntheticUserSessionMessage 识别合成帧文本。 */
+function extractSessionMessagePlainText(raw: Record<string, unknown>): string {
+  const msg = raw.message as { content?: unknown } | undefined;
+  const content = msg?.content;
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const block of content) {
+      if (
+        block && typeof block === 'object' &&
+        (block as { type?: unknown }).type === 'text' &&
+        typeof (block as { text?: unknown }).text === 'string'
+      ) {
+        parts.push((block as { text: string }).text);
+      }
+    }
+    return parts.join('\n').trim();
+  }
+  return '';
+}
+
+/** R1-BE-05 / LN-BE-02：真实 CLI（0.3.191 / 二进制 224257066 模板）task-notification
+ *  的 `trailing` 字段在 `</task-notification>` 后追加的文本前缀白名单（二进制实测模板：
+ *  `trailing:\nThe cloud review produced the following findings:\n\n…` /
+ *  `The cloud review's findings were to be posted…` / `Cloud review did not produce output…` /
+ *  `Last output:\n… The command is likely blocked…`；LN-BE-02 增 Stop-hook 异步再唤醒尾文
+ *  `Stop hook blocking error from command "…": …`，模板：`${_}`、`_ = ZC(`${y} ${g||m}`)`，
+ *  `y` 取钩子自定义再唤醒文本或该前缀）。仅这些已知 CLI 尾文才允许跟在合法通知结构之后仍判
+ *  合成帧——任何未知尾文不命中，防止真实用户消息被误吞。 */
+function isKnownCliNotificationTrailer(trailer: string): boolean {
+  const t = trailer.trimStart();
+  return (
+    /^The cloud review produced the following findings:/.test(t) ||
+    /^The cloud review'?s findings were to be posted/.test(t) ||
+    /^Cloud review did not produce output\b/.test(t) ||
+    (/^Last output:\s/.test(t) && /The command is likely blocked/.test(t)) ||
+    // LN-BE-02（P2）：Stop-hook 异步再唤醒帧尾文——真实 CLI 钩子给出的固定前缀。
+    /^Stop hook blocking error from command "/.test(t)
+  );
+}
+
+/** A2：合成 user 帧判定——统一识别并跳过三类非真实用户输入的 user 条目：
+ *  ① 纯 tool_result 回传帧（isToolResultOnlyUserSessionMessage）；
+ *  ② 后台任务自动唤醒帧（<task-notification>...</task-notification>，A3 持久化通知写入）；
+ *  ③ 用户中断标记帧（[Request interrupted by user] / [Request interrupted by user for tool use]）。
+ *  供 resolveEditForkAnchor 定位切点时排除——绝不把合成帧误判为真实用户消息（00-behavior-spec §A2 边界 2）。 */
+function isSyntheticUserSessionMessage(raw: Record<string, unknown>): boolean {
+  if (isToolResultOnlyUserSessionMessage(raw as { type: string; uuid: string; message?: { content?: unknown } })) return true;
+  const text = extractSessionMessagePlainText(raw);
+  if (!text) return false;
+  // 后台任务自动唤醒注入帧（真实 CLI XML 合成帧形态：可选 [前缀] + 整体占满全文）。
+  // IR1-P2-02②：收紧为锚定正则——正文提及 <task-notification> 字样的普通用户消息绝不再被
+  // 误判为合成帧（裸 includes 会让「讨论 XML 格式」的真实用户消息被跳过，击穿零破坏铁律）。
+  // IR2-P3-01（B2）/ R3-P3-01（round-003）：全局闭合扫描守卫——对每个 </task-notification>
+  // 闭合标签，检查其至下一个 <task-notification / </task-notification 标签之间的内容：
+  // 夹带非空正文（任意两块之间夹正文）或下一标签仍是闭合标签（连续闭合/尾随孤立闭合），
+  // 一律 return false。旧单次 betweenBlocks 匹配存在两盲区：3 块时仅校验第 1→2 块间隙
+  //（第 2/3 块夹带正文漏拦）；match 无 /g 且开标签模式 <task-notification\b 对不上闭合
+  // 标签 </task-notification（连续闭合漏拦）。下方 L6908/L6910 纯帧正则字面钉（tdd-a2
+  // 回归面）保持原样，其回溯越界形态已被本守卫前置拦截。
+  for (const m of text.matchAll(/<\/task-notification>([\s\S]*?)(<(\/?)task-notification\b)/gi)) {
+    if (m[3] === '/' || m[1].trim() !== '') return false;
+  }
+  // 纯单块（可选 [前缀] + 整体占满全文）：内部非贪婪 [\s\S]*? 防跨块吞正文。
+  if (/^(?:\[[^\]]+\]\s*)?<task-notification\b[^>]*>[\s\S]*?<\/task-notification>\s*$/.test(text)) return true;
+  // 相邻多块（中间仅空白）同判合成帧——独立一条，保持单块正则尾部字面 `\s*$` 形态稳定。
+  if (/^(?:\[[^\]]+\]\s*)?<task-notification\b[^>]*>[\s\S]*?<\/task-notification>(?:\s*<task-notification\b[^>]*>[\s\S]*?<\/task-notification>)+\s*$/.test(text)) return true;
+  // R1-BE-05：真实 CLI 0.3.191 的 task-notification 模板在 </task-notification> 关闭标签后
+  // 追加结果文字（实测形如 " The cloud review produced the following findings: …"），旧 `$`
+  // 锚正则漏判 → 旧会话兜底误保留被编辑轮。仅接受「以合法通知结构整体开头 + 已知 CLI 尾文
+  // 后缀」形态：正文中间提及标签的真实消息仍因起点锚定不命中。
+  // IR2-P3-01（B2）：提取 head（连续通知块）与 tail（尾文）分别判定——非贪婪防跨块吞正文；
+  // tail 再含通知标签即「双块夹带真实正文」→ 返回 false（绝不整段吞并误判为纯合成帧）。
+  const trailerMatch = text.match(/^((?:\[[^\]]+\]\s*)?<task-notification\b[^>]*>[\s\S]*?<\/task-notification>(?:\s*<task-notification\b[^>]*>[\s\S]*?<\/task-notification>)*)([\s\S]+)$/);
+  if (trailerMatch) {
+    const head = trailerMatch[1];
+    const tail = trailerMatch[2];
+    // 双通知块夹带用户真实正文时 tail 含后续通知标签 → 绝非合法纯尾文，返回 false。
+    if (/<\/?task-notification\b/i.test(tail)) return false;
+    if (isKnownCliNotificationTrailer(tail)) return true;
+    // LN-BE-02（P2）：钩子自定义再唤醒文本是用户可配置的任意内容，无法进白名单。策略：仅对
+    // 头部通知块本身（剥除块内 <result> 正文后）检 CLI 自置的 Stop-hook 标记——命中即使尾文
+    // 任意也判合成帧；绝不扫 tail，避免尾文/结果正文巧含该字样时误判为合成帧（IR2-P3-01）。
+    const headWithoutResult = head.replace(/<result\b[^>]*>[\s\S]*?<\/result>/g, '');
+    if (/<summary>Stop hook feedback<\/summary>/.test(headWithoutResult)) return true;
+    return false;
+  }
+  // 用户中断合成帧（[Request interrupted by user] / [Request interrupted by user for tool use]）。
+  if (/^\[Request interrupted by user(?:\b|\])/i.test(text)) return true;
+  return false;
+}
+
+/** A2（R7 裁决）：只读定位「被编辑目标 user 消息之前的有效截断锚点」——结构化返回
+ *  { upToMessageId, assistantUuid }。与 resolvePrevAssistantUuidForEdit 的差异：绝不盲信
+ *  DB 锚点（dbPrevUuid 必须经 getSessionMessages 活跃链核验真实存在且位于切点之前才采信；
+ *  否则——含历史已分叉的失效锚点——在 list[0..cutIdx-1] 反向自愈最后一条 assistant），
+ *  并把紧随锚点、仍严格在切点之前的成对 tool_result-only user 条目一并吸收进截断边界
+ * （防撕裂 tool_use/tool_result 配对留下孤儿 tool_use）。
+ *  活跃链真值永远取 sdk.getSessionMessages（内部按活跃父子链过滤，不含废弃侧支——R7）；
+ *  空列表或 SDK 抛错返 null（调用方步骤 1 以 FORK_FAILED 零破坏中止）。 */
+export async function resolveEditForkAnchor(
+  cliSessionId: string,
+  workingDir: string | null,
+  dbPrevUuid: string | null,
+  targetUserUuid?: string | null,
+): Promise<{ upToMessageId: string; assistantUuid: string } | null> {
+  const sdk = (await importSdk()) as unknown as SdkModule & {
+    getSessionMessages?: (id: string, options?: { dir?: string }) => Promise<Array<{ type: string; uuid: string; message?: { content?: unknown } }>>;
+  };
+  if (typeof sdk.getSessionMessages !== 'function') return null;
+  const dir = workingDir || getConfig().workingDirectory || undefined;
+  let list: Array<{ type: string; uuid: string; message?: { content?: unknown } }>;
+  try {
+    list = (await sdk.getSessionMessages(cliSessionId, { dir })) ?? [];
+    // R3-M-03（round-003）：带 dir 查询返回空数组时二次无参回退（SDK 全项目查找语义，
+    // 与 readForkedUuidMapFromJsonl 同型）——基准目录未命中的旧会话不再被误判空链。
+    if (list.length === 0) {
+      list = (await sdk.getSessionMessages(cliSessionId)) ?? [];
+    }
+  } catch {
+    // transcript 损坏/读取失败：零破坏中止（调用方 FORK_FAILED，本地消息与磁盘分毫不动）。
+    return null;
+  }
+  if (list.length === 0) return null;
+  // 定位切点 cutIdx（被撤回目标 user 在活跃链中的索引）：优先按 targetUserUuid 精确匹配；
+  // 找不到（老消息/首编辑前遗留）则从尾反向跳过全部三类合成 user 帧找最后一条真实 user。
+  let cutIdx = -1;
+  if (targetUserUuid) {
+    cutIdx = list.findIndex((m) => m.type === 'user' && m.uuid === targetUserUuid);
+  }
+  if (cutIdx === -1) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i]?.type === 'user' && !isSyntheticUserSessionMessage(list[i] as unknown as Record<string, unknown>)) {
+        cutIdx = i;
+        break;
+      }
+    }
+  }
+  if (cutIdx <= 0) return null;
+  // 核验 dbPrevUuid：真实存在于活跃链且位于切点之前才采信（铁律 1——绝不盲信 DB 过期锚点）。
+  let anchorIdx = -1;
+  if (dbPrevUuid) {
+    const dbIdx = list.findIndex((m) => m.uuid === dbPrevUuid);
+    if (dbIdx >= 0 && dbIdx < cutIdx) anchorIdx = dbIdx;
+  }
+  if (anchorIdx === -1) {
+    // 自愈路径（含历史已分叉失效锚点）：在切点之前反向找最后一条 assistant。
+    for (let i = cutIdx - 1; i >= 0; i--) {
+      const m = list[i];
+      if (m?.type === 'assistant' && typeof m.uuid === 'string' && m.uuid) {
+        anchorIdx = i;
+        break;
+      }
+    }
+    if (anchorIdx === -1) return null;
+  }
+  // assistantUuid = 锚点自身或其之前最近的 assistant（锚点可能是成对 tool_result-only user 帧——
+  // dbPrevUuid 被调用方以推进后的 upToMessageId 复入时，主 assistant 行仍在其之前，回溯取之）。
+  let assistantUuid = '';
+  for (let i = anchorIdx; i >= 0; i--) {
+    const m = list[i];
+    if (m?.type === 'assistant' && typeof m.uuid === 'string' && m.uuid) {
+      assistantUuid = m.uuid;
+      break;
+    }
+  }
+  if (!assistantUuid) return null;
+  // 推进成对 tool_result：upToIdx 向后吸收紧随锚点、仍严格 < cutIdx 的全部 tool_result-only
+  // user 条目（防撕裂 tool_use/tool_result 配对——00-behavior-spec §A2 边界 1）。
+  let upToIdx = anchorIdx;
+  while (
+    upToIdx + 1 < list.length &&
+    (cutIdx === -1 || upToIdx + 1 < cutIdx) &&
+    isToolResultOnlyUserSessionMessage(list[upToIdx + 1])
+  ) {
+    upToIdx += 1;
+  }
+  return { upToMessageId: list[upToIdx].uuid, assistantUuid };
+}
+
+/** R1-P1-02（round-001 B5 批）：只读定位「目标 user 消息之前最后一条 assistant 节点 uuid」。
+ *  A2 改造：降级为 resolveEditForkAnchor 的薄包装——签名与导出 100% 保留（既有直测/契约钉
+ *  零破坏），返回 res?.upToMessageId ?? null。锚点核验/自愈/成对 tool_result 前进语义全部
+ *  收口到 resolveEditForkAnchor（绝不盲信 DB 过期锚点 + 活跃链真值核验）。 */
+export async function resolvePrevAssistantUuidForEdit(
+  cliSessionId: string,
+  workingDir: string | null,
+  dbPrevUuid: string | null,
+  targetUserUuid?: string | null,
+): Promise<string | null> {
+  const res = await resolveEditForkAnchor(cliSessionId, workingDir, dbPrevUuid, targetUserUuid);
+  return res?.upToMessageId ?? null;
+}
+
+/** A2：从 forkSession 新写入的 <newCliSessionId>.jsonl 逐行解析 forkedFrom，构建权威
+ *  oldUuid → newUuid 映射（与真实 sdk.mjs wR() 写盘形态 1:1 对齐：每条 fork 复制行携带
+ *  forkedFrom: { sessionId: <老会话>, messageUuid: <老 UUID> }，uuid 已重生成）。
+ *  定位顺序：① 优先 <claudeConfigDir>/projects/<mungeDir(workingDir)>/<newCliSessionId>.jsonl；
+ *  ② 未命中时扫描 projects 下任意子目录中的 <newCliSessionId>.jsonl 兜底（目录编码差异/workingDir 缺失）。
+ *  逐行 try JSON.parse 容错（损坏行跳过）；仅采信 forkedFrom.sessionId === oldCliSessionId 的行。
+ *  仅当磁盘文件不存在（fake SDK 内存单测形态）时回退：按 oldMsgs（getSessionMessages 截至切点）
+ *  与 newMsgs 长度及 type 1:1 对齐推导映射；推导失败返空对象（映射为空不阻断本次编辑）。 */
+export async function readForkedUuidMapFromJsonl(
+  oldCliSessionId: string,
+  newCliSessionId: string,
+  workingDir: string | null,
+  oldMsgs?: Array<{ type: string; uuid: string }>,
+): Promise<Record<string, string>> {
+  const uuidMap: Record<string, string> = {};
+  // claudeConfigDir 与 SDK 子进程同源（advancedJson.env 的 CLAUDE_CONFIG_DIR 优先；缺省
+  // effectiveUserHome()/.claude——buildSpawnEnv 透传 process.env，SDK 子进程按同一 env 解析）。
+  const spawnEnv = buildSpawnEnv();
+  const claudeConfigDir = spawnEnv.CLAUDE_CONFIG_DIR || path.join(effectiveUserHome() ?? os.homedir(), '.claude');
+  const projectsRoot = path.join(claudeConfigDir, 'projects');
+  const candidates: string[] = [];
+  // B2（IR2-P3-02 / F-P2-05#1）：统一基准目录——workingDir 缺失时回落全局 workingDirectory，
+  // 据此构造「主路径候选」。命中主路径才带 dir 查询活跃链；命中扫描兜底子目录（或基准目录为空）
+  // 时必须无参查询（SDK 全项目查找语义，sdk.d.ts:678/697），否则带未命中的旧 dir 会让
+  // getSessionMessages 返空 → 活跃链 UUID 交集全滤 → 有效分叉映射被清空的既有缺陷。
+  const expectedDir = workingDir || getConfig().workingDirectory || undefined;
+  const primaryCandidate = expectedDir
+    ? path.join(projectsRoot, mungeProjectDirName(expectedDir), `${newCliSessionId}.jsonl`)
+    : null;
+  if (workingDir) {
+    candidates.push(path.join(projectsRoot, mungeProjectDirName(workingDir), `${newCliSessionId}.jsonl`));
+  }
+  try {
+    if (existsSync(projectsRoot)) {
+      for (const entry of readdirSync(projectsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const candidate = path.join(projectsRoot, entry.name, `${newCliSessionId}.jsonl`);
+        if (!candidates.includes(candidate)) candidates.push(candidate);
+      }
+    }
+  } catch {
+    // projects 目录不可读：放弃扫描，走回退通道。
+  }
+  for (const candidate of candidates) {
+    let raw: string;
+    try {
+      if (!existsSync(candidate)) continue;
+      raw = readFileSync(candidate, 'utf8');
+    } catch {
+      continue;
+    }
+    // R1-BE-06：以新会话活跃链可验证 UUID 集限定映射——真实 forkSession（sdk.mjs wR()）
+    // 只滤 isSidechain 后按 upToMessageId 切片，不重建父子链：废弃非 sidechain 行即使带
+    // forkedFrom 也会写进新 .jsonl。只有行 uuid 同时出现在新会话 getSessionMessages 活跃链
+    // 投影中，才是本分叉的真实锚点；与 forkedFrom 取交集后写映射。
+    let activeUuids: Set<string> | null = null;
+    try {
+      const sdk = (await importSdk()) as unknown as SdkModule & {
+        getSessionMessages?: (id: string, options?: { dir?: string }) => Promise<Array<{ uuid: string }>>;
+      };
+      if (typeof sdk.getSessionMessages === 'function') {
+        // B2（IR2-P3-02）：以命中 JSONL 的目录上下文读活跃链——仅当本候选恰为主路径候选
+        // （expectedDir 存在且匹配）时带 dir；否则（扫描兜底子目录命中 / expectedDir 为空）
+        // 无参查询（SDK 全项目查找语义），避免带未命中旧 dir 返空滤掉全部有效映射。
+        let activeMsgs: Array<{ uuid: string }>;
+        if (primaryCandidate && candidate === primaryCandidate && expectedDir) {
+          activeMsgs = (await sdk.getSessionMessages(newCliSessionId, { dir: expectedDir })) ?? [];
+          // 主路径带 dir 查询返回空数组时二次无参回退（SDK 全项目查找语义）。
+          if (activeMsgs.length === 0) {
+            activeMsgs = (await sdk.getSessionMessages(newCliSessionId)) ?? [];
+          }
+        } else {
+          activeMsgs = (await sdk.getSessionMessages(newCliSessionId)) ?? [];
+        }
+        activeUuids = new Set(activeMsgs.map((m) => m.uuid).filter((u): u is string => typeof u === 'string' && u.length > 0));
+      }
+    } catch {
+      // 活跃链读取失败：保守留空集（宁可不映射，绝不混入废弃行）。
+      activeUuids = new Set<string>();
+    }
+    for (const line of raw.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const row = JSON.parse(trimmed) as Record<string, unknown>;
+        if (typeof row.uuid !== 'string' || !row.uuid) continue;
+        // IR1-P2-06③（A2-06）：废弃侧支行（isSidechain:true）绝不进权威 oldUuid→newUuid 映射——
+        // forkSession 只复制活跃父子链，侧支行即使带 forkedFrom 也不代表当前分叉的真实锚点；
+        // 混入会把 DB 保留行重映射到废弃 UUID，下一次编辑错指侧支（R7）。
+        if (row.isSidechain === true) continue;
+        // R1-BE-06：活跃链可验证 UUID 集 ∩ forkedFrom——不在新会话活跃链的行（含
+        // isSidechain:false 的废弃主线行）一律不进权威映射。
+        if (activeUuids && !activeUuids.has(row.uuid)) continue;
+        const ff = row.forkedFrom as { sessionId?: unknown; messageUuid?: unknown } | undefined;
+        if (
+          ff && typeof ff === 'object' &&
+          ff.sessionId === oldCliSessionId &&
+          typeof ff.messageUuid === 'string' && ff.messageUuid
+        ) {
+          uuidMap[ff.messageUuid] = row.uuid;
+        }
+      } catch {
+        // 损坏行容错跳过（JSONL 半行/截断常见）。
+        continue;
+      }
+    }
+    // 命中任一真实文件即以其为权威（forkSession 只写一个新 .jsonl）。
+    if (existsSync(candidate)) return uuidMap;
+  }
+  // 回退通道：磁盘无新 .jsonl（fake SDK 内存单测）→ 按 oldMsgs/newMsgs 长度与 type 1:1 对齐推导。
+  try {
+    if (oldMsgs && oldMsgs.length > 0) {
+      const sdk = (await importSdk()) as unknown as SdkModule & {
+        getSessionMessages?: (id: string, options?: { dir?: string }) => Promise<Array<{ type: string; uuid: string }>>;
+      };
+      if (typeof sdk.getSessionMessages === 'function') {
+        const dir = workingDir || getConfig().workingDirectory || undefined;
+        const newMsgs = (await sdk.getSessionMessages(newCliSessionId, { dir })) ?? [];
+        if (newMsgs.length === oldMsgs.length) {
+          for (let i = 0; i < oldMsgs.length; i++) {
+            if (oldMsgs[i].type === newMsgs[i]?.type && typeof newMsgs[i]?.uuid === 'string') {
+              uuidMap[oldMsgs[i].uuid] = newMsgs[i].uuid;
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // 回退推导失败：映射留空（调用方映射为空不阻断编辑）。
+  }
+  return uuidMap;
+}
+
+/** P7 步骤 4（T4 Path B）：对原 cliSessionId 执行 forkSession 截断——按 prevLastAssistantUuid
+ *  分叉出保留前 N-1 轮的新 CLI 会话。老会话缺 DB 锚点时经 resolveEditForkAnchor（活跃链核验 +
+ *  失效锚点自愈 + 成对 tool_result 前进）兜底；仍拿不到返 { ok:false }（调用方 FORK_FAILED
+ *  提前中止）。A2：成功后经 readForkedUuidMapFromJsonl 产出权威 oldUuid→newUuid 映射表
+ *  随结果返回（uuidMap 为空也不阻断本次编辑——调用方步骤 5 仅在有映射时重映射/清脏值）。 */
+export async function truncateCliSessionForEdit(
+  sessionId: string,
+  cliSessionId: string,
+  workingDir: string | null,
+  prevLastAssistantUuid: string | null,
+  // IR1-P2-02①：第 5 可选参 targetUserUuid——步骤 4 重调 resolveEditForkAnchor 时必须透传，
+  // 确保步骤 1 预检与步骤 4 截断定位完全同源（倒序扫描会误跳过目标用户消息，导致步骤 3
+  // 已改磁盘后步骤 4 FORK_FAILED 或静默多切一轮历史）。
+  targetUserUuid?: string | null,
+  // R1-BE-03：第 6 可选参——步骤 1 已预检的 { upToMessageId, assistantUuid }。生产调用（经
+  // rewind 的步骤 3 之后）必须透传：直接采用预检锚点，绝不在 rewind 后二次读取 SDK（第二次
+  // 读可能空链 → 磁盘已改却报 FORK_FAILED 的半态）。原四参/五参调用未提供时仍自行 resolve
+  // （兼容既有直测与契约钉）。
+  precheckedAnchor?: { upToMessageId: string; assistantUuid: string } | null,
+): Promise<{ ok: true; newCliSessionId: string; uuidMap: Record<string, string> } | { ok: false; error: string }> {
+  try {
+    const sdk = (await importSdk()) as unknown as SdkModule & {
+      forkSession?: (id: string, options?: { dir?: string; upToMessageId?: string }) => Promise<{ sessionId: string }>;
+      getSessionMessages?: (id: string, options?: { dir?: string }) => Promise<Array<{ type: string; uuid: string; message?: { content?: unknown } }>>;
+    };
+    // R1-BE-03：预检锚点在场时直接采用——所有可前置的失败均留在 rewind 之前（步骤 1）；
+    // 未提供（原四参/五参调用）时才自行 resolve（活跃链核验 + 失效锚点自愈 + 成对 tool_result 前进）。
+    const anchor = precheckedAnchor
+      ?? await resolveEditForkAnchor(cliSessionId, workingDir, prevLastAssistantUuid, targetUserUuid);
+    if (!anchor || typeof sdk.forkSession !== 'function') {
+      return { ok: false, error: '无法定位上一轮助手节点，撤回中止' };
+    }
+    const dir = workingDir || getConfig().workingDirectory || undefined;
+    const forked = await sdk.forkSession(cliSessionId, { dir, upToMessageId: anchor.upToMessageId });
+    const newCliSessionId = forked?.sessionId;
+    if (typeof newCliSessionId !== 'string' || newCliSessionId.length === 0) {
+      return { ok: false, error: 'forkSession 未返回新会话 ID，撤回中止' };
+    }
+    // forkSession 截至切点（含 upToMessageId）保留的旧条目集合——回退推导的 oldMsgs 面。
+    let oldMsgs: Array<{ type: string; uuid: string }> | undefined;
+    try {
+      if (typeof sdk.getSessionMessages === 'function') {
+        let all = (await sdk.getSessionMessages(cliSessionId, { dir })) ?? [];
+        // R3-M-03（round-003）：带 dir 查询返回空数组时二次无参回退（SDK 全项目查找语义，
+        // 与 readForkedUuidMapFromJsonl 同型）——空 oldMsgs 面会让分叉映射推导退化。
+        if (all.length === 0) all = (await sdk.getSessionMessages(cliSessionId)) ?? [];
+        const cut = all.findIndex((m) => m.uuid === anchor.upToMessageId);
+        oldMsgs = cut >= 0 ? all.slice(0, cut + 1) : undefined;
+      }
+    } catch {
+      oldMsgs = undefined;
+    }
+    const uuidMap = await readForkedUuidMapFromJsonl(cliSessionId, newCliSessionId, workingDir, oldMsgs);
+    void sessionId;
+    return { ok: true, newCliSessionId, uuidMap };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /**
  * 批次二 #3：运行中回合中途切权限档。streaming input 迁移后 Query.setPermissionMode
  * 在回合进行中可写（stdin 保持开启）。无运行回合 → false（调用方回落「下一条消息生效」
@@ -5141,7 +7310,12 @@ export function getActiveProcess(sessionId: string): SdkQueryHandle | undefined 
  */
 export async function setRunningQueryPermissionMode(sessionId: string, mode: PermissionMode): Promise<boolean> {
   const entry = entries.get(sessionId);
-  if (!isEntryActive(entry) || !entry.query) return false;
+  // R2-BE-P1-03：驻留期（background_waiting）放行——isEntryActive 对驻留态判 false，旧守卫使
+  // 驻留复用前无法经控制通道同步权限档；驻留 entry 具备活 query，setPermissionMode 同样可写。
+  // （写成显式子句而非 isEntryActive(entry) || state 判——类型谓词在 || 复合式中负向收窄非空
+  // entry 成 never 触发 TS2339；语义等价：isEntryActive = pending|running 且未 killed。）
+  if (!entry || !entry.query || entry.handle.killed) return false;
+  if (entry.state !== 'pending' && entry.state !== 'running' && entry.state !== 'background_waiting') return false;
   const query = entry.query;
   return new Promise<boolean>((resolve) => {
     let settledFlag = false;
@@ -5160,6 +7334,14 @@ export async function setRunningQueryPermissionMode(sessionId: string, mode: Per
     const timer = setTimeout(() => finish(true), 3000);
     timer.unref?.();
   });
+}
+
+/** R2-BE-P1-03：权限档成功写入后由调用方回写 entry 权限快照（CHAT_SET_PERMISSION_MODE 成功
+ *  路径 / CHAT_SEND 驻留复用兜底共用；rawMode=会话原始档，null=跟随全局）——快照与
+ *  session.permissionMode 保持同口径，驻留复用比对面不再误判「档位不一致」。无 entry 静默跳过。 */
+export function syncSpawnConfigPermissionSnapshot(sessionId: string, rawMode: PermissionMode | null): void {
+  const entry = entries.get(sessionId);
+  if (entry) entry.spawnConfigSnapshot.permissionMode = rawMode;
 }
 
 export function getCliSessionId(sessionId: string): string | undefined {

@@ -190,7 +190,9 @@ check('只聚合 turnStartIndex 之后的 parentAgentId 消息', () => {
   assert.equal(groups[0].parentAgentId, 'agentA');
   assert.equal(groups[0].title, '调研子任务');
 });
-check('turnStartIndex 之前的子 agent 消息不进组（方案 A：保留历史不显示）', () => {
+// B5（2026-12-10，边界 3A 最小同步）：聚合改为从索引 0 全量扫描——旧轮子 Agent 不再丢弃，而是保留组并
+// 标 isHistorical=true（面板归入「历史任务（N）」折叠抽屉）。
+check('turnStartIndex 之前的子 agent 消息保留为历史组（isHistorical=true，不再丢弃）', () => {
   const all = [
     msg({ id: 'old', parentAgentId: 'agentA', eventType: 'tool_use', processKind: 'tool:Bash', content: '{}' }),
     msg({ id: 'main1', eventType: 'message', processKind: null, content: 'q' }),
@@ -199,7 +201,9 @@ check('turnStartIndex 之前的子 agent 消息不进组（方案 A：保留历�
     turnStartIndex: 1, sending: false, hideText: false, hideThinking: false,
     toolProgress: {}, titleByToolUseId: new Map(),
   });
-  assert.equal(groups.length, 0);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].parentAgentId, 'agentA');
+  assert.equal(groups[0].isHistorical, true);
 });
 check('durationText 来自耗时计算；无耗时显示「—」', () => {
   const all = [msg({ id: 'sa1', parentAgentId: 'agentA', eventType: 'tool_use', processKind: 'tool:Bash', toolUseId: 'tu1', content: '{}' })];

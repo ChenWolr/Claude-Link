@@ -44,6 +44,12 @@ function isAssistantBodyText(m: RenderableMessage): boolean {
   return m.role === 'assistant' && m.eventType === 'message' && m.processKind === null;
 }
 
+/** P6（五项增强 2026-12-01）：是否为「被打断的半截思考」过程行（主进程 capture 落库，
+ *  processKind='thinking:interrupted'——ThinkingBlock 标题旁渲染「（已中断）」标识）。 */
+export function isInterruptedThinking(m: Pick<RenderableMessage, 'processKind'>): boolean {
+  return m.processKind === 'thinking:interrupted';
+}
+
 /** 是否为短过程叙事文本（正文，但长度短到可视为过程旁白，不打断 fold）。 */
 function isShortNarration(m: RenderableMessage): boolean {
   return isAssistantBodyText(m) && m.content.trim().length <= PROCESS_NARRATION_TEXT_LIMIT;
@@ -104,11 +110,22 @@ function mergeAdjacentAssistantTexts(messages: RenderableMessage[]): RenderableM
 
 // 对齐 openhanako protectedFinalTextIndexes：按 user 消息分回合，标记每回合最后一条
 // assistant 正文 text 为「受保护最终文本」——它是回合的结论性总结，必须独立展示、不得折叠。
+// A4（2026-12-05，A4-11）：system:task_notification（唤醒触发头）同为回合切界——派发完子
+// Agent 后的 <100 字短回复在后续唤醒到达后仍保持独立气泡展示，不被吸并进前一轮 fold。
 function protectedFinalTextIds(messages: RenderableMessage[]): Set<string> {
   const protectedIds = new Set<string>();
   let latestTextId: string | null = null;
   for (const m of messages) {
-    if (m.role === 'user') {
+    // R1-P3-06（round-001）：user:steer 是中途引导不是回合起界（D-08 同口径）——
+    // 含引导的回合其受保护最终文本仍锚回首条真实 user 分界的回合单元。
+    if (m.role === 'user' && m.processKind !== 'user:steer') {
+      if (latestTextId) protectedIds.add(latestTextId);
+      latestTextId = null;
+      continue;
+    }
+    // A4：唤醒触发头结算上一段受保护文本并开启新段（与 MessageList interruptedFinalTextIds
+    // 的 settle 边界同口径）。
+    if (m.processKind === 'system:task_notification') {
       if (latestTextId) protectedIds.add(latestTextId);
       latestTextId = null;
       continue;
@@ -139,9 +156,10 @@ export function computeStats(messages: RenderableMessage[]): FoldStats {
   return { toolCount, thinkingCount, running };
 }
 
+// NOTE-03（round-001）：签名独立成行——行尾注释并入 `{` 同行破坏行尾一致性核对。
+// 2026-11-06 点2：相邻正文段先合并（显示层；落库/调用方输入零变化），再进既有分组——
+// 受保护最终文本/短叙事折叠等分组语义在合并后单元上评估（合并单元通常为长正文→独立气泡）。
 export function groupMessagesForRender(messages: RenderableMessage[]): RenderItem[] {
-  // 2026-11-06 点2：相邻正文段先合并（显示层；落库/调用方输入零变化），再进既有分组——
-  // 受保护最终文本/短叙事折叠等分组语义在合并后单元上评估（合并单元通常为长正文→独立气泡）。
   const merged = mergeAdjacentAssistantTexts(messages);
   const protectedIds = protectedFinalTextIds(merged);
   const items: RenderItem[] = [];
@@ -154,6 +172,15 @@ export function groupMessagesForRender(messages: RenderableMessage[]): RenderIte
     }
   };
   for (const msg of merged) {
+    // B4（2026-12-10 主对话流去噪，边界 2A）：system:task_notification（后台终态通知/唤醒触发头）
+    // 是「不可见结构边界」——① 先 close() 切断前后过程折叠组（B4-07：两轮过程不糊成一团）；
+    // ② 不推入 items（零胶囊渲染，导出项数与 DOM 严格 1:1，B4-01/03/08）。
+    // 严禁改为入口预过滤硬删：那会破坏 protectedFinalTextIds 切界（B4-06 短回复被吞）、
+    // interruptedFinalTextIds 结算边界（B4-09 脚注越界污染）与流式去重锚点（B4-10）。
+    if (msg.processKind === 'system:task_notification') {
+      close();
+      continue;
+    }
     // R2：冗余 system 过程不在聊天流渲染——permission / interaction_response 由交互弹窗承载
     //（问题 5），system:informational 通用横幅无阅读语义（问题 2），均仍落库留审计；
     // system:api_retry 已改瞬态状态卡不落库，此处兜底修复前老库残留行（Bug4）。

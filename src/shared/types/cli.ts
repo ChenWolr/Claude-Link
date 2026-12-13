@@ -133,6 +133,10 @@ export interface CliMessageEvent {
   // 子 agent（Task/Agent 工具）消息透传的 parent_tool_use_id：用于把子 agent 过程
   // 归属到主流程的对应工具，抽到右侧"子Agent"Tab，主聊天流只留锚点。
   parentToolUseId?: string;
+  // P7（五项增强 2026-12-01）：SDK 消息唯一 UUID 透传——assistant 存每条
+  // SDKAssistantMessage.uuid（T4 forkSession 按该回合最后一条截断）；主流程落库面
+  // cli-shared.persistMessageParts 写入 messages.sdk_message_uuid。缺省=子 agent/兼容形态不落。
+  sdkMessageUuid?: string | null;
 }
 
 export interface CliStreamEvent {
@@ -178,6 +182,10 @@ export interface CliResultEvent {
   stopReason?: string | null;
   // H2：SDK result 的 modelUsage，含真实 contextWindow（供 ContextButton 占比，避免按默认 200000 失真）。
   modelUsage?: Record<string, { contextWindow?: number }>;
+  // A3（2026-12-05 七项修复）：该 result 之后将进入后台驻留等待态（hasActiveBackgroundTasks
+  // 或 hasPendingBgNotificationDuringTurn 命中）——渲染层据此不误亮完成绿灯、不误调
+  // markCompleted（改走驻留态面）。非后台回合恒 undefined（可选字段向后兼容）。
+  backgroundResiding?: boolean;
 }
 
 export interface CliErrorEvent {
@@ -339,6 +347,65 @@ export interface CliTurnEndedEvent {
   /** 主进程权威时长（endedAt - 投影 startedAt；投影无记录时为发射点近似值）。 */
   durationMs: number;
   outcome: 'success' | 'error' | 'interrupted';
+  /** R1-BE-04：回合 result 命中 shouldEnterBgWaiting（转后台驻留）时随伴生信号带出。
+   *  渲染层据此把驻留期的 success 终态识别为「回合未终」，跳过提前完成脚注。 */
+  backgroundResiding?: boolean;
+}
+
+// ── P5（五项增强 2026-12-01）：CHAT_EVENT 复用通道的 3 个增量事件 ──────────
+// 均为旁路瞬态信号（不经 forwardEvent 落库；主进程发射点直推 CHAT_EVENT），渲染层消费
+// session-store / use-chat，随 getRuntimeSnapshot 无偏差还原（TC16 双端一致）。
+
+/** 后台驻留态变化（task_started / task_notification / result 边沿发射）。 */
+export interface CliBackgroundResidencyChangedEvent {
+  type: 'background_residency_changed';
+  /** 是否处于后台驻留（background_waiting）——主发言已收口但后台子任务仍在跑。 */
+  residing: boolean;
+  /** 活跃后台任务 ID 列表（已 task_started 未 task_notification）。 */
+  activeTaskIds: string[];
+  /** 可转后台工具调用 ID 列表（已 task_started 且带 tool_use_id、未终态）。 */
+  backgroundableToolUseIds: string[];
+}
+
+/** 待桥接思考摘要变化（P6 消费；本点随事件面先行定义）。bridge=null 表示清除。 */
+export interface CliThinkingBridgeChangedEvent {
+  type: 'thinking_bridge_changed';
+  bridge: InterruptedThinkingBridgeView | null;
+}
+
+/** 会话撤回信号（P7 消费；本点随事件面先行定义）。渲染层据此重拉消息列表。 */
+export interface CliSessionRewoundEvent {
+  type: 'session_rewound';
+  truncatedFromMessageId: string;
+  workspaceMode: 'chat_only' | 'rewind';
+}
+
+/** 待桥接思考摘要视图（P6 定义消费面；本点随 3 个新事件一并落类型）。 */
+export interface InterruptedThinkingBridgeView {
+  summary: string;
+  originalLength: number;
+  interruptedAt: number;
+  sourceMessageId: string | null;
+}
+
+// ── B1（2026-12-10 后台子任务交互重构）：非顶层子 Agent 嵌套终态侧通道 ──────────────
+// 子 Agent 内部派发的 L2 异步子 Agent（local_agent / remote_agent）终结时，主进程经既有
+// CHAT_EVENT 发出的瞬态事件（零新增 IPC 通道）。顶层活跃集/驻留计数/运行态投影/主对话
+// 顶层通知全部零污染；渲染层写入 sessionStore.subagentChildTaskOutcomes[sid][toolUseId]，
+// 供右侧 L1 过程组内 L2 工具行即时收敛（IR2-P2-06 / B5-11）。
+export interface CliSubagentChildTaskOutcomeEvent {
+  type: 'subagent_child_task_outcome';
+  taskId: string;
+  /** L2 任务关联的工具调用 ID（右侧 L1 过程组内 L2 工具行反查键）。 */
+  toolUseId: string;
+  /** 所属 L1 子 Agent 的 parent_tool_use_id（非空；非主线程归属锚点）。 */
+  parentAgentId: string;
+  status: 'completed' | 'failed' | 'stopped';
+  title: string;
+  summary?: string;
+  durationMs: number | null;
+  startedAt?: number;
+  finishedAt?: number;
 }
 
 export type CliEvent =
@@ -358,7 +425,11 @@ export type CliEvent =
   | CliPersistedMessageEvent
   | CliApiRetryTerminalFallbackEvent
   | CliTurnStartedEvent
-  | CliTurnEndedEvent;
+  | CliTurnEndedEvent
+  | CliBackgroundResidencyChangedEvent
+  | CliThinkingBridgeChangedEvent
+  | CliSessionRewoundEvent
+  | CliSubagentChildTaskOutcomeEvent;
 
 export interface CliDetectionResult {
   installed: boolean;

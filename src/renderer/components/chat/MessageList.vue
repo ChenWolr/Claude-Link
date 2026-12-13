@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, watch, nextTick, computed, onMounted, onBeforeUnmount } from 'vue';
-import type { Message } from '../../../shared/types/session';
 import type { TurnFileDiffItem, TurnFileDiffTurnSummary } from '../../../shared/types/turn-file-diff';
 import MessageBubble from './MessageBubble.vue';
 import StreamRenderer from './StreamRenderer.vue';
@@ -19,15 +18,20 @@ import { mapFinalTextToTurnStart } from '../../utils/turn-diff-attach';
 import { useSessionStore } from '../../stores/session-store';
 import { useTurnDiffStore, type TurnDiffPatchTarget } from '../../stores/turn-diff-store';
 import { useTranslationStore } from '../../stores/translation-store';
+// P7：编辑态 store（isBeingEdited 判定源）。
+import { useComposerEditStore } from '../../stores/composer-edit-store';
 import { selectContiguousPrefixSegments } from '../../../shared/translation-core';
-import { shouldHidePersistedForStreaming } from '../../../shared/turn-boundary';
+import { computeStreamDedupStartIndex, shouldHidePersistedForStreaming } from '../../../shared/turn-boundary';
+import { buildBackgroundTaskOutcomeMap, mergeBackgroundTaskOutcomes, type BackgroundTaskOutcome } from '../../../shared/task-notification';
 // P4（2026-11-21 批次）：turnFootnote interrupted/error 分支的耗时数字与②气泡脚注同一时钟格式
 // 入口（formatDurationClock 恒 m:ss/H:MM:SS）。本组件无 formatDurationMs 消费（streamTimerText
 // 已随计时器迁移出 MessageList，历史 C4 钉在 tdd-c-chat-stream 卷基线红面中）。
 import { formatDurationClock } from '../../../shared/format-duration';
 
 const props = defineProps<{
-  messages: Message[];
+  // B4（2026-12-10）：放宽为 RenderableMessage[]（Message 是其子类型，零破坏）——导出页
+  // 透传 runnerState.messages（全量 RenderableMessage 快照）时类型兼容。
+  messages: RenderableMessage[];
   streamingContent: string;
   streamingThinking: string;
   streamingTool: string;
@@ -40,6 +44,20 @@ const props = defineProps<{
 
 const sessionStore = useSessionStore();
 const translationStore = useTranslationStore();
+// P7：编辑态 store 透传（isBeingEdited 判定 + editMessage emit 消费面）。
+const composerEditStore = useComposerEditStore();
+const emit = defineEmits<{
+  /** 点击最后一条真实用户消息的「编辑」钮（ChatPage 进入编辑态）。 */
+  editMessage: [message: RenderableMessage];
+  /** 点击「正在下方编辑」占位（聚焦底部主输入框，不滚动——TC15）。 */
+  focusComposer: [];
+}>();
+// 当前活动会话编辑中的目标消息 id（isBeingEdited 透传面）。
+const activeEditTargetMessageId = computed<string | null>(() => {
+  const sid = sessionStore.activeSession?.id;
+  if (!sid) return null;
+  return composerEditStore.activeEdit(sid)?.targetMessageId ?? null;
+});
 const container = ref<HTMLElement | null>(null);
 // OPT-6：内层内容 wrapper（ResizeObserver 观察面）。
 const innerRef = ref<HTMLElement | null>(null);
@@ -48,13 +66,33 @@ const innerRef = ref<HTMLElement | null>(null);
 // 分组规则（最小颗粒度 + 因果配对 + 正文独立气泡）见 utils/group-messages.ts。
 const mainFlowMessages = computed(() => props.messages.filter((m) => !m.parentAgentId));
 
+// ── P7（五项增强 2026-12-01）：编辑入口判定 ────────────────────────────────
+// 桥接只读（bridgeLocked）与导出模式下不提供编辑（TC14 前端面）。
+const bridgeLocked = computed(() => sessionStore.activeSession?.bridgePlatform != null);
+// 反向扫描主流程消息：最后一条 role==='user' 且非 user:steer 的消息 id 才开放「编辑」
+//（TC01：仅最后一条真实用户消息；历史早期消息/助手/系统消息均不渲染）。
+const lastEditableUserMessageId = computed<string | null>(() => {
+  if (props.exportMode || bridgeLocked.value) return null;
+  for (let i = mainFlowMessages.value.length - 1; i >= 0; i--) {
+    const m = mainFlowMessages.value[i]!;
+    if (m.role === 'user') {
+      return m.processKind === 'user:steer' ? null : m.id;
+    }
+    if (m.role === 'assistant' || m.role === 'tool' || m.role === 'system') continue;
+  }
+  return null;
+});
+
 // C6（UI 补全）：中断回合最终正文 id 集合。渲染层推断（00-review-summary §5-D2② 裁决）：
 // 本回合存在中止系统行（system:aborted，cli-shared.ts:208 单点）且该气泡为回合最终正文，
 // 零 IPC/落库改动。合并单元沿用末段 id（ec67675）→ 推断 id 与渲染气泡 message.id 恒等。
+// B4（F-P1-04，2026-12-10 主对话去噪）：本 computed 的 source 严格采用「导出项存在且主流程为空时
+// 才兜底展平导出项，否则一律走全量主流程消息」——同时满足：① 主对话在线/分页导出均以全量消息
+// 切界（导出分页切片不含通知/中止行时脚注不丢失）；② tdd-c-chat-stream（导出项非空 + 主流程空 →
+// 走导出项展平）与 tdd-midrun-steer（正则同形）零破坏。注：computed 体内不得出现这些依赖标识符
+// 之外的内容（两份既有脚本会提取体求值）。
 const interruptedFinalTextIds = computed<Set<string>>(() => {
-  const source: RenderableMessage[] = props.exportItems
-    ? props.exportItems.flatMap((it) => (it.type === 'fold' ? it.messages : [it.message]))
-    : mainFlowMessages.value;
+  const source: RenderableMessage[] = props.exportItems && mainFlowMessages.value.length === 0 ? props.exportItems.flatMap((it) => (it.type === 'fold' ? it.messages : [it.message])) : mainFlowMessages.value;
   const out = new Set<string>();
   let aborted = false;
   let lastBodyId: string | null = null;
@@ -64,7 +102,13 @@ const interruptedFinalTextIds = computed<Set<string>>(() => {
     lastBodyId = null;
   };
   for (const m of source) {
-    if (m.role === 'user') { settle(); continue; } // 新回合边界：结算上一回合
+    // R2-FE-P3-02（round-002）：user:steer 中途引导不切裂回合边界（对齐 D-08 /
+    // finalizeTurnTranslations 同口径）——steer 之后回合内 system:aborted 行与 assistant 最终
+    // 正文仍属同一回合，旧代码把 steer 当新回合边界提前 settle，丢 assistant「已中断」脚注。
+    // A4（2026-12-05）：system:task_notification（唤醒触发头）同为结算边界——后续唤醒轮被
+    // 用户中断（即使零正文）的「已中断」只作用于触发头之后的段，绝不向前污染上一轮已完成回复。
+    if (m.role === 'user' && m.processKind !== 'user:steer') { settle(); continue; } // 新回合边界：结算上一回合
+    if (m.processKind === 'system:task_notification') { settle(); continue; } // A4：唤醒触发头结算上一段
     if (m.eventType === 'system' && m.processKind === 'system:aborted') aborted = true;
     if (m.role === 'assistant' && m.eventType === 'message' && m.processKind === null) lastBodyId = m.id;
   }
@@ -159,10 +203,16 @@ const renderItems = computed<RenderItem[]>(() => {
   const hideText = props.streamingContent !== '';
   const hideThinking = props.streamingThinking !== '';
   if (!hideText && !hideThinking) return all;
-  // 本回合消息 id 集合（基于 store.messages 的 turnStartIndex）。
+  // 本回合消息 id 集合（A4：以 computeStreamDedupStartIndex 起算——切界锚定最后一条真实
+  // user 或最后一条 system:task_notification（唤醒触发头）中更靠后者，流式去重只作用于本次
+  // 唤醒触发头之后，绝不隐藏前序轮次已落库正文；computeTurnStartIndex 语义不变仍供别处）。
   const turnIds = new Set<string>();
-  const msgs = sessionStore.messages;
-  for (let i = sessionStore.turnStartIndex; i < msgs.length; i += 1) {
+  // R3-P2-03（2026-12-10 独立评审 round3）：改用主流程消息——嵌套 L2 system:task_notification
+  // （parentAgentId 非空）混入 sessionStore.messages 会在通知处错误切界（前序主流正文跌出
+  // turnIds 与流式块双显）；mainFlowMessages 已过滤，与下方去重对象 `all` 同源同界。
+  const msgs = mainFlowMessages.value;
+  const dedupStart = computeStreamDedupStartIndex(msgs);
+  for (let i = dedupStart; i < msgs.length; i += 1) {
     turnIds.add(msgs[i].id);
   }
   // 去重：落库即清（P1-5）后流式块只含「未落库的当前段」，已落库早段不再被本回合批量隐藏、
@@ -219,6 +269,27 @@ const turnFootnote = computed<{ text: string; kind: 'interrupted' | 'error' } | 
     return { kind: 'error', text: dur ? `失败 · 运行 ${dur}` : '失败' };
   }
   return null;
+});
+
+// A4（2026-12-05，A4-06/07）+ B4（2026-12-10）：后台终态映射派生——持久化 system:task_notification
+// 与实时终态任务卡单源融合（IR2-P3-05 / F-P2-02 / F-P3-01）。
+//  - 数据源优先 props.messages（主对话在线/导出全量快照），为空时兜底展平 props.exportItems；
+//  - 导出模式（exportMode）只读持久化通知（buildBackgroundTaskOutcomeMap，分页切片不含通知也能
+//    从全量 messages 取到终态）；
+//  - 非导出模式调 mergeBackgroundTaskOutcomes 融合实时终态 live 卡（持久化短暂滞后时立即收敛）；
+//  - 真实变量名 sessionStore（F-P3-01 纠偏，非 store）。
+const taskOutcomesByToolUseId = computed<Record<string, BackgroundTaskOutcome>>(() => {
+  const sourceMsgs: RenderableMessage[] =
+    props.messages.length > 0
+      ? props.messages
+      : props.exportItems
+        ? props.exportItems.flatMap((it) => (it.type === 'fold' ? it.messages : [it.message]))
+        : [];
+  if (props.exportMode) {
+    return buildBackgroundTaskOutcomeMap([...sourceMsgs]);
+  }
+  const liveTasks = Object.values(sessionStore.activeBackgroundTasks);
+  return mergeBackgroundTaskOutcomes(sourceMsgs, liveTasks);
 });
 
 // 焦点跟随：发送中，最后一个 fold 自动展开（active）；用户手动展开过的保留。发送结束按 foldable 规则。
@@ -443,8 +514,19 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
             :stats="item.stats"
             :active="item.key === activeFoldId"
             :exportMode="exportMode"
+            :task-outcomes="taskOutcomesByToolUseId"
           />
-          <MessageBubble v-else :class="{ 'msg-transition': isSenderTransition(idx) }" :message="item.message" :exportMode="exportMode" :interrupted="interruptedFinalTextIds.has(item.message.id)" />
+          <MessageBubble
+            v-else
+            :class="{ 'msg-transition': isSenderTransition(idx) }"
+            :message="item.message"
+            :exportMode="exportMode"
+            :interrupted="interruptedFinalTextIds.has(item.message.id)"
+            :can-edit="item.message.id === lastEditableUserMessageId"
+            :is-being-edited="item.message.id === (activeEditTargetMessageId ?? '')"
+            @edit="(m) => emit('editMessage', m)"
+            @focus-composer="emit('focusComposer')"
+          />
           <!-- 轮末文件改动卡（turn-diff）：仅挂 message 项后（fold 项不挂），见 turnDiffCards 计算注释。
                数据未拉到 / 进行中回合 / 无 summary 时整体缺席（sending 下降沿防抖重拉后自然显形）。 -->
           <TurnFileChangesCard

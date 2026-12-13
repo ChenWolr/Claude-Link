@@ -5,12 +5,17 @@
 // 子 Agent（Agent/Task/Workflow/Skill，见 SUB_AGENT_TOOL_NAMES）行带「查看过程 →」锚点，点击定位右侧子Agent Tab。
 import { computed, ref, watch, nextTick, onBeforeUnmount, useId } from 'vue';
 import type { RenderableMessage } from '../../../shared/types/export-image';
+import type { BackgroundTaskOutcome } from '../../../shared/task-notification';
 import { isDiffContent, renderMarkdown } from '../../utils/markdown';
 import { synthesizeToolDiff } from '../../utils/tool-diff';
 import { getProcessKindMeta, summarizeToolUse } from '../../utils/process-kind';
 import { SUB_AGENT_TOOL_NAMES } from '../../../shared/process-kind';
 import { useSessionStore } from '../../stores/session-store';
 import { openToolDiffDialog } from '../../composables/useToolDiffDialog';
+// R1-P2-01（round-002 修复）：兜底耗时时钟源——computed 内裸 Date.now() 无响应式依赖永不重算
+//（无 tool_progress 推流时秒数永挂首值不跳动）。用 useNow：
+// bgRunning 期间每 100ms 跳动，兜底分支以 now.value 起算。
+import { useNow } from '../../composables/use-now';
 // p4（2026-11-04）：chip 单击打开文件预览抽屉（与 MessageBubble 文件链接同款薄壳入口）。
 import { useFilePreview } from '../../composables/useFilePreview';
 // P6-B（2026-11-21）：tool_result md 文件链接右键委托入口（左键零动作，右键菜单为唯一交互）。
@@ -23,6 +28,9 @@ const props = defineProps<{
   elapsedSeconds?: number;
   backgroundRunning?: boolean;
   exportMode?: boolean;
+  // A4（2026-12-05）：终态元数据（MessageList/ProcessGroup 从持久化 system:task_notification
+  // + live 任务卡聚合的 toolUseId → outcome 映射）——实时、冷加载、导出长图三态同源真实终态。
+  backgroundOutcome?: BackgroundTaskOutcome | null;
 }>();
 
 const store = useSessionStore();
@@ -49,6 +57,36 @@ const useParsed = computed<{ name?: string; input?: unknown } | null>(() => {
 
 const toolName = computed(() => useParsed.value?.name ?? '工具');
 const meta = computed(() => getProcessKindMeta(`tool:${toolName.value}`));
+
+// ── A4（2026-12-05）：后台子 Agent 工具行真实终态 ─────────────────────────
+// 防假绿勾兜底判定在 ProcessGroup（backgroundRunning 入参已融合 live 反查 + 异步回执命中），
+// 模板分支字面保持 C3-1 既有 6 分支（regression 链序钉零碰撞）。本组件只消费入参并渲染。
+const bgRunning = computed(() => props.backgroundRunning === true);
+// R1-P2-01：useNow 时钟源（bgRunning 期间保活跳动；失活即停，组件卸载自清）。
+const { now } = useNow(() => bgRunning.value);
+// 终态（持久化通知优先，live 终态卡兜底——冷加载/导出/刷新三态同源）。
+const bgOutcomeStatus = computed(() => props.backgroundOutcome?.status ?? null);
+// 运行中实时耗时：ProcessGroup 传 elapsedSeconds（tool_progress）优先；后台任务无 tool_progress
+// 流时按 use 消息 createdAt 起算的客户端跳动秒数兜底（与 TaskQueuePanel 同口径）。
+const bgElapsedSeconds = computed(() => {
+  if (typeof props.elapsedSeconds === 'number' && props.elapsedSeconds >= 0) return props.elapsedSeconds;
+  if (!bgRunning.value || !props.use) return null;
+  const created = new Date(props.use.createdAt).getTime();
+  if (!Number.isFinite(created)) return null;
+  return Math.max(0, (now.value - created) / 1000);
+});
+// 终态真实耗时（绝不回退 10ms 启动耗时）。
+const bgTerminalSeconds = computed(() => {
+  const ms = props.backgroundOutcome?.durationMs;
+  return typeof ms === 'number' && ms > 0 ? ms / 1000 : null;
+});
+const bgTerminalText = computed(() => {
+  if (!bgOutcomeStatus.value) return '';
+  const secs = bgTerminalSeconds.value;
+  const label = bgOutcomeStatus.value === 'completed' ? '✓ 已完成' : bgOutcomeStatus.value === 'stopped' ? '已停止' : '✗ 已失败';
+  return secs != null ? `${label} · ${secs.toFixed(1)}s` : label;
+});
+
 // 行内 mono 细节（对齐 openhanako extractToolDetail：read→文件名、bash→命令…）。
 const detail = computed(() => (props.use ? summarizeToolUse(props.use.content) : ''));
 // p3（2026-10-27）：生成文件工具家族——折叠态 basename 升级为可点击 chip。
@@ -98,6 +136,30 @@ const isSubAgent = computed(() => (SUB_AGENT_TOOL_NAMES as readonly string[]).in
 
 function focusSubAgent(): void {
   if (props.use?.toolUseId) store.focusSubAgent(props.use.toolUseId);
+}
+
+// ── P5（五项增强 2026-12-01）：前台工具「转后台」────────────────────────
+// D-04 四条件门控：running && !exportMode && use?.toolUseId && sessionStore.isToolUseBackgroundable
+// （后两条保证只对已收到 system/task_started(toolUseId) 且未终态的任务渲染；普通短工具不渲染）。
+// R1-P2-14（round-001）：第五条件 bridgePlatform == null——桥接只读会话严禁暴露「转后台」
+// 控制钮（CLAUDE.md 红线；后端 bridgeBindingList 纵深拦截之外的前端同源门）。
+const showBackgroundButton = computed(() =>
+  props.running === true
+  && props.exportMode !== true
+  && !!props.use?.toolUseId
+  && store.isToolUseBackgroundable(props.use.toolUseId)
+  && store.activeSession?.bridgePlatform == null,
+);
+// 显式带参调用（后端再过 backgroundableToolUseIds.has 双保险；严禁无参 backgroundTasks——T3）。
+async function backgroundThisTool(): Promise<void> {
+  const toolUseId = props.use?.toolUseId;
+  if (!toolUseId) return;
+  try {
+    const r = await window.claudeLink.backgroundRunningTask(store.activeSession?.id ?? '', toolUseId);
+    if (!r?.ok) store.fail(r?.message || '转后台失败或任务已结束');
+  } catch (e) {
+    store.fail(e instanceof Error ? e.message : '转后台失败或任务已结束');
+  }
 }
 
 // P6-B（2026-11-21）：tool_result md 文件链接右键委托——与 MessageBubble.onContentContextMenu
@@ -221,12 +283,35 @@ watch([expanded, jsonText], () => {
                不再假「运行中」，显示中止态（fail 语义色；对齐原型 toolRowHtml 已中断态）。
                use 在（有 tool_use）且 result 缺席即推得，无需新数据、零 IPC。 -->
           <span v-else-if="use && !result" class="tool-row__interrupt">✗ 已中断</span>
-          <span v-else-if="backgroundRunning" class="tool-row__bg">🔁后台</span>
+          <!-- A4（2026-12-05）：后台运行中——「🔁 后台运行中 + 实时耗时」（绝不因 10ms 异步
+               回执提前落 ✓；processGroup 传 backgroundRunning=true 或异步回执兜底判定）。
+               C3-4 钉升级面：class="tool-row__bg" 字面保留。 -->
+          <span v-else-if="backgroundRunning" class="tool-row__bg">🔁 后台运行中<span v-if="bgElapsedSeconds != null"> · ⏱{{ bgElapsedSeconds.toFixed(1) }}s</span></span>
+          <!-- A4：真实终态三分支（持久化通知优先）——位于 backgroundRunning 之后、result 默认
+               绿勾之前（C3-1 链序钉：新增分支不打乱既有 6 分支相对顺序）。已停止/已失败绝不
+               误显绿勾；已完成显真实耗时（非 10ms 启动耗时）。 -->
+          <span v-else-if="backgroundOutcome?.status === 'stopped'" class="tool-row__bg-stopped">{{ bgTerminalText }}</span>
+          <span v-else-if="backgroundOutcome?.status === 'failed'" class="tool-row__bg-failed">{{ bgTerminalText }}</span>
+          <span v-else-if="backgroundOutcome?.status === 'completed'" class="tool-row__bg-completed">{{ bgTerminalText }}</span>
           <span v-else-if="result && result.isError" class="tool-row__fail">✗</span>
           <span v-else-if="result" class="tool-row__done">✓</span>
         </span>
       </button>
       <button v-if="!exportMode && isSubAgent && use?.toolUseId" type="button" class="tool-row__anchor" @click="focusSubAgent">查看过程 →</button>
+    </div>
+    <!-- P5（五项增强 2026-12-01）：转后台独立容器——严守 regression-tests.ts:2919 契约钉
+         （.tool-row__controls 内恰 2 button），按钮放 controls 之外紧邻下方的 .tool-row__bg-bar。
+         D-04 门控：仅 running && !exportMode && use?.toolUseId && isToolUseBackgroundable
+         （已收到 system/task_started(toolUseId) 且未终态）时渲染——普通短工具不渲染。
+         B3（2026-12-10）：单任务停止钮已全界面收口（唯一归属右侧栏 TaskQueuePanel），
+         主对话工具行零停止钮；本容器显式带 !exportMode && 门（tdd-a4 A4-06b 结构性契约）。 -->
+    <div v-if="!exportMode && showBackgroundButton" class="tool-row__bg-bar">
+      <button
+        type="button"
+        class="tool-row__bg-btn"
+        title="将此前台任务转入后台继续执行，主会话立即恢复可交互"
+        @click.stop="backgroundThisTool"
+      >转后台</button>
     </div>
     <!-- p3（2026-10-27）：生成文件迷你菜单 + toast——tool-row 级（controls wrapper 外），
          不触 regression「控件 wrapper 内恰 2 button」钉；head 内 chip/▾ 是 span 非 button，HTML 合法。 -->
@@ -462,6 +547,29 @@ watch([expanded, jsonText], () => {
   text-decoration: underline;
 }
 
+/* P5：转后台独立容器（controls 外部紧邻下方；零碰撞 .tool-row__controls 恰 2 button 契约钉）。 */
+.tool-row__bg-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+
+.tool-row__bg-btn {
+  flex-shrink: 0;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 0.6875rem;
+  color: var(--color-info);
+  background: color-mix(in srgb, var(--color-info) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-info) 40%, transparent);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.tool-row__bg-btn:hover {
+  background: color-mix(in srgb, var(--color-info) 18%, transparent);
+}
+
 .tool-row__head:focus-visible,
 .tool-row__anchor:focus-visible {
   outline: 2px solid var(--color-accent-strong);
@@ -537,10 +645,34 @@ watch([expanded, jsonText], () => {
   font-variant-numeric: tabular-nums;
 }
 
-/* C：后台运行标注（后台 Bash 的 tool_result 已回但实际后台仍在跑，区别于 ✓）。 */
+/* C：后台运行标注（后台 Bash 的 tool_result 已回但实际后台仍在跑，区别于 ✓）。
+   A4：文案升级为「🔁 后台运行中 · ⏱Ns」（实时耗时随行）。 */
 .tool-row__bg {
   font-size: 0.6875rem;
   color: var(--color-accent-strong);
+}
+
+/* A4：后台真实终态三分支（已完成/已停止/已失败 + 真实耗时）——success/neutral/fail 语义
+   token（零硬编码色），与 TaskQueuePanel 终态徽章色系对齐。 */
+.tool-row__bg-completed {
+  font-size: 0.6875rem;
+  color: var(--color-success-strong);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.tool-row__bg-stopped {
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.tool-row__bg-failed {
+  font-size: 0.6875rem;
+  color: var(--color-fail-strong);
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 /* 展开态：左侧细引导线，缩进显示入参/结果。 */

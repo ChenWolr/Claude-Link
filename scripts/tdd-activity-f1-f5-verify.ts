@@ -733,11 +733,12 @@ check('F3-06 保全：TaskItem 无本地进度镜像（进度数据不落组件�
 // 既有钉同步（附 A-1）：tdd-subagent-verify.ts「未完成组不误显示已完成」二态字面钉 → 三态等价断言。
 // 头部行紧凑化（impl §4.2-3 padding 10px12px→8px10px）属目检兜底域（附 C-2），不设机器钉。
 
-// 定位工具：子 Agent 组卡区段（v-for g in subAgentGroups 起 → 后台卡 v-for 为界）。
+// 定位工具：子 Agent 组卡区段（B5 最小同步：当前区 v-for g in currentSubAgentGroups 起 →
+// 后台任务区 v-for t in currentBgTasks 为界；历史抽屉同构紧随其后）。
 function subAgentCardRegion(): string {
-  const start = taskQueue.indexOf('v-for="g in subAgentGroups"');
+  const start = taskQueue.indexOf('v-for="g in currentSubAgentGroups"');
   assert.ok(start > -1, 'TaskQueuePanel 缺子 Agent 组卡 v-for 区段');
-  const end = taskQueue.indexOf('v-for="t in backgroundTaskList"', start);
+  const end = taskQueue.indexOf('v-for="t in currentBgTasks"', start);
   assert.ok(end > start, '组卡区段截取失败（后台卡锚点缺失）');
   return taskQueue.slice(start, end);
 }
@@ -775,8 +776,12 @@ check('F4-02 结构钉：三态文案逐字（进行中/已完成/未完成）+ 
   const fnSrc = extractBracedFn(taskQueue, 'function subAgentStatusText');
   assert.ok(/if\s*\(g\.running\)\s*return\s*'进行中';/.test(fnSrc), '缺 running→「进行中」分支（三态退二态）');
   assert.ok(fnSrc.includes("g.completed ? '已完成' : '未完成'"), '缺 completed 二分文案字面（既有钉字面）');
-  // 徽章挂载点：状态 span 改绑三态类映射。
-  assert.ok(taskQueue.includes(':class="subAgentStatusClass(g)"'), '状态徽章未绑三态类映射 subAgentStatusClass(g)');
+  // 徽章挂载点：状态 span 现绑六态映射 subAgentTaskStatusClass(g)（当前区+历史抽屉），
+  // 兼容旧三态形态 subAgentStatusClass(g)——两条任一命中即过（防形态漂移误红）。
+  // 回路外既有形态漂移：产品演进为六态映射后旧精确形态归零，结构钉不得再钉死单一形态。
+  assert.ok(taskQueue.includes(':class="subAgentTaskStatusClass(g)"') || taskQueue.includes(':class="subAgentStatusClass(g)"'), '状态徽章未绑三态/六态类映射');
+  // 防倒退：六态映射内保留三态回退分支（TaskQueuePanel.vue L248 return subAgentStatusClass(g);）。
+  assert.ok(taskQueue.includes('return subAgentStatusClass(g);'), '六态映射缺三态回退分支（return subAgentStatusClass(g);）');
   // 三态类定义齐全（--running 既有 + --done/--incomplete 新增）。
   for (const cls of ['subagent-group__status--running', 'subagent-group__status--done', 'subagent-group__status--incomplete']) {
     assert.ok(taskQueue.includes(`.${cls}`), `缺徽章三态样式类 .${cls}`);
@@ -796,14 +801,17 @@ check('F4-02 行为组：running→--running、completed→--done、未完成→
 });
 check('F4-02 三点动画随 running 分支渲染（非 running 态无 dots）', () => {
   const region = subAgentCardRegion();
-  assert.ok(region.includes('v-if="g.running" class="subagent-running-dots"'), '组卡三点动画未挂 running 分支（非 running 态将误出 dots）');
+  // B5 最小同步（IR2-P3-07）：三点动画 v-if 由裸 g.running 改 isSubAgentVisiblyRunning(g) 单源口径
+  //（驻留运行期 sending=false 时动画不停走）；语义更严格：非可见运行态仍无 dots。
+  assert.ok(region.includes('v-if="isSubAgentVisiblyRunning(g)" class="subagent-running-dots"'), '组卡三点动画未挂可见运行分支（非运行态将误出 dots）');
 });
 
 console.log('\n=== F4-03：⏱ 计时+三点+› 旋转箭头保全（附 B 保全，转写即绿属预期——防倒退钉） ===');
 check('F4-03 保全：⏱ 计时接线组卡头一处（body 不重复）；三点动画类+keyframes+reduced-motion 保持；› 箭头 open 态旋转保持', () => {
-  // 耗时文本唯一出处：组卡头一处绑定（定义外的绑定数=1；A-2「只保留一处」行为锚）。
+  // 耗时文本唯一出处：B5 最小同步（§4.1 #6 L805-806）——当前区组卡头 + 历史抽屉组卡头各一处绑定，
+  // body 内仍零重复（2 = 两个区各一）。
   const durRefs = taskQueue.split('subAgentDurationText(g)').length - 1;
-  assert.equal(durRefs, 1, `耗时文本绑定应仅组卡头一处，实为 ${durRefs} 处（body 重复）`);
+  assert.equal(durRefs, 2, `耗时文本绑定应为当前区 + 历史抽屉各一处，实为 ${durRefs} 处（body 重复或漏绑定）`);
   assert.ok(taskQueue.includes('>⏱{{ subAgentDurationText(g) }}</span>'), '⏱ 计时文本绑定形态丢失');
   // 三点动画：类样式 + keyframes + reduced-motion 全在位。
   assert.ok(taskQueue.includes('.subagent-running-dots span'), '三点动画样式丢失');
@@ -1077,13 +1085,13 @@ check('F5-07 taskIcon 三类分支 + bgStatusText 四态逐字 + agent/bash/moni
   for (const t of ["case 'completed': return '已完成'", "case 'failed': return '失败'", "case 'stopped': return '已停止'", "default: return '运行中'"]) {
     assert.ok(status.includes(t), `bgStatusText 四态文案丢字：${t}`);
   }
-  // agent 类内嵌组体 + 组未到兜底（prompt/usage/summary）。
-  const bgIdx = taskQueue.indexOf('v-if="isAgentTask(t)"');
-  assert.ok(bgIdx > -1, '后台卡 agent 类分流丢失');
-  const bgBlock = taskQueue.slice(bgIdx, taskQueue.indexOf('<!-- bash / monitor', bgIdx));
-  assert.ok(bgBlock.includes('focusBgGroup(g.parentAgentId)'), 'agent 卡「在子Agent 页签查看」联动丢失');
-  assert.ok(bgBlock.includes('bgGroupOf(t)'), 'agent 卡组关联丢失');
-  assert.ok(bgBlock.includes('bgPromptText(t)'), 'agent 卡 prompt 兜底丢失');
+  // 非 Agent 后台卡完整度（B5 最小同步 §4.1 #6 L1081-1086）：§ 后台任务 只渲染非 Agent 卡——
+  // agent 重复块已删（由 § 子Agent 独占），改为核验非 Agent 卡体渲染面与分区数据源。
+  assert.ok(!taskQueue.includes('v-if="isAgentTask(t)"'), '§ 后台任务 仍残留 agent 类重复渲染块（IR2-P1-02 双区重复）');
+  assert.ok(!/function bgGroupOf\b/.test(taskQueue), 'bgGroupOf 函数残留（agent 重复块未清）');
+  assert.ok(!/function focusBgGroup\b/.test(taskQueue), 'focusBgGroup 函数残留（agent 重复块未清）');
+  assert.ok(taskQueue.includes('v-for="t in currentBgTasks"'), '§ 后台任务 缺非 Agent 分区渲染（currentBgTasks）');
+  assert.ok(taskQueue.includes('v-if="t.progressDescription" class="bg-task__row bg-task__progress"'), '后台卡缺 progressDescription 当前步骤行（F-P2-01#4）');
   // bash/monitor 类：最近工具/usage/时间线/查看输出。
   const bmIdx = taskQueue.indexOf('最近工具：{{ t.lastToolName }}');
   assert.ok(bmIdx > -1, 'bash/monitor 类最近工具行丢失');
