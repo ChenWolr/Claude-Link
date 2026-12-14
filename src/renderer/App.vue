@@ -7,6 +7,8 @@ import DiffDialog from './components/changes/DiffDialog.vue';
 import ToolDiffDialog from './components/chat/ToolDiffDialog.vue';
 import UpdateDialog from './components/layout/UpdateDialog.vue';
 import FilePickerDialog from './components/common/FilePickerDialog.vue';
+import FilePreviewDrawer from './components/preview/FilePreviewDrawer.vue';
+import FileLinkMenu from './components/common/FileLinkMenu.vue';
 import { useConfigStore, lastSaveFailed } from './stores/config-store';
 import { useSessionStore } from './stores/session-store';
 import { useProviderStore } from './stores/provider-store';
@@ -15,6 +17,7 @@ import { useUpdateStore } from './stores/update-store';
 import { useChat } from './composables/use-chat';
 import { useCommandStore } from './stores/command-store';
 import { useTaskStore } from './stores/task-store';
+import { useTranslationStore } from './stores/translation-store';
 import { THEME_PALETTES, FONT_SCALE_SIZES } from '../shared/constants';
 import { BUILD_REV } from '../shared/build-info';
 import { applyThemePalette, applyFontScale } from './utils/apply-theme';
@@ -26,6 +29,7 @@ const exportImageStore = useExportImageStore();
 const commandStore = useCommandStore();
 const taskStore = useTaskStore();
 const updateStore = useUpdateStore();
+const translationStore = useTranslationStore();
 const { startListening, stopListening } = useChat();
 let stopExportProgress: (() => void) | null = null;
 let stopExportTargetRequest: (() => void) | null = null;
@@ -35,6 +39,7 @@ let stopQueueEvents: (() => void) | null = null;
 let stopBridgeSessionsUpserted: (() => void) | null = null;
 let stopSessionsChanged: (() => void) | null = null;
 let stopWorkspacesChanged: (() => void) | null = null;
+let stopTranslationEvents: (() => void) | null = null;
 
 // B（2026-10-30）：网页版渲染产物滞后可见化。web-bridge 收到的主进程 welcome buildRev 与渲染
 // bundle 的 BUILD_REV 不一致 ⟺ 网页版在吃上次构建产物（dev 未重建 / 主进程与产物错代）。
@@ -63,6 +68,31 @@ const showRevWarn = computed(() => isWebRuntime && welcomedRev.value !== '' && w
 function dismissRevWarn(): void {
   revWarnDismissed.value = true;
   try { localStorage.setItem(REV_WARN_DISMISS_KEY, revPair.value); } catch { /* 隐私模式：仅本次生效 */ }
+}
+
+// D2（八问题批次）：网页产物新鲜度 dev 横幅。主进程 !app.isPackaged 经 welcome 帧 devMode 字段
+// 下发（web-bridge welcomedDevModeRef 捕获）——渲染层无既有通道可读 isPackaged，welcome 帧是
+// 唯一零新通道搭载面。dev 态常驻提示（可关闭、按会话记忆 sessionStorage 不重复弹——与 rev warn
+// 的「按 rev 对 localStorage 记忆」刻意区分：dev 横条每次开发会话都应可见）；生产模式
+// （devMode=false/旧主进程缺省）恒不渲染；与 rev 比对横条可并存（各自 v-if 独立，纵向堆叠）。
+const DEV_WARN_KEY = 'clWebDevModeWarnDismissed';
+const devWarnDismissed = ref(false);
+// holder 形态与 rev warn 同款（shallowRef 包对象避免 Ref 展开；null→动态 import .then 完成，
+// catch 置 null 降级安全——横条不渲染）。
+const devModeHolder = shallowRef<{ dev: Ref<boolean> } | null>(null);
+if (isWebRuntime) {
+  void import('./web/web-bridge')
+    .then((mod) => { devModeHolder.value = { dev: mod.welcomedDevModeRef }; })
+    .catch(() => { devModeHolder.value = null; });
+}
+const devModeActive = computed(() => devModeHolder.value?.dev.value === true);
+function readDevDismissed(): boolean {
+  try { return sessionStorage.getItem(DEV_WARN_KEY) === '1'; } catch { return false; }
+}
+const showDevModeWarn = computed(() => isWebRuntime && devModeActive.value && !devWarnDismissed.value && !readDevDismissed());
+function dismissDevModeWarn(): void {
+  devWarnDismissed.value = true;
+  try { sessionStorage.setItem(DEV_WARN_KEY, '1'); } catch { /* 隐私模式：仅本次生效 */ }
 }
 
 // Electron 经典坑：渲染窗口对 OS 文件拖入的默认动作是导航到 file:///（窗口被替换/白屏）。
@@ -131,6 +161,24 @@ watch(() => providerStore.error, (err) => {
   providerErrorToastTimer = setTimeout(() => { providerErrorToastVisible.value = false; }, SESSION_ERROR_TOAST_MS);
 });
 
+// I10（2026-11-08 ui-completion 轮）：三层 toast 手动关闭入口——× 点击置 visible=false 并
+// 显式清各自 timer（防「已手动关但旧 timer 到点又写 visible」的竞态残留）。三层各自独立
+//（visible/timer/dismiss 各一套，多条堆叠互不影响）；既有三组 watch 零改动：手动关后同源
+// 再次失败（errorSeq 变化 / false→true 边沿）会重新弹，逻辑自洽；自然到期路径不变
+//（timer 回调只置 visible=false）。
+function dismissSaveFailedToast(): void {
+  saveFailedToastVisible.value = false;
+  if (saveFailedToastTimer) { clearTimeout(saveFailedToastTimer); saveFailedToastTimer = null; }
+}
+function dismissSessionErrorToast(): void {
+  sessionErrorToastVisible.value = false;
+  if (sessionErrorToastTimer) { clearTimeout(sessionErrorToastTimer); sessionErrorToastTimer = null; }
+}
+function dismissProviderErrorToast(): void {
+  providerErrorToastVisible.value = false;
+  if (providerErrorToastTimer) { clearTimeout(providerErrorToastTimer); providerErrorToastTimer = null; }
+}
+
 onMounted(async () => {
   document.addEventListener('dragover', suppressDragNavigation);
   document.addEventListener('drop', suppressDragNavigation);
@@ -162,9 +210,10 @@ onMounted(async () => {
   // 避免 command-store ↔ session-store 的 store 间依赖；skillOverrides 亦由调用方传入，避免
   // command-store ↔ config-store 依赖）。不经 isSessionActive 守卫，暂态也能收到。
   // Skill 管理：globalSnapshot 存引擎全局探测的未过滤快照，供配置页「Skill 管理」页消费。
+  // P2a（2026-11-27 计划 §2.3）：改经 applyGlobalBroadcast 统一消费——后台重探失败的 error/degraded
+  // 空广播不再直接覆写 globalSnapshot（会把已有 ready 列表清空），且仅 ready|empty 才回填活跃会话。
   stopGlobalCommandChanges = window.claudeLink.onGlobalCommandsChanged((payload) => {
-    commandStore.globalSnapshot = payload.snapshot;
-    commandStore.applyGlobalFallback(payload.snapshot, sessionStore.activeSession, configStore.config.skillOverrides);
+    commandStore.applyGlobalBroadcast(payload.snapshot, sessionStore.activeSession, configStore.config.skillOverrides);
   });
   // 冷启动补拉（2026-09-15）：COMMANDS_GLOBAL_CHANGED 为一次性推送，早于本订阅注册即永久丢失；
   // 订阅就绪后主动拉一次全局兜底快照，覆盖「用户从不进 Skill 页」的全路由场景（暂态会话兜底
@@ -174,6 +223,9 @@ onMounted(async () => {
   // markRunning / markStopped（中断收口）/ user_message_created（队列任务消息入列）等
   // 带副作用的队列事件仍须被处理——后台队列执行不因切页丢事件。
   stopQueueEvents = window.claudeLink.onQueueEvent((payload) => taskStore.handleQueueEvent(payload));
+  // P5（2026-11-19 UI 五点批次）：翻译推送全局订阅（TRANSLATION_EVENT，与 chat:event/queue 同
+  // 模式——ChatPage 卸载/后台会话不丢事件；store.handleEvent 无脑收录，UI 按 target 挂载点过滤）。
+  stopTranslationEvents = window.claudeLink.onTranslationEvent((p) => translationStore.handleEvent(p));
   // A3（D01-F2/D12-F4）：桥接运行期自动建会话信号全局注册——store 内 500ms 去抖重拉列表，
   // 新桥接会话 ≤1s 进侧栏；完成通知点击在列表刷新后可命中会话。
   stopBridgeSessionsUpserted = window.claudeLink.onBridgeSessionsUpserted((payload) => {
@@ -204,6 +256,7 @@ onBeforeUnmount(() => {
   if (stopBridgeSessionsUpserted) stopBridgeSessionsUpserted();
   if (stopSessionsChanged) stopSessionsChanged();
   if (stopWorkspacesChanged) stopWorkspacesChanged();
+  if (stopTranslationEvents) stopTranslationEvents();
   if (saveFailedToastTimer) clearTimeout(saveFailedToastTimer);
   if (sessionErrorToastTimer) clearTimeout(sessionErrorToastTimer);
   if (providerErrorToastTimer) clearTimeout(providerErrorToastTimer);
@@ -216,6 +269,11 @@ onBeforeUnmount(() => {
       <span class="web-rev-warn__text">⚠ 网页版渲染产物（rev {{ welcomedRev }}）与主进程（rev {{ BUILD_REV }}）不一致——开发模式请重新 <code>npm run build</code>；正式使用请更新应用</span>
       <button class="web-rev-warn__close" type="button" aria-label="关闭提示" @click="dismissRevWarn">✕</button>
     </div>
+    <!-- D2：dev 横幅（生产模式/桌面恒不渲染；与 rev 比对横条可并存，纵向堆叠） -->
+    <div v-if="showDevModeWarn" class="web-rev-warn web-rev-warn--dev" role="status">
+      <span class="web-rev-warn__text">开发模式：网页产物可能落后于桌面热更新代码，重启 <code>npm run dev</code> 后再验证网页端</span>
+      <button class="web-rev-warn__close" type="button" aria-label="关闭提示" @click="dismissDevModeWarn">✕</button>
+    </div>
     <router-view />
     <InteractionPrompt />
     <ImageLightbox />
@@ -223,25 +281,60 @@ onBeforeUnmount(() => {
     <ToolDiffDialog />
     <UpdateDialog />
     <FilePickerDialog />
-    <div v-if="saveFailedToastVisible" class="global-toast global-toast--error">设置保存失败，部分修改可能未保存</div>
-    <div v-if="sessionErrorToastVisible" class="global-toast global-toast--error global-toast--stacked">{{ sessionErrorToastText }}</div>
-    <div v-if="providerErrorToastVisible" class="global-toast global-toast--error global-toast--stacked-3">{{ providerErrorToastText }}</div>
+    <FilePreviewDrawer />
+    <!-- P6-B（2026-11-21）：md-file-link 右键上下文菜单全局单例（与预览抽屉并列；七处委托组件弹） -->
+    <FileLinkMenu />
+    <div v-if="saveFailedToastVisible" class="global-toast global-toast--error">
+      <svg class="global-toast__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+      <span class="global-toast__text">设置保存失败，部分修改可能未保存</span>
+      <button class="global-toast__close" type="button" aria-label="关闭提示" @click="dismissSaveFailedToast">×</button>
+    </div>
+    <div v-if="sessionErrorToastVisible" class="global-toast global-toast--error global-toast--stacked">
+      <svg class="global-toast__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+      <span class="global-toast__text">{{ sessionErrorToastText }}</span>
+      <button class="global-toast__close" type="button" aria-label="关闭提示" @click="dismissSessionErrorToast">×</button>
+    </div>
+    <div v-if="providerErrorToastVisible" class="global-toast global-toast--error global-toast--stacked-3">
+      <svg class="global-toast__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+      <span class="global-toast__text">{{ providerErrorToastText }}</span>
+      <button class="global-toast__close" type="button" aria-label="关闭提示" @click="dismissProviderErrorToast">×</button>
+    </div>
   </AppLayout>
 </template>
 
 <style scoped>
-/* H1：全局保存失败 toast——固定顶部居中，盖在所有路由内容之上（App.vue 无其它全局浮层样式）。 */
+/* H1：全局保存失败 toast——固定顶部居中，盖在所有路由内容之上（App.vue 无其它全局浮层样式）。
+   I10：改 flex 容器承载 error 图标 + 文本 + × 关闭钮三子元素；既有定位/层叠/z-index 不变。 */
 .global-toast {
   position: fixed;
   top: 1rem;
   left: 50%;
   transform: translateX(-50%);
   z-index: 3000;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   border-radius: var(--radius-md);
   padding: 0.625rem 0.875rem;
   font-size: 0.8125rem;
   box-shadow: var(--ring-light), var(--elevation-2);
 }
+
+/* I10：alert-circle 内联 SVG 图标（stroke=currentColor 继承 --color-fail-strong 错误色）。 */
+.global-toast__icon { width: 15px; height: 15px; flex: none; }
+.global-toast__text { flex: 1; min-width: 0; }
+.global-toast__close {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 0.875rem;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.global-toast__close:hover { background: color-mix(in srgb, var(--color-text) 10%, transparent); }
 
 .global-toast--error {
   border: 1px solid var(--color-fail-strong);
@@ -287,4 +380,10 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-sm);
 }
 .web-rev-warn__close:hover { color: var(--color-text); background: color-mix(in srgb, var(--color-text) 8%, transparent); }
+/* D2：dev 横幅变体——中性描边（border-strong + panel 底），不抢 rev warn 的 warn 色语义；
+   其余形态（布局/字号/关闭钮）复用 .web-rev-warn 全套。 */
+.web-rev-warn--dev {
+  border-color: var(--color-border-strong);
+  background: var(--color-panel);
+}
 </style>

@@ -82,7 +82,8 @@ check('⑥ schedulePostTurnProbe 调用点全枚举：每处都携带 compactedJ
     }
     idx += 1;
   }
-  assert.equal(calls.length, 5, `调用点应为 5 处（result/出口②/出口⑤/出口④/killProcess），实际 ${calls.length}`);
+  // P5（2026-12-01 五项增强）：armAfterBackgroundIdle 驻留收口新增第 6 处（compactedJustNow 已携带）。
+  assert.equal(calls.length, 6, `调用点应为 6 处（result/出口②/出口⑤/出口④/killProcess/armAfterBackgroundIdle），实际 ${calls.length}`);
   for (const c of calls) {
     assert.ok(c.includes('compactedJustNow'), `存在裸调（无 compactedJustNow）：${c.slice(0, 160)}`);
   }

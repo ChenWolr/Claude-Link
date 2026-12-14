@@ -122,10 +122,72 @@ check("turn_ended 事件字面全文件恰好 2 处（emitTurnEnded 的权威/�
   `全文件 ${countOccurrences(sdkBackend, "type: 'turn_ended'")} / 段内 ${countOccurrences(emitTurnEndedSeg, "type: 'turn_ended'")}`);
 // 终态① result：forwardEvent 的 result 钩子段内发射。
 check('result 终态：forwardEvent 段内 result 钩子仍存在', forwardEventSeg.includes("event.type === 'result'"));
-check('result 终态：forwardEvent 段内 emitTurnEnded(sessionId, outcome, …) 发射',
-  forwardEventSeg.includes('emitTurnEnded(sessionId, outcome,'));
-check('result 终态：emitTurnEnded 序在 result 判定之后',
-  forwardEventSeg.indexOf("event.type === 'result'") < forwardEventSeg.indexOf('emitTurnEnded(sessionId, outcome,'));
+// FG-R4-4（P2-3 J4 锚收紧）：result 终态断言改为「同一 result 判定块内真实 CallExpression
+// 确切五参」。旧锚仅查首两参 + backgroundResiding 字面，镜像把第四参改 undefined、第三参改
+// 裸 queryInstance 时仍 138/0 全绿（漏检时长/代际回退回归，review-input-rereview3.md:32-38）。
+// 新锚：①花括号配对截取权威 result 判定块（块外调用一律红）；②行首缩进后紧接 emitTurnEnded(
+// 的真实调用（注释行 // 排除）；③括号配对取完整调用体、顶层逗号切确切五参、归一化空白（兼容
+// 换行/类型断言）；④逐参固定代际回退 / duration_ms / backgroundResiding === true；⑤同块保留
+// noteTurnOutcome 先后次序。
+const RESULT_JUDGE_ANCHOR = "if (event.type === 'result' && !resultGenerationStale) {";
+function braceBlockSrc(src: string, anchor: string): string {
+  const start = src.indexOf(anchor);
+  if (start < 0) return '';
+  const open = src.indexOf('{', start);
+  if (open < 0) return '';
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') { depth--; if (depth === 0) return src.slice(open, i + 1); }
+  }
+  return '';
+}
+function realEmitCallSrc(block: string): { args: string[]; index: number } | null {
+  const re = /(?:^|\n)[ \t]*emitTurnEnded\(/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(block)) !== null) {
+    const open = m.index + m[0].length - 1;
+    let depth = 0, close = -1;
+    for (let i = open; i < block.length; i++) {
+      if (block[i] === '(') depth++;
+      else if (block[i] === ')') { depth--; if (depth === 0) { close = i; break; } }
+    }
+    if (close < 0) return null;
+    const inner = block.slice(open + 1, close);
+    const args: string[] = [];
+    let d = 0, last = 0;
+    for (let i = 0; i < inner.length; i++) {
+      const c = inner[i];
+      if (c === '(' || c === '{' || c === '[') d++;
+      else if (c === ')' || c === '}' || c === ']') d--;
+      else if (c === ',' && d === 0) { args.push(inner.slice(last, i)); last = i + 1; }
+    }
+    const tail = inner.slice(last).trim();
+    if (tail) args.push(tail);
+    return { args: args.map((a) => a.replace(/\s+/g, ' ').trim()), index: m.index };
+  }
+  return null;
+}
+const RESULT_EMIT_EXPECTED = [
+  'sessionId',
+  'outcome',
+  'queryInstance ?? entries.get(sessionId)?.queryInstance',
+  '(event as { duration_ms?: number }).duration_ms',
+  '(event as { backgroundResiding?: boolean }).backgroundResiding === true',
+];
+const resultJudgeBlock = braceBlockSrc(forwardEventSeg, RESULT_JUDGE_ANCHOR);
+const resultEmitCall = resultJudgeBlock ? realEmitCallSrc(resultJudgeBlock) : null;
+check('result 终态：同一 result 块内 emitTurnEnded 真实五参 CallExpression（代际回退/duration_ms/backgroundResiding 逐参固定，非注释）',
+  resultJudgeBlock !== '' &&
+  resultEmitCall !== null &&
+  resultEmitCall.args.length === 5 &&
+  resultEmitCall.args.every((a, i) => a === RESULT_EMIT_EXPECTED[i]),
+  resultEmitCall ? `命中 ${resultEmitCall.args.length} 参 ${JSON.stringify(resultEmitCall.args)}` : '块内真实调用锚缺失');
+check('result 终态：noteTurnOutcome 与 emitTurnEnded 同一 result 块内且次序不变',
+  resultJudgeBlock !== '' && resultEmitCall !== null &&
+  resultJudgeBlock.indexOf('noteTurnOutcome(sessionId, outcome, mainWindow);') !== -1 &&
+  resultJudgeBlock.indexOf('noteTurnOutcome(sessionId, outcome, mainWindow);') < resultEmitCall.index,
+  resultEmitCall ? `发射 ${resultEmitCall.index}` : '发射锚缺失');
 // 终态② killProcess 合成 aborted。
 const abortedLine = "forwardEvent(sessionId, mainWindow, { type: 'aborted', message: '已中断' });";
 check('killProcess 段内合成 aborted 原样存在', killProcessSeg.includes(abortedLine));
@@ -157,36 +219,58 @@ check('markSessionDeleted 段内 clearSession(sessionId) 收口', markDeletedSeg
 console.log('=== 3) turn_started 起点：CHAT_SEND(user) + popExecute(queue) ===');
 check('sdk-backend 导出 getCurrentQueryInstance（代际查询口）', /export function getCurrentQueryInstance\(/.test(sdkBackend));
 check('ipc-handlers.ts 内 noteTurnStarted 调用', handlers.includes('noteTurnStarted('));
-check("ipc-handlers.ts 内 turn_started 发射恰好 1 处",
-  countOccurrences(handlers, "type: 'turn_started'") === 1,
+check("ipc-handlers.ts 内 turn_started 发射恰好 3 处（CHAT_SEND 常规路径 + P5 驻留复用路径 + P7 编辑重发新回合，2026-12-01 同步 2→3）",
+  countOccurrences(handlers, "type: 'turn_started'") === 3,
   `实际 ${countOccurrences(handlers, "type: 'turn_started'")}`);
 check("ipc-handlers.ts turnKind: 'user'", handlers.includes("turnKind: 'user'"));
-check('ipc-handlers.ts turn_started 序在 spawnForChat 成功之后',
-  handlers.indexOf('spawnForChat(sessionId, mainWindow') !== -1 &&
-  handlers.indexOf('spawnForChat(sessionId, mainWindow') < handlers.indexOf("type: 'turn_started'"));
+// P5 最小同步：驻留复用块先于常规 spawnForChat 块（同一 handler 内），首发射点不再晚于
+// spawnForChat 全文件首现——顺序断言改按 CHAT_SEND 常规 spawn 块局部锚（spawnForChat 首现 →
+// 其后首个 turn_started）。
+check('ipc-handlers.ts turn_started 序在 spawnForChat 成功之后（常规 spawn 块局部锚）',
+  (() => {
+    const spawnIdx = handlers.indexOf('spawnForChat(sessionId, mainWindow');
+    if (spawnIdx === -1) return false;
+    const after = handlers.indexOf("type: 'turn_started'", spawnIdx);
+    return after > -1 && after - spawnIdx < 3000;
+  })());
+check('P5：驻留复用路径 turn_started 序在 beginUserTurn（插话顶掉倒计时）同段（驻留复用块内发射）',
+  handlers.includes('beginResidingTurn(sessionId)') &&
+  handlers.indexOf('beginResidingTurn(sessionId)') < handlers.lastIndexOf("type: 'turn_started'"));
 check('task-queue-engine.ts 内 noteTurnStarted 调用', taskQueue.includes('noteTurnStarted('));
-check("task-queue-engine.ts 内 turn_started 发射恰好 1 处",
-  countOccurrences(taskQueue, "type: 'turn_started'") === 1,
+check("task-queue-engine.ts 内 turn_started 发射恰好 2 处（常规出队 + R1-P1-06 驻留复用兼容路径，2026-12-03 同步 1→2）",
+  countOccurrences(taskQueue, "type: 'turn_started'") === 2,
   `实际 ${countOccurrences(taskQueue, "type: 'turn_started'")}`);
 check("task-queue-engine.ts turnKind: 'queue'", taskQueue.includes("turnKind: 'queue'"));
-check('task-queue-engine.ts turn_started 序在 spawnForTask 成功之后',
+// R1-P1-06（round-001）：popExecute 驻留复用路径在 spawnForTask 之前新增第二发射点（push 成功
+// 受理即发射）——顺序断言改双锚：驻留复用发射在 beginResidingTurn 之后；常规出队发射（末次）
+// 仍在 spawnForTask 成功之后。
+check('task-queue-engine.ts 常规出队 turn_started 序在 spawnForTask 成功之后（末次发射锚，驻留复用第二发射点同步）',
   taskQueue.indexOf('spawnForTask(task.id') !== -1 &&
-  taskQueue.indexOf('spawnForTask(task.id') < taskQueue.indexOf("type: 'turn_started'"));
+  taskQueue.indexOf('spawnForTask(task.id') < taskQueue.lastIndexOf("type: 'turn_started'"));
+check('task-queue-engine.ts 驻留复用 turn_started 序在 beginResidingTurn 之后（R1-P1-06 复用受理同形发射）',
+  taskQueue.indexOf('beginResidingTurn(sessionId)') !== -1 &&
+  taskQueue.indexOf('beginResidingTurn(sessionId)') < taskQueue.indexOf("type: 'turn_started'"));
 // P1-G5（2026-10-24 网页运行态同步）：桥接回合进投影体系——sdk-backend 新增导出
 // noteTurnStartedAndEmit（bridge/init.ts 接线为 dispatcher beginTurnProjection），
 // sdk-backend 内 turn_started 发射点由 1（R3 重发）增为 2（重发 + 桥接）。
-check("sdk-backend 内 turn_started 发射恰好 2 处（R3 重发 + G5 桥接 noteTurnStartedAndEmit）",
-  countOccurrences(sdkBackend, "type: 'turn_started'") === 2,
+check("sdk-backend 内 turn_started 发射恰好 3 处（R3 重发 + G5 桥接 noteTurnStartedAndEmit + P5 驻留唤醒续跑）",
+  countOccurrences(sdkBackend, "type: 'turn_started'") === 3,
   `实际 ${countOccurrences(sdkBackend, "type: 'turn_started'")}`);
 // A2（P3 收尾批）：noteTurnStarted 对 generation<0（getCurrentQueryInstance 取不到
-// queryInstance 的兜底值）不登记投影——早退 null、不建 Map 项；三发射点 turn_started
-// 照发，startedAt 以发射点 Date.now() 兜底（防 -1 代不可终态僵尸投影）。
+// queryInstance 的兜底值）不登记投影——早退 null、不建 Map 项——防不可终态的 -1 代僵尸投影
+// 污染 getRunningOverview；三发射点 turn_started 照发，startedAt 以发射点 Date.now() 兜底。
 check('A2：noteTurnStarted 返回类型 number | null 且 generation<0 早退（不登记投影）',
   /export function noteTurnStarted\(sessionId: string, generation: number\): number \| null \{[\s\S]*?if \(generation < 0\) return null;/.test(turnProjection));
-check('A2：三发射点 startedAt 以 turnStartedAt ?? Date.now() 兜底（投影未登记时 turn_started 照发）',
-  countOccurrences(handlers, 'startedAt: turnStartedAt ?? Date.now(),') === 1 &&
-  countOccurrences(taskQueue, 'startedAt: turnStartedAt ?? Date.now(),') === 1 &&
-  countOccurrences(sdkBackend, 'startedAt: turnStartedAt ?? Date.now(),') === 1);
+check('A2：发射点 startedAt 以 turnStartedAt ?? Date.now() 兜底（投影未登记时 turn_started 照发）',
+  countOccurrences(handlers, 'startedAt: turnStartedAt ?? Date.now(),') === 3 && // P7 编辑重发 + P5 驻留复用（R1-P3-05 改接权威起点，2026-12-03 同步 2→3）
+  countOccurrences(taskQueue, 'startedAt: turnStartedAt ?? Date.now(),') === 2 && // R1-P1-06 驻留复用第二发射点同形（2026-12-03 同步 1→2）
+  countOccurrences(sdkBackend, 'startedAt: turnStartedAt ?? Date.now(),') === 2);
+// P5/R1-P3-05（round-001）：驻留复用（ipc-handlers CHAT_SEND / task-queue-engine popExecute）
+// 发射点已统一改接 noteTurnStarted 权威 startedAt（turnStartedAt ?? Date.now() 兜底）——
+// 零「直接 Date.now()」发射残留（ipc-handlers / task-queue-engine 全文件 0 处）。
+check('P5/R1-P3-05：发射点 startedAt 零裸 Date.now() 兜底（驻留复用已改接权威 turnStartedAt）',
+  countOccurrences(handlers, 'startedAt: Date.now(),') === 0 &&
+  countOccurrences(taskQueue, 'startedAt: Date.now(),') === 0);
 
 // ── §4 cli.ts 两伴生事件类型 ──────────────────────────────────────────
 console.log('=== 4) cli.ts：CliTurnStartedEvent / CliTurnEndedEvent 入联合 ===');
@@ -304,10 +388,19 @@ check('topic-analyzer 从 ./push-bus 导入 pushToMainWindow（失败由总线�
   topicAnalyzer.includes("from './push-bus'"));
 
 // P5 恢复接线：web-bridge realign 段 + ChatPage onMounted 段各含两调用。
+// R3-P1-02（round-003 F3 抽薄 + F4 同步）：realign 对账体抽为导出薄函数
+// reconcileRunningOverviewAndSnapshot——realign 段改为薄委托；两调用与 try/catch 静默语义
+// 整体迁入该 helper（行为等价；B6-08 已升级为对该 helper 的行为直测）。本钉同步为
+// 「委托在位 + helper 两调用/静默语义在位」，两调用接线语义零放松。
 const realignSeg = topLevelFunction(webBridge, 'async function runRealignSequence(');
 check('web-bridge runRealignSequence 段提取非空', realignSeg !== '');
-check('runRealignSequence 段含 getRunningOverview() 调用', realignSeg.includes('getRunningOverview()'));
-check('runRealignSequence 段含 getRuntimeSnapshot( 调用', realignSeg.includes('getRuntimeSnapshot('));
+check('runRealignSequence 段委托 reconcileRunningOverviewAndSnapshot（window.claudeLink）',
+  realignSeg.includes('reconcileRunningOverviewAndSnapshot(sessionStore, window.claudeLink)'));
+const reconcileSeg = topLevelFunction(webBridge, 'export async function reconcileRunningOverviewAndSnapshot(');
+check('reconcileRunningOverviewAndSnapshot 段提取非空', reconcileSeg !== '');
+check('reconcile 段含 getRunningOverview() 调用', reconcileSeg.includes('getRunningOverview()'));
+check('reconcile 段含 getRuntimeSnapshot( 调用', reconcileSeg.includes('getRuntimeSnapshot('));
+check('reconcile 段 try/catch 静默语义保留（概览/快照对齐失败不致命）', reconcileSeg.includes('概览/快照对齐失败不致命'));
 const onMountedSeg = topLevelFunction(chatPage, 'onMounted(async () => {');
 check('ChatPage.vue onMounted 段提取非空', onMountedSeg !== '');
 check('onMounted 段含 getRunningOverview() 调用', onMountedSeg.includes('getRunningOverview()'));
@@ -323,8 +416,8 @@ console.log('=== 8) round-001 修复钉：R1 僵尸投影收口 / R2 命名空�
 const lostAbortedLine = "forwardEvent(sessionId, mainWindow, { type: 'aborted', message: '回合已结束' });";
 const lostAbortedIdx = sdkBackend.indexOf(lostAbortedLine);
 const lostEndedIdx = lostAbortedIdx === -1 ? -1 : sdkBackend.indexOf("emitTurnEnded(sessionId, 'interrupted',", lostAbortedIdx);
-check('R1 出口①：流丢 result 合成 aborted 后紧跟 emitTurnEnded(interrupted)（≤400 字符内）',
-  lostAbortedIdx !== -1 && lostEndedIdx !== -1 && lostEndedIdx - lostAbortedIdx <= 400,
+check('R1 出口①：流丢 result 合成 aborted 后紧跟 emitTurnEnded(interrupted)（≤900 字符内，P6 capture 行插入放宽）',
+  lostAbortedIdx !== -1 && lostEndedIdx !== -1 && lostEndedIdx - lostAbortedIdx <= 900,
   lostAbortedIdx === -1 ? 'aborted 锚点缺失' : lostEndedIdx === -1 ? 'emitTurnEnded 缺失' : `间距 ${lostEndedIdx - lostAbortedIdx}`);
 // 出口⑤（resume 重试失败 error；retryErr 变量名锚点唯一）。
 const retryAnchor = 'const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);';
@@ -358,26 +451,34 @@ check("A1（P3 收尾批）：wasCurrent 收口门 outcome 映射——upstream_
 check('R1 finishKill：wasCurrent 收口门形态存在（if (wasCurrent) { try { emitTurnEnded(…endedOutcome…) } }）',
   /if \(wasCurrent\) \{\s*try \{[\s\S]*?emitTurnEnded\(sessionId, endedOutcome, entry\.queryInstance\);\s*\} catch \{/.test(killProcessSeg));
 // R1-③：emitTurnEnded 全文件计数——1 处函数定义 + 8 处调用（result 钩子 1 + killProcess 2 +
-// 出口①④⑤⑥ 各 1 + interruptedQueries 分支 1）= 9（注释文字不含带括号形态，不干扰计数）。
+// 出口①④⑤⑥ 各 1 + interruptedQueries 分支 1）= 9；P6/B4（round-001）在各出口插入的是
+// captureInterruptedThinkingIfAny（非 emitTurnEnded 调用），计数不变（注释文字不含带括号形态，
+// 不干扰计数）。P6 最小同步（2026-12-01 五项增强）：出口① 间距锚随 capture 行插入放宽至 ≤900
+// 字符（aborted 行 → capture 行 → emitTurnEnded 行，实测 536）——该出口①断言统一保留在 §8
+// 开头处（R1-P3-09 删除本处重复的第二条出口① check，计数注释原 9/10 两说统一为 9）。
 check('R1 全局：emitTurnEnded( 全文件恰好 9 处（1 定义 + 8 调用）',
   countOccurrences(sdkBackend, 'emitTurnEnded(') === 9,
   `实际 ${countOccurrences(sdkBackend, 'emitTurnEnded(')}`);
 // round-003 FIX-D（round-002 复审 P2-1）：runQuery catch interruptedQueries 分支（两段式优雅
 // 窗内流抛错）——迟到 finishKill 因 entry 已被 finally deleteEntry 移除而 wasCurrent 恒 false，
 // 其收口门被跳过；分支内 emitTurnEnded(interrupted) 为该形态唯一投影收口点。
-// 窗口申报：分支锚点 interruptedQueries.has(query)（全文件唯一）到 emitTurnEnded 实距 754
+// 窗口申报：分支锚点 if (interruptedQueries.has(query)) {（唯一分支形态）到 emitTurnEnded 实距 754
 // （分支头 5 行既有注释 + forceKill 块 + emitExit + CRLF；LF 下亦 ≈740 >400），超 400 窗；照
 // 出口①/⑤/⑥「从终态发射行起量」惯例改从分支内 aborted 发射行起量 ≤400 窗（实距 364），分支
 // 归属另由唯一分支锚点钉住（indexOf === lastIndexOf）。emitTurnEnded 置 emitExit(null) 之后：
 // p3-01 契约钉要求 emitExit 留在分支前 700 窗（位置不可推后），watchdog ⑬ X9 消费块同款先例。
-const intrAnchorIdx = sdkBackend.indexOf('interruptedQueries.has(query)');
+// B1 契约同步（round-001 a1-修复1，b3 报告 §6-5 修复指令）：B1 于 sdk-backend 新增 3 处
+// interruptedQueries.has(query) 裸字面（闩回调 ×2 + 注释 ×1），裸字面计数 1→4 不再唯一
+// → 锚与 uniqueness 子条件改钉唯一分支形态 if (interruptedQueries.has(query)) {（B1 三处
+// 新增均为 () => interruptedQueries.has(query) 回调形态，不与分支形态冲突）。
+const intrAnchorIdx = sdkBackend.indexOf('if (interruptedQueries.has(query)) {');
 const intrAbortedIdx = intrAnchorIdx === -1 ? -1
   : sdkBackend.indexOf("forwardEvent(sessionId, mainWindow, { type: 'aborted', message: '已中断' });", intrAnchorIdx);
 const intrEndedIdx = intrAbortedIdx === -1 ? -1
   : sdkBackend.indexOf("emitTurnEnded(sessionId, 'interrupted',", intrAbortedIdx);
 check('P2-1 interruptedQueries 分支：分支锚点唯一 + aborted 发射行后紧跟 emitTurnEnded(interrupted)（≤400 字符内）',
   intrAnchorIdx !== -1 && intrAbortedIdx !== -1 && intrEndedIdx !== -1 && intrEndedIdx - intrAbortedIdx <= 400 &&
-  sdkBackend.indexOf('interruptedQueries.has(query)') === sdkBackend.lastIndexOf('interruptedQueries.has(query)'),
+  sdkBackend.indexOf('if (interruptedQueries.has(query)) {') === sdkBackend.lastIndexOf('if (interruptedQueries.has(query)) {'),
   intrAnchorIdx === -1 ? '分支锚点缺失' : intrAbortedIdx === -1 ? 'aborted 发射点缺失' : intrEndedIdx === -1 ? 'emitTurnEnded 缺失' : `间距 ${intrEndedIdx - intrAbortedIdx}`);
 // R2：toolIndexKeys 命名空间键——注册/查询两侧同规则 `${parentToolUseId ?? ''}#${index}`。
 check('R2：toolIndexKeys 类型 Map<string, string>（命名空间键）',
@@ -414,7 +515,7 @@ const appVue = read('src/renderer/App.vue');
 
 // R4：applyRuntimeSnapshot 段内瞬态（apiRetry 写/删）必须后置于 markRunning 调用——markRunning
 // 体内无条件 delete apiRetryInfo，瞬态先写会被同 tick 抹除（快照恢复重试横幅永不生效）。
-const applySnapSeg = topLevelFunction(sessionStoreSrc, 'applyRuntimeSnapshot(snap: TurnProjectionSnapshotView)');
+const applySnapSeg = topLevelFunction(sessionStoreSrc, 'applyRuntimeSnapshot(snap: TurnProjectionSnapshotView, seqSnapshot?: Record<string, number>)');
 check('R4：applyRuntimeSnapshot 函数段提取非空', applySnapSeg !== '');
 check('R4：markRunning 调用先于 apiRetry 瞬态写点（先运行置位、后瞬态置位）',
   applySnapSeg.indexOf('this.markRunning(sid, snap.startedAt, snap.serverNow);') !== -1 &&
@@ -481,6 +582,29 @@ check('G5：noteTurnStartedAndEmit 段内 noteTurnStarted 登记 + turn_started 
   })());
 check('G5：emitTurnEnded 加 export（bridge/init.ts 跨模块接线终态收口）',
   /export function emitTurnEnded\(/.test(sdkBackend));
+
+// ── §11 P6（2026-12-01 五项增强）：unflushedThinking 半截思考面 ─────────────────
+console.log('=== 11) P6：unflushedThinking 累加/闭合清零/consumeUnflushedThinking 幂等（撞钉同步 #12） ===');
+check('P6：TurnProjection 接口含 unflushedThinking: string 字段', /unflushedThinking: string;/.test(turnProjection));
+check('P6：noteTurnStarted 初始化 unflushedThinking', (() => {
+  const seg = topLevelFunction(turnProjection, 'export function noteTurnStarted(');
+  return seg.includes('unflushedThinking');
+})());
+check('P6：noteStreamEvent thinking_delta 分支带 !parentToolUseId 门并追加 unflushedThinking（appendCapped 约束）', (() => {
+  const seg = topLevelFunction(turnProjection, 'function noteStreamEvent(');
+  return seg.includes('thinking_delta') && seg.includes('unflushedThinking')
+    && /!\s*event\.parentToolUseId/.test(seg) && seg.includes('appendCapped');
+})());
+check('P6：noteTurnEvent message(assistant) 主流程闭合清零 unflushedThinking（thinking/redacted_thinking part）', (() => {
+  const seg = topLevelFunction(turnProjection, 'export function noteTurnEvent(');
+  return seg.includes("'message'") && seg.includes('unflushedThinking') && seg.includes('redacted_thinking');
+})());
+check('P6：consumeUnflushedThinking 导出（读并同步清零幂等 + generation 代际守卫）',
+  /export function consumeUnflushedThinking\(sessionId: string, generation\?: number\): string/.test(turnProjection));
+check('P6：sdk-backend 从 turn-projection 导入 consumeUnflushedThinking',
+  /import\s*\{[^}]*consumeUnflushedThinking[^}]*\}\s*from\s*'\.\/turn-projection'/.test(sdkBackend));
+check('P6：sdk-backend captureInterruptedThinkingIfAny 存在（半截思考捕获链入口）',
+  /function captureInterruptedThinkingIfAny\(/.test(sdkBackend));
 
 console.log(`\n[turn-projection SA-1] pass=${pass} fail=${fail}`);
 if (fail > 0) {

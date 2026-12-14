@@ -1,6 +1,6 @@
 // web-bridge.ts
 // 「网页访问（局域网）」P4：渲染层 web 桥（docs/plans/2026-10-20-web-access-plan.md §3-P4）。
-// 浏览器（局域网设备）无 preload——本模块经 WebSocket 把 window.claudeLink 的全部 113 方法
+// 浏览器（局域网设备）无 preload——本模块经 WebSocket 把 window.claudeLink 的全部 117 方法
 // 代理到主进程 WS RPC（invoke 分发 + 全量事件广播客户端本地过滤），并负责：
 //   - token 读取：location.hash #token=（扫码/复制链接入口）→ localStorage.clWebToken →
 //     history.replaceState 清除地址栏 hash（token 不进任何 HTTP 请求行，仅 WS 升级 query）；
@@ -11,11 +11,16 @@
 //   - 重连 welcome 后执行状态对齐序列（loadSessions / switchSession 重入 /
 //     interaction reconcile 重水合 / update-store 幂等重拉，见 runRealignSequence 注）；
 //   - welcome 帧 buildRev 捕获（welcomedBuildRevRef）：供 App.vue「渲染产物滞后」诊断横条
-//     比对渲染 bundle 的 BUILD_REV（2026-10-30 计划 §1.B；纯可见化，不改构建管线）。
+//     比对渲染 bundle 的 BUILD_REV（2026-10-30 计划 §1.B；纯可见化，不改构建管线）；
+//   - welcome 帧 devMode 捕获（welcomedDevModeRef）：主进程 !app.isPackaged 下发，供 App.vue
+//     dev 横幅（八问题批次 D2；旧主进程无该字段缺省 false 不误报）。
 // 仅在无 window.claudeLink 的浏览器环境由 main.ts 动态 import 触发（Electron 路径本 chunk 不加载）。
 
 import { ref, type Ref } from 'vue';
 import type { ClaudeLinkAPI } from '../../preload/api';
+// R3-P1-02：type-only 引入（编译期擦除，零运行时加载——不破坏本模块引导早期禁加载 store 约束），
+// 仅供 reconcileRunningOverviewAndSnapshot 的 sessionStore 形参类型推断。
+import type { useSessionStore } from '../stores/session-store';
 import { IPC_CHANNELS } from '../../shared/constants';
 import { encodeWireValue, decodeWireValue } from '../../shared/web-access-protocol';
 
@@ -24,7 +29,7 @@ import { encodeWireValue, decodeWireValue } from '../../shared/web-access-protoc
 // 客户端 → 服务端 invoke 帧内联构造于 invokeOverWire：{ v:1, kind:'invoke', id, channel, args }。
 
 type WireServerFrame =
-  | { v: 1; kind: 'welcome'; appVersion: string; buildRev: string }
+  | { v: 1; kind: 'welcome'; appVersion: string; buildRev: string; devMode?: boolean }
   | { v: 1; kind: 'resolve'; id: string; ok: true; result: unknown }
   | { v: 1; kind: 'resolve'; id: string; ok: false; error: string }
   | { v: 1; kind: 'event'; channel: string; args: unknown[] }
@@ -33,6 +38,73 @@ type WireServerFrame =
 interface PendingInvoke {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
+}
+
+/** 单条 invoke 的默认超时毫秒（UI13-P11 条目 9：服务端丢帧时 pending promise 永悬 +
+ *  Map 条目长存的历史泄漏点；导出供契约脚本结构钉）。 */
+export const INVOKE_TIMEOUT_MS = 60_000;
+
+/** 通道级超时覆盖表（UI13-P2-C）：默认 60s 会腰斩已知合法长操作——testProviderModel 上游
+ *  90s 封顶（connection-tester.ts 防误报特意留的余量）、probeMcpServers 合法可配至 120s
+ *  （mcp-probe.ts）、COMMANDS_REFRESH_GLOBAL / COMMANDS_GET 全局与会话级命令重探统一 120s
+ *  预算（D3-3，2026-11-15 eight-issues 批次），网页端 60s 先到先斩。键与 WEB_CHANNEL_TABLE
+ *  同源取 IPC_CHANNELS 常量，未列通道回落 INVOKE_TIMEOUT_MS 60s 默认。导出供契约脚本结构钉。 */
+export const CHANNEL_TIMEOUT_MS: Record<string, number> = {
+  [IPC_CHANNELS.PROVIDER_TEST_MODEL]: 100_000,
+  [IPC_CHANNELS.MCP_PROBE]: 130_000,
+  // D3-3：全局/会话级命令重探为 spawn CLI query 的长操作（与 probeMcpServers 同量级），
+  // 60s 默认会腰斩合法重探 → 客户端「invoke 超时」误报。统一 120s 预算
+  //（低于 probeMcpServers 的 130s 封顶口径；sdk-command-registry 幂等锁在飞去重，重放无害）。
+  [IPC_CHANNELS.COMMANDS_REFRESH_GLOBAL]: 120_000,
+  [IPC_CHANNELS.COMMANDS_GET]: 120_000,
+  // P5b（2026-11-20 第三轮 R6）：翻译一键探测——串行逐启用引擎发测试文本（8s/引擎 + 页面
+  // token 抓取），4~6 引擎最坏 ~50s，超 60s 默认 → 照 PROVIDER_TEST_MODEL 100s 覆盖先例给
+  // 120s 预算（01 §5.2.4「探测与翻译同网络语义」：网页版配置页同按钮同语义=远控）。
+  [IPC_CHANNELS.TRANSLATE_PROBE]: 120_000,
+  // P7（五项增强 2026-12-01）：编辑重发与彻底撤回——含优雅停稳（≤5.5s）+ 可选 rewindFiles
+  //（短命控制 query）+ forkSession + 单事务清库 + 新回合发起，120s 预算（计划 §3.4-B）。
+  [IPC_CHANNELS.CHAT_EDIT_LAST_USER_MESSAGE]: 120_000,
+};
+
+/** 契约脚本注入用的计时器接口（签名与 globalThis 同形；生产恒用默认 globalThis）。 */
+interface InvokeTimerApi {
+  setTimeout(callback: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+/** 注册一条带 60s 超时的 pending invoke，返回包装后的 { resolve, reject }（调用方
+ *  pendingInvokes.set(id, …)）：
+ *  - 超时回调：身份比较（map.get(id)?.reject === wrapped.reject）命中才删键并 reject——
+ *    已回包/已断线清理的条目到期 no-op，不误删后来者（id 随机不重，防御性）；
+ *  - 正常回包（dispatchServerFrame）与断线批量 fail（failAllPendingInvokes）走包装后的
+ *    resolve/reject → clearTimeout，无悬挂定时器（T11-F 竞态面）。
+ *  timeoutMs / timers 仅契约脚本 tdd-memleak-fixes-verify 注入直测（T11-D/E/F fake timer），
+ *  生产调用恒省略取默认值。 */
+export function armPendingInvoke(
+  id: string,
+  map: Pick<Map<string, PendingInvoke>, 'get' | 'delete'>,
+  resolve: (value: unknown) => void,
+  reject: (error: Error) => void,
+  timeoutMs: number = INVOKE_TIMEOUT_MS,
+  timers: InvokeTimerApi = globalThis as unknown as InvokeTimerApi,
+): PendingInvoke {
+  const timer = timers.setTimeout(() => {
+    if (map.get(id)?.reject === wrapped.reject) {
+      map.delete(id);
+      reject(new Error('invoke 超时'));
+    }
+  }, timeoutMs);
+  const wrapped: PendingInvoke = {
+    resolve: (value: unknown) => {
+      timers.clearTimeout(timer);
+      resolve(value);
+    },
+    reject: (error: Error) => {
+      timers.clearTimeout(timer);
+      reject(error);
+    },
+  };
+  return wrapped;
 }
 
 interface BridgeConnection {
@@ -72,6 +144,13 @@ export function getWelcomedBuildRev(): string {
 /** 供渲染层模板消费的响应式引用（App.vue 产物滞后横条）。 */
 export const welcomedBuildRevRef: Ref<string> = welcomedBuildRev;
 
+/** welcome 帧携带的开发模式标记（D2：主进程 !app.isPackaged 经 welcome 帧下发——渲染层无既有
+ *  通道可读 isPackaged，welcome 帧是唯一零新通道搭载面）。可选字段：旧主进程无该字段时缺省
+ *  false 不误报（捕获严格 === true 门）。ref 化：App.vue dev 横条随重连 welcome 自动更新。 */
+const welcomedDevMode = ref(false);
+/** 供渲染层模板消费的响应式引用（App.vue dev 横幅，对齐 welcomedBuildRevRef 导出形态）。 */
+export const welcomedDevModeRef: Ref<boolean> = welcomedDevMode;
+
 // ── 全量通道表：键集 === ClaudeLinkAPI 成员集（Record<keyof, string> 由 TS 强制完备，
 //    值全部引用 IPC_CHANNELS 常量；键集对等契约由 scripts/tdd-web-access-wiring-verify.ts
 //    §11.2 与 preload/api.ts 双向比对钉死）。通道对应关系逐一对照 preload/api.ts createApi。 ──
@@ -94,6 +173,16 @@ const WEB_CHANNEL_TABLE: Record<keyof ClaudeLinkAPI, string> = {
   // createWebApi 泛型分派处理，与 onSessionsChanged 同一机制；空载荷 {}，渲染层收到重拉列表）。
   onWorkspacesChanged: IPC_CHANNELS.WORKSPACES_CHANGED,
   removeWorkspacesListener: IPC_CHANNELS.WORKSPACES_CHANGED,
+  // UI13-P8：项目 Skill 目录清单变化信号（同 WORKSPACES_CHANGED 机制——on* 本地订阅 /
+  // remove*Listener 清订阅由 createWebApi 泛型分派处理；web-access-server 经 push-bus webSink
+  // 全量广播自动到达，服务端零改动；Skill tab 活跃时渲染层收到即重拉项目清单）。
+  onSkillsProjectDirsChanged: IPC_CHANNELS.SKILL_PROJECT_DIRS_CHANGED,
+  removeSkillsProjectDirsListener: IPC_CHANNELS.SKILL_PROJECT_DIRS_CHANGED,
+  // E2：MCP 快照失效信号（同 WORKSPACES_CHANGED 机制——on* 本地订阅 / remove*Listener
+  // 清订阅由 createWebApi 泛型分派处理；web-access-server 经 push-bus webSink 全量广播
+  // 自动到达，服务端零改动；MCP tab 活跃时渲染层收到即重拉快照）。
+  onMcpSnapshotChanged: IPC_CHANNELS.MCP_SNAPSHOT_CHANGED,
+  removeMcpSnapshotListener: IPC_CHANNELS.MCP_SNAPSHOT_CHANGED,
   listProviders: IPC_CHANNELS.PROVIDER_LIST,
   saveProvider: IPC_CHANNELS.PROVIDER_SAVE,
   deleteProvider: IPC_CHANNELS.PROVIDER_DELETE,
@@ -115,7 +204,32 @@ const WEB_CHANNEL_TABLE: Record<keyof ClaudeLinkAPI, string> = {
   recordTurnMeta: IPC_CHANNELS.SESSION_RECORD_TURN_META,
   searchSessions: IPC_CHANNELS.SESSION_SEARCH,
   analyzeTopic: IPC_CHANNELS.SESSION_ANALYZE_TOPIC,
+  // ── AI 回复翻译（2026-11-19 UI 五点批次 P5）：4 invoke + onTranslationEvent/removeTranslationListener
+  // 推送双键（同 onChatEvent/removeChatListener 形态；网页版与桌面同能力——翻译跑在桌面主机网络与
+  // 凭据上=远控语义；键集完备性契约由 tdd-web-access-wiring-verify §11.2 钉死）。
+  translateStart: IPC_CHANNELS.TRANSLATE_START,
+  translateStop: IPC_CHANNELS.TRANSLATE_STOP,
+  translateRetry: IPC_CHANNELS.TRANSLATE_RETRY,
+  getTranslationStates: IPC_CHANNELS.TRANSLATE_GET_STATE,
+  // PROBE（P5b/R6）：一键探测 invoke（网页版配置页同能力；超时覆盖 120s 见 CHANNEL_TIMEOUT_MS
+  // ——探测跑在桌面主机网络与凭据上，远控语义）。
+  translateProbe: IPC_CHANNELS.TRANSLATE_PROBE,
+  onTranslationEvent: IPC_CHANNELS.TRANSLATION_EVENT,
+  removeTranslationListener: IPC_CHANNELS.TRANSLATION_EVENT,
   sendMessage: IPC_CHANNELS.CHAT_SEND,
+  // P5（五项增强 2026-12-01）：中途引导 / 转后台（网页端与桌面同能力；键集完备性契约由
+  // tdd-web-access-wiring-verify §11.2 双向断言钉死）。
+  steerChat: IPC_CHANNELS.CHAT_STEER,
+  backgroundRunningTask: IPC_CHANNELS.CHAT_BACKGROUND_TASK,
+  // P8（五项增强 2026-12-01）：后台任务/子 Agent 独立单任务停止（默认 60s 超时远大于
+  // 后端 8s 有界超时；键集完备性由 tdd-web-access-wiring-verify §11.2 双向断言钉死）。
+  stopRunningTask: IPC_CHANNELS.CHAT_STOP_TASK,
+  // P6（五项增强 2026-12-01）：点胶囊 [×] 清除待桥接思考摘要（网页端与桌面同能力——
+  // 键集完备性由 tdd-web-access-wiring-verify §11.2 双向断言钉死）。
+  dismissInterruptedThinkingBridge: IPC_CHANNELS.CHAT_DISMISS_THINKING_BRIDGE,
+  // P7（五项增强 2026-12-01）：最后一条用户消息编辑重发与彻底撤回（网页端与桌面同能力；
+  // 超时 120s 见 CHANNEL_TIMEOUT_MS——含优雅停稳 + rewindFiles + forkSession 长操作）。
+  editLastUserMessage: IPC_CHANNELS.CHAT_EDIT_LAST_USER_MESSAGE,
   abortChat: IPC_CHANNELS.CHAT_ABORT,
   setRunningPermissionMode: IPC_CHANNELS.CHAT_SET_PERMISSION_MODE,
   // SA-2（回合投影只读查询）：快照/概览两通道（值直引 IPC_CHANNELS 常量）。
@@ -131,6 +245,11 @@ const WEB_CHANNEL_TABLE: Record<keyof ClaudeLinkAPI, string> = {
   recordInteractionHistory: IPC_CHANNELS.INTERACTION_HISTORY_RECORD,
   onContextUpdate: IPC_CHANNELS.CONTEXT_UPDATE,
   removeContextListener: IPC_CHANNELS.CONTEXT_UPDATE,
+  // Git 分支三通道（P4b）：与 ClaudeLinkAPI 严格一一对应，走 JSON invoke（自动经
+  // web-access-protocol 复用现有协议与鉴权）；键集完备性契约由 tdd-web-access-wiring-verify §11.2 钉死。
+  listGitBranches: IPC_CHANNELS.GIT_BRANCH_LIST,
+  switchGitBranch: IPC_CHANNELS.GIT_BRANCH_SWITCH,
+  createGitBranch: IPC_CHANNELS.GIT_BRANCH_CREATE,
   listChanges: IPC_CHANNELS.CHANGES_LIST,
   getChangeDiff: IPC_CHANNELS.CHANGES_DIFF,
   openChangeFile: IPC_CHANNELS.CHANGES_OPEN_FILE,
@@ -198,6 +317,7 @@ const WEB_CHANNEL_TABLE: Record<keyof ClaudeLinkAPI, string> = {
   fsTrash: IPC_CHANNELS.FS_TRASH,
   fsShowInExplorer: IPC_CHANNELS.FS_SHOW_IN_EXPLORER,
   fsOpenPath: IPC_CHANNELS.FS_OPEN_PATH,
+  readFilePreview: IPC_CHANNELS.FS_READ_PREVIEW,
   resolveExportTarget: IPC_CHANNELS.EXPORT_RESOLVE_TARGET,
   onExportTargetRequested: IPC_CHANNELS.EXPORT_REQUEST_TARGET,
 };
@@ -284,6 +404,8 @@ function openConnection(token: string): BridgeConnection {
       // 产物滞后诊断：捕获主进程 buildRev——重连 welcome 同样更新（与「重连 welcome 后再对齐」
       // 语义一致），故写在 if (!settled) 之外。
       welcomedBuildRev.value = typeof frame.buildRev === 'string' ? frame.buildRev : '';
+      // D2：devMode 捕获同处（重连 welcome 亦更新；旧主进程无该字段 → undefined !== true → false 不误报）。
+      welcomedDevMode.value = frame.devMode === true;
       if (!settled) {
         settled = true;
         resolveWelcome();
@@ -328,7 +450,11 @@ function invokeOverWire(channel: string, args: unknown[]): Promise<unknown> {
   }
   const id = newInvokeId();
   return new Promise<unknown>((resolve, reject) => {
-    pendingInvokes.set(id, { resolve, reject });
+    // UI13-P11/P2-C：pending 条目带超时（armPendingInvoke 包装 resolve/reject——回包/断线
+    // 批量 fail 走包装即 clearTimeout；超时身份比较防误删后来者）。超时窗按通道取
+    // CHANNEL_TIMEOUT_MS 覆盖值（testProviderModel 100s / probeMcpServers 130s /
+    // COMMANDS_REFRESH_GLOBAL·COMMANDS_GET 120s，D3-3），未列通道 60s 默认。
+    pendingInvokes.set(id, armPendingInvoke(id, pendingInvokes, resolve, reject, CHANNEL_TIMEOUT_MS[channel] ?? INVOKE_TIMEOUT_MS));
     try {
       // encodeWireValue 对数组整体编解码（返回 unknown；此处入参恒为数组，断言回数组形状）
       ws.send(JSON.stringify({
@@ -374,6 +500,13 @@ function createWebApi(): ClaudeLinkAPI {
       api[key] = (): void => {
         eventSubscribers.delete(channel);
       };
+    } else if (key === 'readTaskOutput') {
+      // R3-P2-07（round-003 F4）：D 点通道入参形状双端对齐——桌面 preload 将
+      // (outputFile) 包装成 { outputFile } 载荷 invoke（api.ts:637-638），web 通道此前裸传
+      // 字符串，主进程 handler 读 req.outputFile 得 undefined →「输出文件不可读：路径无效」
+      //（网页端「查看输出」恒 toast 失败，W-B6-03 真窗用例坐实）。此处对齐 preload 包装形态，
+      // 主进程 handler 入参形状双端一致；web-only 通路，桌面路径零改动。
+      api[key] = (outputFile: string): Promise<unknown> => invokeOverWire(channel, [{ outputFile }]);
     } else {
       // 其余 → invoke(channel, [...args])（Promise，经 wire codec 双向编解码）
       api[key] = (...args: unknown[]): Promise<unknown> => invokeOverWire(channel, args);
@@ -528,6 +661,33 @@ function backoffWait(): Promise<void> {
  *  但对齐只发生在重连 welcome 后；installWebBridge resolve 后 boot 同步 mount（其后再无 await），
  *  任何后续 WS 事件必然晚于 pinia 安装，store 访问安全。整体 try/catch 兜底，对齐失败由
  *  后续广播与既有对账机制自愈。 */
+// R3-P1-02（2026-12-11）：概览/快照对账抽为导出薄函数——行为单测可直接注入会 reject /
+// resolve([]) 的 bridgeApi 桩驱动真实对账逻辑（不再靠中文注释正则凑绿），验证对账失败时本地
+// 运行中驻留态与任务卡不被当作 [] 清理、正常空概览时正常清口。sessionStore 以 type-only 引入
+//（编译期擦除，不破坏本模块「引导早期不加载 store」约束）；bridgeApi 取 ClaudeLinkAPI 的
+// 结构子集（生产传 window.claudeLink 全量对象，桩只需实现两方法）。try/catch 静默语义与
+// 原注释原样保留（对齐失败不致命，由后续广播与既有对账机制自愈）。
+export async function reconcileRunningOverviewAndSnapshot(
+  sessionStore: ReturnType<typeof useSessionStore>,
+  bridgeApi: Pick<ClaudeLinkAPI, 'getRunningOverview' | 'getRuntimeSnapshot'>,
+): Promise<void> {
+  try {
+    // R1-P3-01（round-002 修复）：请求前取驻留事件序号快照并透传——IPC 往返期间若
+    // background_residency_changed 事件先到，迟到的概览/快照不再把事件结果覆盖回旧值。
+    const residencySeq = sessionStore.residencySeqSnapshot();
+    const overview = await bridgeApi.getRunningOverview();
+    sessionStore.applyRunningOverview(overview, residencySeq);
+    const current = sessionStore.activeSession;
+    if (current && !current.transient) {
+      const snap = await bridgeApi.getRuntimeSnapshot(current.id);
+      if (snap) sessionStore.applyRuntimeSnapshot(snap, residencySeq);
+      else sessionStore.clearProjectionMirrors(current.id, residencySeq);
+    }
+  } catch {
+    // 概览/快照对齐失败不致命
+  }
+}
+
 async function runRealignSequence(): Promise<void> {
   try {
     const { useSessionStore } = await import('../stores/session-store');
@@ -540,23 +700,26 @@ async function runRealignSequence(): Promise<void> {
       const fresh = sessionStore.sessions.find((s) => s.id === active.id) ?? active;
       await sessionStore.switchSession(fresh);
     }
+    // UI13-P1：重连对齐补拉队列——同 id 重入 switchSession 不触发 activeSession?.id watch，
+    // TaskQueuePanel 的 loadOverview 不重跑，断线窗口内错过的 tasks_changed 由这里补拉
+    // （幂等全量替换）覆盖。active 会话非空才拉；失败静默，不阻断后续对齐步骤。
+    try {
+      const { useTaskStore } = await import('../stores/task-store');
+      if (sessionStore.activeSession) useTaskStore().loadOverview(sessionStore.activeSession.id);
+    } catch {
+      /* 队列对齐失败不致命 */
+    }
     // SA-4（P5 恢复接线）追加①：running 概览重对齐——断线期间开始的回合在重连后恢复侧栏
     // 黄灯/计时（无 running 会话时 overview=[] 为 no-op；已在 runningSessions 的会话由
-    // action 内部跳过，不重复 markRunning）。追加②：active 为持久会话且在 running 清单内时
-    // 拉细快照灌流式累加器与瞬态（applyRuntimeSnapshot 按长度规则采用，终态快照内部自拒）。
-    // 顺序：先订阅（App.vue 挂载（先于 loadConfig/恢复接线）注册 CHAT_EVENT 订阅，断线不注销）→ 后拉快照，与 SA-3
-    // 竞态协议一致。独立 try/catch：投影对齐失败静默，不阻断后续 reconcile/updateInfo 步骤。
-    try {
-      const overview = await window.claudeLink.getRunningOverview();
-      sessionStore.applyRunningOverview(overview);
-      const current = sessionStore.activeSession;
-      if (current && !current.transient && overview.some((e) => e.sessionId === current.id)) {
-        const snap = await window.claudeLink.getRuntimeSnapshot(current.id);
-        if (snap) sessionStore.applyRuntimeSnapshot(snap);
-      }
-    } catch {
-      // 概览/快照对齐失败不致命
-    }
+    // action 内部跳过，不重复 markRunning）。追加②：active 为持久会话即拉细快照灌流式累加器
+    // 与附着三态（applyRuntimeSnapshot 按长度规则采用；R1-P1-05：不再要求命中 running 清单——
+    // 空闲但带胶囊/驻留/任务卡的会话同样恢复；快照 null 时清理本地过期镜像，运行置位由
+    // isForegroundLive 门控承担）。顺序：先订阅（App.vue 挂载（先于 loadConfig/恢复接线）注册
+    // CHAT_EVENT 订阅，断线不注销）→ 后拉快照，与 SA-3 竞态协议一致。独立 try/catch：投影对齐
+    // 失败静默，不阻断后续 reconcile/updateInfo 步骤。
+    // R3-P1-02：try/catch 静默语义随对账体一并抽入上方导出的 reconcileRunningOverviewAndSnapshot
+    //（本处直接调用，行为零改动）。
+    await reconcileRunningOverviewAndSnapshot(sessionStore, window.claudeLink);
     void useInteractionStore().reconcile();
     const info = await window.claudeLink.getUpdateInfo();
     useUpdateStore().applyState(info.state);

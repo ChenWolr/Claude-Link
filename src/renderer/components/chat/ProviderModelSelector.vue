@@ -5,14 +5,27 @@
 // haiku/opus/sonnet/fable 别名不再出现在 UI。切换保留会话历史，从下一条消息起生效。
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
+import { formatModelTriggerDisplay, formatModelSwitchedToast } from '../../../shared/composer-ui';
 import { useSessionStore } from '../../stores/session-store';
 import { useProviderStore } from '../../stores/provider-store';
+// P7（五项增强 2026-12-01）：编辑态模型选择委托（读/写仅走内存 editConfig，不提前写 DB）。
+import { useComposerEditStore } from '../../stores/composer-edit-store';
 
 const props = withDefaults(defineProps<{ disabled?: boolean }>(), { disabled: false });
+
+// U3b：切换模型成功后的即时轻提示文案上抛（经 SessionToolbar 透传至 ChatPage showNotice，
+// 输入区上方轻提示不落库；失败/重复点同组合不弹——判定在 shared 单源）。
+const emit = defineEmits<{ modelSwitched: [message: string] }>();
 
 const router = useRouter();
 const sessionStore = useSessionStore();
 const providerStore = useProviderStore();
+// P7（五项增强 2026-12-01）：编辑态模型选择委托——读/写仅走 composer-edit-store 内存
+// editConfig，绝不提前写 DB（§3.3-P7「编辑态工具栏配置隔离」；提交时由后端单事务落库）。
+const composerEditStore = useComposerEditStore();
+const editingEdit = computed(() =>
+  sessionStore.activeSession ? composerEditStore.activeEdit(sessionStore.activeSession.id) : undefined,
+);
 
 const wrapRef = ref<HTMLElement | null>(null);
 const open = ref(false);
@@ -32,18 +45,32 @@ onUnmounted(() => {
 });
 
 // 当前会话的解析结果（与主进程 spawn 注入同一 shared 纯函数）。
+// P7：编辑态解析素材切 editConfig（触发器显示与菜单勾选均反映编辑目标，不读 DB 存档）。
 const resolved = computed(() =>
   providerStore.resolve({
-    providerOverride: sessionStore.activeSession?.providerOverride ?? null,
-    modelOverride: sessionStore.activeSession?.modelOverride ?? null,
+    providerOverride: editingEdit.value
+      ? editingEdit.value.editConfig.providerOverride
+      : sessionStore.activeSession?.providerOverride ?? null,
+    modelOverride: editingEdit.value
+      ? editingEdit.value.editConfig.modelOverride
+      : sessionStore.activeSession?.modelOverride ?? null,
   }),
 );
 
 const hasLibrary = computed(() => providerStore.providers.length > 0);
 
 // D3：触发器语义——会话未钉任何 override（供应商/模型均空）即「跟随默认（最近使用）」；
-// 显示值恰与默认同值时不再与「已钉住」混淆。
-const followsDefault = computed(() => !(sessionStore.activeSession?.providerOverride || sessionStore.activeSession?.modelOverride));
+// 显示值恰与默认同值时不再与「已钉住」混淆。P7：编辑态按 editConfig 判定。
+const followsDefault = computed(() =>
+  editingEdit.value
+    ? !(editingEdit.value.editConfig.providerOverride || editingEdit.value.editConfig.modelOverride)
+    : !(sessionStore.activeSession?.providerOverride || sessionStore.activeSession?.modelOverride));
+
+// UI-v2 点 P3：触发按钮去供应商前缀——label 恒为模型全名（不拼供应商名/「/」分隔符），
+// 「默认」徽标与悬停 tooltip（完整供应商 / 模型 + 生效时机）由 shared/composer-ui 单源输出。
+const triggerDisplay = computed(() =>
+  formatModelTriggerDisplay(resolved.value.provider?.name, resolved.value.modelId, followsDefault.value),
+);
 
 const hoverProvider = computed(() =>
   providerStore.providers.find((p) => p.id === hoverProviderId.value) ?? null,
@@ -92,8 +119,34 @@ function selectProvider(pid: string): void {
 async function selectModel(modelId: string): Promise<void> {
   const pid = hoverProviderId.value;
   if (!pid) return;
+  // P7：编辑态写 editConfig（仅内存，不写 DB、不弹切换提示——提交时由后端落库生效）。
+  if (editingEdit.value) {
+    composerEditStore.patchEditConfig(editingEdit.value.sessionId, {
+      providerOverride: pid,
+      modelOverride: modelId,
+    });
+    close();
+    return;
+  }
+  // U3b：切换前快照旧生效目标与新供应商名（close() 不动 resolved/hoverProvider，快照
+  // 仍须先于 await——await 期间两 computed 均可能被并发写入改写）。
+  const prevProviderId = resolved.value.provider?.id ?? null;
+  const prevModelId = resolved.value.modelId ?? null;
+  const nextProviderName = hoverProvider.value?.name ?? null;
   close();
   await sessionStore.setActiveSessionProviderModel(pid, modelId);
+  // U3b：store 内部吞错（catch → this.fail，不 rethrow），「未抛错」不足以判成功——
+  // 以切换后生效目标与入参一致为唯一成功凭据：暂态原位写 / 持久回包替换 activeSession
+  // 均会驱动 resolved 重算；失败或被并发切走时 resolved 未指向入参 → 静默不弹。
+  if (resolved.value.provider?.id !== pid || resolved.value.modelId !== modelId) return;
+  const msg = formatModelSwitchedToast({
+    prevProviderId,
+    prevModelId,
+    nextProviderId: pid,
+    nextProviderName,
+    nextModelId: modelId,
+  });
+  if (msg) emit('modelSwitched', msg);
 }
 
 function goSettings(): void {
@@ -149,24 +202,29 @@ function formatCtx(maxTokens: number): string {
 
 <template>
   <div ref="wrapRef" class="model-wrap">
-    <!-- 触发器：a2 model-trigger（accent 描边），显示 供应商名 / 模型ID（mono）+ ⌃ -->
+    <!-- 触发器：a2 model-trigger（accent 描边），E2 一体化「图标+值」pill（图标入钮、无 caret），
+         data-testid 供 CDP 结构定位。UI-v2 点 P3：直接展示模型全名（供应商前缀与「/」分隔符
+         退场，悬停 title 经 tooltip 保留完整「供应商 / 模型」上下文）。 -->
     <button
       type="button"
       class="model-trigger"
+      data-testid="model-trigger"
       :disabled="props.disabled"
-      :title="followsDefault
-        ? '切换本会话使用的供应商与模型（下一条消息起生效）；当前跟随默认（最近使用），未在本会话固定'
-        : '切换本会话使用的供应商与模型（下一条消息起生效）'"
+      :title="triggerDisplay.tooltip"
       :aria-haspopup="true"
       :aria-expanded="open"
       @click="toggleOpen"
     >
       <template v-if="hasLibrary">
-        <span class="model-trigger__provider">{{ resolved.provider?.name ?? '未选择' }}</span>
-        <span class="model-trigger__sep">/</span>
-        <strong class="model-trigger__model">{{ resolved.modelId ?? '未选择' }}</strong>
+        <svg class="model-trigger__icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 5h14v14H5z M9 9h6v6H9z" />
+        </svg>
+        <strong class="model-trigger__model">{{ triggerDisplay.label }}</strong>
+        <!-- D1 契约双文案锚（tdd-bugfix-d1-cascade-scroll-snap-verify 81/82 行字面）：「当前跟随默认（最近使用），未在本会话固定」
+             与「切换本会话使用的供应商与模型（下一条消息起生效）」——P3 起经 shared/composer-ui
+             formatModelTriggerDisplay 组装进 :title="triggerDisplay.tooltip" 运行时原样送达（悬停触发钮即见）；
+             此注记保留源码锚。 -->
         <span v-if="followsDefault" class="model-trigger__tag">默认</span>
-        <span class="model-trigger__caret" aria-hidden="true">⌃</span>
       </template>
       <template v-else>
         <span>未配置模型 → 前往设置</span>
@@ -240,11 +298,14 @@ function formatCtx(maxTokens: number): string {
   display: inline-flex;
   align-items: center;
   gap: 0.3125rem;
-  max-width: 13.75rem;
+  height: 30px;
+  /* UI-v2 点 P3：去供应商前缀后只剩全名，放宽上限——常规长度完整展示不截断，极长名
+     单行省略兜底（原型 .model-trigger 同款 30px 高度）；窄窗口 46vw 防撑裂底栏。 */
+  max-width: min(24rem, 46vw);
   border: 1px solid var(--color-accent);
   background: color-mix(in srgb, var(--color-accent) 7%, var(--color-panel-soft));
   border-radius: var(--radius-sm);
-  padding: 0.3125rem 0.625rem;
+  padding: 0 10px;
   font-size: 0.75rem;
   color: var(--color-accent-strong);
   cursor: pointer;
@@ -262,25 +323,27 @@ function formatCtx(maxTokens: number): string {
   cursor: not-allowed;
 }
 
-.model-trigger__provider {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.model-trigger__sep {
-  opacity: 0.5;
-}
-
 .model-trigger__model {
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 0.6875rem;
+  min-width: 0;
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.model-trigger__caret {
-  opacity: 0.6;
-  font-size: 0.625rem;
+/* E2 一体化：触发钮内图标（stroke 用 currentColor——model-trigger 文字为 accent-strong，
+   图标随其走；与 .ctl__btn-icon 同款 stroke 规则）。 */
+.model-trigger__icon {
+  flex-shrink: 0;
+  width: 0.875rem;
+  height: 0.875rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.85;
 }
 
 /* 「跟随默认」徽标（D3）：与「已钉住」显示同值时区分语义。 */
@@ -302,7 +365,7 @@ function formatCtx(maxTokens: number): string {
   display: flex;
   align-items: flex-end;
   z-index: 110;
-  filter: drop-shadow(0 0.75rem 2rem rgba(0, 0, 0, 0.14));
+  filter: drop-shadow(var(--elevation-3)); /* D12 token 化：原字面黑影（12px/32px 偏移模糊同、alpha 0.14）换既有 elevation-3，几何不变取最接近 token */
   animation: cascade-up 0.18s var(--ease-out);
 }
 

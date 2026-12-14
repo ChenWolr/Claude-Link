@@ -17,6 +17,16 @@ const props = defineProps<{
   commands?: SdkCommand[];
   commandStatus?: CommandSnapshotStatus;
   commandError?: string;
+  // P4b（方案 C 内卡底栏）：sending 槽位信号为真时隐藏发送钮——由父组件经 #footer-right
+  // 插槽挂入的中断钮（U2 起 = AbortHoldButton）原地接管同一 34×34 槽位；两钮严格互斥。
+  // U2：hideSend 改由 ChatPage 的 showAbortControl（primaryAction === 'abort'）驱动。
+  hideSend?: boolean;
+  // U2（2026-11-30）：队列运行中草稿非空（primaryAction === 'enqueue'）时为 true——
+  // 发送钮 title 切「加入队列（Enter）」提示（点击/Enter 提交入队，语义随主进程路由）。
+  enqueueMode?: boolean;
+  // P4（2026-12-01 五项增强）：队列未亮且前台运行中（路由 steer）时为 true——发送钮 title
+  // 切「中途引导（Enter）」提示（P5 CHAT_STEER 通道语义；enqueueMode 优先）。
+  steerMode?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -187,6 +197,21 @@ function selectSlashCommand(cmd: SdkCommand): void {
   }
   showSlashMenu.value = false;
   resetCommandPagination();
+  // E4③：键盘/点击选中插入命令后焦点回 textarea（原型 input.focus() 收编，03-doc D3-22⑥）。
+  // nextTick 等 :value 绑定写入 DOM 后再把光标钉在末尾（含尾随空格）；键盘路径焦点本在
+  // textarea，nextTick focus 为幂等无害。函数头与上方逻辑零触碰（n3-ime 以本函数头为切片边界）。
+  // typeof 守卫：hb10-CMD-08 ⑥b 行为级 harness 把本函数体切进 vm 实调（deps 只供
+  // emit/showSlashMenu/resetCommandPagination），typeof 对未声明标识符安全返回 'undefined'
+  // 不抛 ReferenceError；组件内 nextTick 为静态 import 恒为 function，守卫恒真语义不变。
+  if (typeof nextTick === 'function') {
+    void nextTick(() => {
+      const ta = textareaRef.value;
+      if (!ta) return;
+      const pos = ta.value.length;
+      ta.focus();
+      ta.setSelectionRange(pos, pos);
+    });
+  }
 }
 
 function handleInput(e: Event): void {
@@ -281,7 +306,17 @@ function insertTextAtSelection(text: string): void {
   });
 }
 
-defineExpose({ insertTextAtSelection });
+// P7 复用面（P4 defineExpose 扩展）：把焦点交回 textarea（如编辑条「取消编辑」后回焦）。
+// 聚焦后把光标钉在文末（与 selectSlashCommand/insertTextAtSelection 同一收尾形态）。
+function focus(): void {
+  const ta = textareaRef.value;
+  if (!ta) return;
+  ta.focus();
+  const pos = ta.value.length;
+  ta.setSelectionRange(pos, pos);
+}
+
+defineExpose({ insertTextAtSelection, focus });
 
 function handleClickOutside(event: MouseEvent) {
   if (showSlashMenu.value && wrapperRef.value && !wrapperRef.value.contains(event.target as Node)) {
@@ -306,6 +341,13 @@ onUnmounted(() => {
 
 <template>
   <div ref="wrapperRef" class="chat-input-wrapper">
+    <!-- E4（slate-ui-completion-1108-1428）：斜杠菜单 desc 渲染 + listbox 三件套 + 选中回焦。
+         裁决 E-C3：role="listbox" 挂内层容器 .slash-menu__list——status/hint/provenance 不是
+         option，放容器外侧才满足 ARIA；外层 .slash-menu 保持滚动容器（max-height 预算 +
+         @scroll 触底 + ChatPage escConsumerOpen '.slash-menu' 探测类名均零触碰）。
+         项 id="slash-opt-{i}" 与容器 :aria-activedescendant 同源 selectedSlashIndex
+         （hoverCommand 写同一 ref → aria 跟随悬停）。testid/data-command/origin 徽章/含空格
+         注记逐字保留（cdp-commands-e2e 与 regression-tests 依赖）。 -->
     <div
       v-if="showSlashMenu"
       ref="slashMenuRef"
@@ -314,22 +356,35 @@ onUnmounted(() => {
       @scroll="handleSlashMenuScroll"
     >
       <div
-        v-for="(cmd, i) in visibleCommands"
-        :key="cmd.name"
-        :class="['slash-menu__item', { active: i === selectedSlashIndex }]"
-        data-testid="slash-menu-item"
-        :data-command="cmd.name"
-        @click="selectSlashCommand(cmd)"
-        @mouseenter="hoverCommand(i)"
+        class="slash-menu__list"
+        role="listbox"
+        :aria-activedescendant="`slash-opt-${selectedSlashIndex}`"
+        aria-label="斜杠命令联想"
       >
-        <span class="slash-menu__name">/{{ cmd.name }}</span>
-        <span v-if="/\s/.test(cmd.name)" class="slash-menu__name" title="命令名含空格，点击仅插入首段，需手动输入完整名">（含空格，需手动输入）</span>
-        <span
-          v-if="originLabel(cmd.origin)"
-          class="slash-menu__origin"
-          data-testid="slash-menu-origin"
-          :data-origin="cmd.origin"
-        >{{ originLabel(cmd.origin) }}</span>
+        <div
+          v-for="(cmd, i) in visibleCommands"
+          :key="cmd.name"
+          :id="`slash-opt-${i}`"
+          role="option"
+          :aria-selected="i === selectedSlashIndex"
+          :class="['slash-menu__item', { active: i === selectedSlashIndex }]"
+          data-testid="slash-menu-item"
+          :data-command="cmd.name"
+          @click="selectSlashCommand(cmd)"
+          @mouseenter="hoverCommand(i)"
+        >
+          <span class="slash-menu__row">
+            <span class="slash-menu__name">/{{ cmd.name }}</span>
+            <span v-if="/\s/.test(cmd.name)" class="slash-menu__name" title="命令名含空格，点击仅插入首段，需手动输入完整名">（含空格，需手动输入）</span>
+            <span
+              v-if="originLabel(cmd.origin)"
+              class="slash-menu__origin"
+              data-testid="slash-menu-origin"
+              :data-origin="cmd.origin"
+            >{{ originLabel(cmd.origin) }}</span>
+          </span>
+          <span v-if="cmd.description" class="slash-menu__desc">{{ cmd.description }}</span>
+        </div>
       </div>
       <div v-if="matchingCommands.length === 0" class="slash-menu__status">
         <span v-if="commandStatus === 'loading'">正在读取 Claude Code 命令…</span>
@@ -349,12 +404,42 @@ onUnmounted(() => {
         :value="modelValue"
         :disabled="disabled"
         data-testid="chat-input-textarea"
-        placeholder="输入消息；输入 / 联想命令（↑↓ 选择，回车确认）"
+        placeholder="输入消息；输入 / 调用命令或技能（Shift+Enter 换行）"
         rows="1"
         @keydown="handleKeydown"
         @input="handleInput"
       />
-      <button type="button" data-testid="chat-send-button" :disabled="disabled || (!modelValue.trim() && !hasAttachments)" @click="submit">发送</button>
+    </div>
+    <!-- P4b（方案 C 内卡底栏 c-bar 1:1）：footer 双插槽——footer-left 由 ChatPage 注入
+         SessionToolbar（左组 附件/权限/上下文 + 右组 模型思考联合胶囊），footer-right 由
+         ChatPage 注入 AbortHoldButton（U2 起 sending 中断钮），发送钮居底栏最右。
+         U2（2026-11-30）：footer-right 锁定为恒定 34×34px 单一动作槽——hideSend
+         （= showAbortControl）时发送钮隐藏、中断钮原地接管同一槽位（严格互斥，零并排、
+         零水平跳动）；队列开且草稿非空（enqueueMode）时槽位切回可点入队发送钮。 -->
+    <div class="chat-input__footer">
+      <div class="chat-input__footer-left"><slot name="footer-left" /></div>
+      <div class="chat-input__footer-right"><slot name="footer-right" />
+        <!-- E1（slate-ui-completion）：发送钮——P4b 方案 C 改 34×34px 圆形向上箭头（原型
+             c-send 1:1）；「发送」语义由 aria-label/title 承载（圆形钮不放文本节点）；
+             testid/:disabled 表达式/@click 逐字保留（CDP 8 处依赖 testid；regression-tests.ts
+             disabled 正则钉同源）。v-show 隐藏不卸载（保 DOM 结构稳定，中断钮同位接管）。
+             U2：title 按 enqueueMode 切「加入队列/发送」（Enter 提交语义提示）。
+             P4：title 三态分流——enqueueMode → 入队、steerMode → 中途引导、默认 → 发送。 -->
+        <button
+          type="button"
+          data-testid="chat-send-button"
+          class="chat-input__send"
+          v-show="!hideSend"
+          :disabled="disabled || (!modelValue.trim() && !hasAttachments)"
+          aria-label="发送"
+          :title="enqueueMode ? '加入队列（Enter）；Shift+Enter 换行' : steerMode ? '中途引导（Enter）；Shift+Enter 换行' : '发送（Enter）；Shift+Enter 换行'"
+          @click="submit"
+        >
+          <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 19V5 M5 12l7-7 7 7" />
+          </svg>
+        </button>
+      </div>
     </div>
   </div>
 </template>
@@ -385,17 +470,45 @@ onUnmounted(() => {
   gap: 2px;
 }
 
+/* E4：listbox 内层容器——承载 role="listbox"（裁决 E-C3）；status/hint/provenance 在其外侧，
+   由外层 .slash-menu 的 flex column + 2px gap 排布（外层 gap 保留供两容器间间距）。 */
+.slash-menu__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* E4：item 改列布局（名行 + desc 行）；padding 0.5rem→0.3125rem——desc 入列后单项仍 ≤2.5rem，
+   保住既有 max-height 预算（算式见上方 .slash-menu 注释；预算字面零改动）。 */
 .slash-menu__item {
   display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.5rem 0.875rem;
+  flex-direction: column;
+  gap: 0.125rem;
+  padding: 0.3125rem 0.875rem;
   cursor: pointer;
 }
 
 .slash-menu__item:hover,
 .slash-menu__item.active {
   background: var(--color-panel-soft);
+}
+
+/* E4：名行（命令名 + 含空格注记 + 来源徽章）横向排布；origin 的 margin-left:auto 在行内右靠。 */
+.slash-menu__row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+/* E4：命令 desc muted 小字渲染在命令名下；超长 nowrap + ellipsis 截断（不撑破菜单宽度/爆高）。 */
+.slash-menu__desc {
+  color: var(--color-text-muted);
+  font-size: 0.6875rem;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .slash-menu__name {
@@ -449,16 +562,46 @@ onUnmounted(() => {
   /* 浮岛内部输入行：宽度与 padding 由外层 .chat-composer 统一约束（两行天然同宽，
      规避历史上 max-width≠width 导致的错位）。去掉自带背景与 border-top，融入卡片。 */
   width: 100%;
-  /* 底部 padding 收窄到 8px，缩短与下方工具栏（工作空间/模型/权限）的间距。 */
+  /* 底部 padding 收窄到 8px，缩短与下方底栏（footer）的间距。 */
   padding: 16px var(--chat-bottom-pad-x) 8px;
+}
+
+/* P4b（方案 C 内卡底栏 c-bar 1:1）：footer 左右两栏——左栏注入 SessionToolbar（flex:1
+   吃满，右组胶囊 margin-left:auto 推到最右），右栏为 34×34 单一动作槽（U2：发送钮/
+   AbortHoldButton 中断钮原地互斥接管）；栏间 6px 联合间隙（c-grp gap）。 */
+.chat-input__footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--chat-bottom-pad-x) 6px;
+}
+
+.chat-input__footer-left {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+/* U2（2026-11-30）：footer-right 锁定为恒定 34×34px 单一动作槽——发送钮（v-show）与
+   中断钮（AbortHoldButton，v-if）原地互斥接管同一槽位；定宽定高 + flex-shrink:0 +
+   去 gap，任何状态切换槽宽恒 34px，左侧模型/思考胶囊零水平跳动（U2-TC5 几何前提）。 */
+.chat-input__footer-right {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
 }
 
 textarea {
   min-width: 0;
   flex: 1;
-  border: 1px solid var(--color-border);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
-  background: var(--color-panel-soft);
+  background: transparent;
   color: var(--color-text);
   padding: 10px 14px;
   resize: none;
@@ -466,27 +609,67 @@ textarea {
   font-size: 0.875rem;
   line-height: 1.5;
   min-height: 42px;
-  /* 4 整行封顶（border-box 下 max-height 含边框）：4 行 line-height 1.5 × 0.875rem + 上下
-     padding 20px + 上下边框 2px = 22px 收尾 → calc(0.875rem * 1.5 * 4 + 22px)；medium 106px /
-     small 95.5px / large 116.5px 三档恰容 4 整行（旧 104px 漏算 2px 边框，medium/large 档
-     实际只容 3 整行）。超出由 overflow-y 滚动查看。高度自增由 autoResize() 驱动，max-height 在此兜底封顶。 */
-  max-height: calc(0.875rem * 1.5 * 4 + 22px);
+  /* 8 整行封顶（border-box 下 max-height 含边框）：8 行 line-height 1.5 × 0.875rem + 上下
+     padding 20px + 上下边框 2px = 22px 收尾 → calc(0.875rem * 1.5 * 8 + 22px)；medium 190px /
+     small 169px / large 211px 三档恰容 8 整行。超出由 overflow-y 滚动查看。高度自增由
+     autoResize() 驱动，max-height 在此兜底封顶。 */
+  max-height: calc(0.875rem * 1.5 * 8 + 22px);
   overflow-y: auto;
 }
 
+/* U11（对齐 ZCode / Antigravity）：整张输入浮岛的聚焦反馈由外层 .chat-composer:focus-within
+   唯一承载，内层 textarea 显式覆写全局 main.css 的 textarea:focus-visible，杜绝双套彩色聚焦框；
+   不改全局 main.css，设置页与弹窗普通表单的键盘焦点环不受影响。 */
+textarea:focus,
+textarea:focus-visible {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* E1：发送钮 ink 化——底/字走 A2 ink 语义对（墨石近黑/白，11 套旧板经 variables.css
+   回退 accent/on-accent，观感与改版前一致）；UI-v2 点 P3 方角化（原型 .send-btn 1:1）：
+   34×34px、border-radius: 9px 小圆角方块向上箭头（P4b 圆形形态退场）。不再挂
+   box-shadow: var(--ring-light-accent)，该 inset 暗边语义属「强调色表面」（variables.css），
+   ink 近黑表面无高光需求且原型 .send 亦无。聚焦环不在此声明（main.css 全局
+   button:focus-visible 2px accent outline 承担），本块不得加 outline:none。 */
 button {
-  align-self: flex-end;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
   border: 0;
-  border-radius: var(--radius-md);
-  background: var(--color-accent);
-  box-shadow: var(--ring-light-accent);
-  color: var(--color-on-accent);
-  padding: 10px 20px;
-  font-weight: 700;
+  border-radius: 9px;
+  background: var(--color-btn-ink);
+  color: var(--color-on-btn-ink);
+  cursor: pointer;
+  transition: filter var(--duration-fast) var(--ease-out);
+}
+
+/* hover 加深（实现稿 §1.2 裁决 brightness 手法：对 var 底色不做 color-mix 猜测，
+   12 板统一成立）；reduced-motion 下 --duration-fast 全局降为 1ms。 */
+button:hover:not(:disabled) {
+  filter: brightness(0.92);
 }
 
 button:disabled {
   cursor: not-allowed;
   opacity: 0.5;
+}
+
+/* P4b：向上箭头发送图标——stroke 随 currentColor 走钮字色（ink 对），1rem 与原型 c-send
+   16px 同档；aria-hidden 装饰性（发送语义由按钮 aria-label「发送」承载）。 */
+.send-icon {
+  width: 1rem;
+  height: 1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.9;
 }
 </style>

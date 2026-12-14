@@ -9,8 +9,10 @@ import * as path from 'node:path';
 
 import { IPC_CHANNELS } from '../../../shared/constants';
 import { resolveDefaultModel } from '../../../shared/settings-parser';
+// R1-P2-05（Round-1 修复）：桥接建会话钉死模型存档——解析与 SESSION_CREATE / 启动补钉同源。
+import { resolveSessionModel } from '../../../shared/session-model';
 import type { BridgeConfigSaveInput, BridgePlatformStatusEntry, BridgeBindingView, WechatQrcodeStatusResult, BridgeConfigGetResult, BridgeFeishuTestResult } from '../../../shared/types/bridge';
-import { getConfig } from '../config-manager';
+import { getConfig, getProviderModelSources } from '../config-manager';
 // 「网页访问（局域网）」P2：推送总线——webContents.send 等价收口（web 关闭时行为不变）。
 import { pushToMainWindow } from '../push-bus';
 import { getConnection } from '../../database/connection';
@@ -159,7 +161,25 @@ function buildManagerDeps(rt: BridgeRuntime): BridgeManagerDeps {
     // 成功后向主窗口广播 BRIDGE_SESSIONS_UPSERTED（fire-and-forget，webContents 已销毁则静默），
     // 渲染层据此去抖重拉会话列表，新桥接会话 ≤1s 进侧栏；未覆盖任何 IM 消息语义。
     createSession: (name, model, workingDir) => {
-      const session = sessionRepo.createSession(name, model, workingDir);
+      let session = sessionRepo.createSession(name, model, workingDir);
+      // R1-P2-05（Round-1 修复）：桥接建会话即钉死非空模型存档——与 SESSION_CREATE「创建即钉死」
+      // 同构：按建会话时全局默认（lastUsed）经 resolveSessionModel 解析有效 (provider.id, modelId)，
+      // 非空双值立即 updateSession 写行，新桥接会话自此锁定自身存档，不随桌面全局默认漂移
+      // （否则下次重启跑 backfill 前一直随全局默认漂移，违背计划 §4-P3.2）。供应商库为空时解析
+      // null：不写脏值，行保持 NULL 交由启动期 backfillLegacySessionModelOverrides 兜底补钉。
+      // 绝不调 recordLastUsedProviderModel——桥接建会话不写全局「最近使用」（与 SESSION_CREATE /
+      // SESSION_UPDATE 零写全局同约束，全局默认唯一写入点收口在 CHAT_SEND 消费点）。
+      {
+        const cfg = getConfig();
+        const resolved = resolveSessionModel(
+          { providerOverride: null, modelOverride: null },
+          { providerId: cfg.lastUsedProviderId, modelId: cfg.lastUsedModelId },
+          getProviderModelSources(),
+        );
+        if (resolved.provider && resolved.modelId) {
+          session = sessionRepo.updateSession(session.id, { providerOverride: resolved.provider.id, modelOverride: resolved.modelId }) ?? session;
+        }
+      }
       try {
         // P2（web-access 推送总线）：webContents.send 等价收口——建会话广播对已认证网页端同样可见。
         pushToMainWindow(IPC_CHANNELS.BRIDGE_SESSIONS_UPSERTED, { sessionId: session.id });

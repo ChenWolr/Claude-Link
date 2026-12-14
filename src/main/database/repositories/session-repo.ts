@@ -270,6 +270,14 @@ export function listWorkingDirCounts(): Map<string, number> {
   return new Map(rows.map((r) => [r.dir, r.c]));
 }
 
+/** UI13-P8：会话表 distinct 工作目录（按最近活动 MAX(updated_at) DESC，限量）。 */
+export function listRecentWorkingDirs(limit = 20): string[] {
+  const rows = getConnection()
+    .prepare("SELECT working_dir AS dir, MAX(updated_at) AS latest FROM sessions WHERE working_dir IS NOT NULL AND working_dir != '' GROUP BY working_dir ORDER BY latest DESC LIMIT ?")
+    .all(limit) as Array<{ dir: string }>;
+  return rows.map((r) => r.dir);
+}
+
 export function searchSessions(query: string): Session[] {
   const normalizedQuery = normalizeSearchText(query);
   const sessions = listSessions();
@@ -331,4 +339,38 @@ export function updateLastContextUsed(id: string, used: number, capacity: number
     )
     .run(used, capacity, at, id);
   return getSession(id);
+}
+
+// P3（五项增强 2026-12-01）存量老会话模型存档一次性幂等补钉（非 DDL 数据迁移）：
+// 查 provider_override / model_override 任一为 NULL 的行，对解析出非空双值的行在单事务内
+// UPDATE 两列——**不修改 updated_at**（补钉是存储格式升级，不是用户操作，不得打乱
+// 「最近操作」排序语义）。半边 NULL（如 (P1, NULL)）保留已有半边由 resolver 解析另一边；
+// 已有双非空行不进查询结果原样保留；重复启动零命中零写入（幂等）。解析由调用方注入
+// （index.ts 用 resolveSessionModel + 当前供应商库 + 全局默认），repo 层不依赖配置模块。
+// 返回补钉行数（供启动日志留痕）。
+export function backfillLegacySessionModelOverrides(
+  resolveForSession: (row: { providerOverride: string | null; modelOverride: string | null }) => {
+    providerId: string | null;
+    modelId: string | null;
+  },
+): number {
+  const db = getConnection();
+  const rows = db
+    .prepare(
+      'SELECT id, provider_override, model_override FROM sessions WHERE provider_override IS NULL OR model_override IS NULL',
+    )
+    .all() as Array<{ id: string; provider_override: string | null; model_override: string | null }>;
+  const update = db.prepare('UPDATE sessions SET provider_override = ?, model_override = ? WHERE id = ?');
+  const transaction = db.transaction((list: Array<{ id: string; provider_override: string | null; model_override: string | null }>) => {
+    let patched = 0;
+    for (const row of list) {
+      const resolved = resolveForSession({ providerOverride: row.provider_override, modelOverride: row.model_override });
+      if (resolved.providerId && resolved.modelId) {
+        update.run(resolved.providerId, resolved.modelId, row.id);
+        patched++;
+      }
+    }
+    return patched;
+  });
+  return transaction(rows);
 }

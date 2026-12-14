@@ -1,0 +1,96 @@
+// 本回路产物（2026-11-06 文件点击打开链路修复）的类型闸门；
+// 其余 ~249 个既有 tdd-* 脚本的覆盖缺口经探针实测 338 错误/83 文件（esnext/bundler 档），另行立项，不在本配置范围。
+// 收纳留痕（备忘(a)，round-005）：2026-11-15 eight-issues 批次 16 条新契约脚本入编译面（cae9441/ec67675/e5cbe15/3be0d7d 先例延续）=include :28-43 行（tdd-late-event-generation-guard / tdd-rr-autoretry-interrupt-mutex / tdd-treekill-symmetry-probe-order / tdd-session-naming-inflight-cancel / tdd-mcp-external-change-watch / tdd-mcp-workspace-scan-hook / tdd-mcp-skill-dirset-unify / tdd-send-route / tdd-queue-restore-gate / tdd-question-dialog-sidenav / tdd-collapse-unify / tdd-dev-stale-banner / tdd-web-parity-gaps / tdd-mcp-manual-scan / tdd-skill-three-level / tdd-turn-final-footnote）。
+{
+  "extends": "./tsconfig.scripts.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "target": "esnext",
+    "types": ["node"]
+  },
+  "include": [
+    "scripts/tdd-code-inline-fileref-verify.ts",
+    "scripts/tdd-file-preview-verify.ts",
+    "scripts/tdd-preview-outside-root-verify.ts",
+    "scripts/tdd-adjacent-text-merge-verify.ts",
+    "scripts/tdd-tokens-inkstone-verify.ts",
+    "scripts/tdd-b-layout-sidebar-verify.ts",
+    "scripts/tdd-r1r2-restore-verify.ts",
+    "scripts/tdd-c-chat-stream-verify.ts",
+    "scripts/tdd-ui-e-input-area-verify.ts",
+    "scripts/tdd-command-probe-cwd-refresh-verify.ts",
+    "scripts/tdd-activity-f1-f5-verify.ts",
+    "scripts/tdd-config-core-g1-g5-verify.ts",
+    "scripts/tdd-config-h1-h7-verify.ts",
+    "scripts/tdd-dialogs-i1-i10-verify.ts",
+    "scripts/tdd-late-event-generation-guard-verify.ts",
+    "scripts/tdd-rr-autoretry-interrupt-mutex-verify.ts",
+    "scripts/tdd-treekill-symmetry-probe-order-verify.ts",
+    "scripts/tdd-session-naming-inflight-cancel-verify.ts",
+    "scripts/tdd-mcp-external-change-watch-verify.ts",
+    "scripts/tdd-mcp-workspace-scan-hook-verify.ts",
+    "scripts/tdd-mcp-skill-dirset-unify-verify.ts",
+    "scripts/tdd-send-route-verify.ts",
+    "scripts/tdd-queue-restore-gate-verify.ts",
+    "scripts/tdd-question-dialog-sidenav-verify.ts",
+    "scripts/tdd-collapse-unify-verify.ts",
+    "scripts/tdd-dev-stale-banner-verify.ts",
+    "scripts/tdd-web-parity-gaps-verify.ts",
+    "scripts/tdd-mcp-manual-scan-verify.ts",
+    "scripts/tdd-skill-three-level-verify.ts",
+    "scripts/tdd-turn-final-footnote-verify.ts",
+    "scripts/tdd-regression-chain-sync-verify.ts",
+    "scripts/tdd-translate-zh-skip-verify.ts",
+    "scripts/tdd-translate-source-hint-verify.ts",
+    "scripts/tdd-translate-zh-guard-verify.ts",
+    "scripts/tdd-chat-ui-parity-structure-verify.ts",
+    "scripts/tdd-sidebar-collapse-lightweight-verify.ts",
+    "scripts/tdd-skill-probe-recovery-verify.ts",
+    "scripts/tdd-translation-order-throttle-verify.ts",
+    "scripts/tdd-git-branch-core-verify.ts",
+    "scripts/tdd-composer-git-branch-verify.ts",
+    "scripts/tdd-translation-display-instance-verify.ts",
+    "scripts/tdd-ui-v2-p1-welcome-workspace-verify.ts",
+    "scripts/tdd-ui-v2-p2-sidebar-hover-ops-verify.ts",
+    "scripts/tdd-ui-v2-p3-input-footer-verify.ts",
+    "scripts/tdd-ui-v2-p4-settings-nav-shell-verify.ts",
+    "scripts/tdd-ui-v2-p5-connection-dual-card-verify.ts",
+    "scripts/tdd-ui-v2-p6-skill-zcode-verify.ts",
+    "scripts/tdd-ui-v2-p7-mcp-zcode-verify.ts",
+    "scripts/tdd-ui-v2-p8-other-tabs-verify.ts",
+    "scripts/tdd-ui-polish-u1-workdir-verify.ts",
+    "scripts/tdd-ui-polish-u2-single-send-slot-verify.ts",
+    "scripts/tdd-ui-polish-u3-connection-drift-verify.ts",
+    "scripts/tdd-ui-polish-u3b-model-switch-toast-verify.ts",
+    "scripts/tdd-ui-polish-u4-queue-running-banner-verify.ts",
+    "scripts/tdd-ui-polish-u5-project-pagination-verify.ts",
+    "scripts/tdd-ui-polish-u6-project-avatar-remove-verify.ts",
+    "scripts/tdd-ui-polish-u7-session-time-verify.ts",
+    "scripts/tdd-ui-polish-u8-single-pin-slot-verify.ts",
+    "scripts/tdd-ui-polish-u9-sidebar-abort-remove-verify.ts",
+    "scripts/tdd-ui-polish-u10-cli-dialog-title-verify.ts",
+    "scripts/tdd-ui-polish-u11-input-focus-divider-verify.ts",
+    "scripts/tdd-translate-volcengine-replace-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-translate-bing-endpoint-remove-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-session-model-isolation-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-composer-queue-toggle-route-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-midrun-steer-bg-keepalive-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-graceful-abort-thinking-bridge-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-last-message-edit-recall-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-task-subagent-hold-stop-verify.ts", // 2026-12-01 五项增强新契约卷（P1–P8）
+    "scripts/tdd-a1-last-edit-inline-verify.ts", // 2026-12-05 七项修复与后台子代理新契约卷（A1–A7）
+    "scripts/tdd-a2-edit-resend-anchor-verify.ts", // 2026-12-05 七项修复与后台子代理新契约卷（A1–A7）
+    "scripts/tdd-a3-bg-subagent-backend-verify.ts", // 2026-12-05 七项修复与后台子代理新契约卷（A1–A7）
+    "scripts/tdd-a4-bg-subagent-frontend-verify.ts", // 2026-12-05 七项修复与后台子代理新契约卷（A1–A7）
+    "scripts/tdd-a5-a6-behavior-settings-verify.ts", // 2026-12-05 七项修复与后台子代理新契约卷（A1–A7）
+    "scripts/tdd-a7-pinned-breathing-priority-verify.ts", // 2026-12-05 七项修复与后台子代理新契约卷（A1–A7）
+    "scripts/tdd-bg-subagent-backend-r2-verify.ts", // 2026-12-10 后台子任务交互重构新契约卷
+    "scripts/tdd-bg-subagent-ux-frontend-verify.ts", // 2026-12-10 后台子任务交互重构新契约卷（B3 停止按钮收口 + 输入框上方单行分类提示）
+    "scripts/lib/bg-disable-zero-guard.ts", // R3-P2-07（2026-12-11 round3 F4）：禁用键零值检测器单源（a3 A3-09 与 r2 B1-10 共享导入）
+    "scripts/selftest-settings-mapping.ts", // P3-07：J4 同步卷补收类型门禁编译面（CliUsage 导入源修正后零错误）
+    "scripts/tdd-bugfix-hb10-chat-render-p3-verify.ts", // P3-07：J4 同步卷补收类型门禁编译面
+    "src/renderer/env.d.ts"
+  ]
+}

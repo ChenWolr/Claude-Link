@@ -404,7 +404,8 @@ check('分类上下文缺省时单参数调用仍可用（默认空 ctx）', () 
 console.log('=== 7c) Task 2 / review-v1 F7：provenance 证据扫描支持隔离 userHome ===');
 // 证据扫描不得依赖宿主真实 homedir（不同机器用户目录存在不同 Skill 时，同一会话命令会得到不同
 // provenance）。注入 userHome 后必须只扫该隔离目录；未注入时不把隔离目录当用户来源。
-const ORIGIN_TMP_ROOT = 'D:/software/Cache/temp';
+// 临时根同源解析（P2-8 脱敏口径）：CLAUDE_LINK_CACHE_ROOT ?? 系统临时目录/claude-link-cache。
+const ORIGIN_TMP_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache');
 const UNIQUE_SKILL = 'zzz-isolated-skill-test';
 check('注入 userHome 后，隔离目录 skill 被分类为 user-skill（不读真实 homedir）', () => {
   mkdirSync(ORIGIN_TMP_ROOT, { recursive: true });
@@ -784,7 +785,12 @@ check('新会话延迟持久化：暂态会话链路', () => {
   assert.ok(/async materializeActiveTransient/.test(sessionStore), '应有 materializeActiveTransient');
   assert.ok(sessionStore.includes('bindTransientAttachmentIds'), '物化应带暂态附件绑定');
   assert.ok(!/async createSession\(name/.test(sessionStore), '旧的点击即落库 createSession action 应删除');
-  const guardCount = (sessionStore.match(/if \(this\.activeSession\.transient\)/g) || []).length;
+  // R2-P3-3（Wave 2 R2-C）连带更新：setActiveSessionWorkingDir 留痕前置引入 await 往返，
+  // 暂态分支必须用入口捕获 target（过期引用防护，hb10-PERM-02 同款），旧拼写在该函数被
+  // `const target` + `if (target.transient)` 取代——该形态三重锚定（函数签名/target 捕获/
+  // target.workingDir 写入）计入 1 处，与旧拼写并列计数；阈值 ≥6 不放松。
+  const guardCount = (sessionStore.match(/if \(this\.activeSession\.transient\)/g) || []).length
+    + (/async setActiveSessionWorkingDir\(dir: string \| null\) \{[\s\S]{0,240}const target = this\.activeSession;[\s\S]{0,500}if \(target\.transient\) \{[\s\S]{0,120}target\.workingDir = dir;/.test(sessionStore) ? 1 : 0);
   assert.ok(guardCount >= 6, `会话级 setter 应有暂态内存分支（实际 ${guardCount} 处，含 rename）`);
   assert.ok(useChat.includes('store.activeSession?.transient'), 'sendMessage 应有暂态物化守卫');
   assert.ok(useChat.includes('materializeActiveTransient()'), '守卫应调用 materializeActiveTransient');
@@ -804,7 +810,7 @@ check('新会话延迟持久化：暂态会话链路', () => {
     'SessionCreateSpec 应含 permissionMode/thinkingLevel（F-1：暂态选择随物化落库）',
   );
   assert.ok(
-    /startTransientSession\(\) \{[\s\S]{0,450}?this\.sessionStreams\[oldId\]/.test(sessionStore),
+    /startTransientSession\(\) \{[\s\S]{0,700}?this\.sessionStreams\[oldId\]/.test(sessionStore),
     'startTransientSession 应保存离开会话的流式快照（F-2：与 switchSession 同构）',
   );
   assert.ok(
@@ -1239,12 +1245,15 @@ void (async () => {
     assert.ok(src.includes('runGlobalCommandProbe'), 'app.whenReady 应触发全局探测');
     assert.ok(src.includes('cancelGlobalCommandProbe'), '退出时应 cancelGlobalCommandProbe 防孤儿进程');
   });
-  // 菜单精简：仅 /命令名
-  check('菜单精简：ChatInput 仅 /命令名，无 desc/hint-arg', () => {
+  // 菜单：仅 /命令名（无 hint-arg）；E4 渲染 muted desc。
+  // 钉反转恢复（slate-ui-completion-1108-1428 裁决 E-C2「历史钉反转采纳」+ impl 报告 E4「反转钉同步」，
+  // 同回路口径见 tdd-ui-e-input-area-verify.ts §E4-01：命令 desc muted 小字渲染在命令名下；
+  // 历史精简钉的反转曾随该回路落盘并全绿，后被本脚本他点改钉覆盖丢失，此处按原裁决恢复反转语义）。
+  check('菜单：仅 /命令名（无 hint-arg）；E4 渲染 muted desc（UI 补全行为规范）', () => {
     const src = readFileSync(path.join('src', 'renderer', 'components', 'chat', 'ChatInput.vue'), 'utf8');
-    assert.ok(!src.includes('slash-menu__desc'), '不应再有 slash-menu__desc');
-    assert.ok(!src.includes('slash-menu__hint-arg'), '不应再有 slash-menu__hint-arg');
+    assert.ok(!src.includes('slash-menu__hint-arg'), '不应有 slash-menu__hint-arg');
     assert.ok(src.includes('/{{ cmd.name }}'), '菜单应显示 /命令名');
+    assert.ok(src.includes('slash-menu__desc'), 'E4：命令 desc 以 muted 小字渲染（slash-menu__desc 在场）');
   });
 
   console.log('=== 20) Review-v5 N7：globalFallback 不被 loading/degraded 清空 ===');
@@ -1457,8 +1466,13 @@ void (async () => {
     const group = readFileSync(path.join('src', 'renderer', 'utils', 'group-messages.ts'), 'utf8');
     assert.ok(group.includes("'system:init_write_skipped'"), 'group-messages 应让 init_write_skipped 独立展示（不进 fold）');
     // MessageBubble 对 system role 隐藏 bubble__role（避免「Claude」误导居中横幅）。
+    // UI13-P5 改钉（2026-11-14）：user「你」角色头移至气泡下方 caption 行，v-if 升格为同时
+    // 排除 system 与 user——system 隐藏语义不变，user 排除是 UI13-P5 新增契约（比原钉更严）。
     const bubble = readFileSync(path.join('src', 'renderer', 'components', 'chat', 'MessageBubble.vue'), 'utf8');
-    assert.ok(/v-if="message\.role !== 'system'"/.test(bubble), 'MessageBubble 对 system role 应隐藏 bubble__role');
+    assert.ok(
+      /v-if="message\.role !== 'system' && message\.role !== 'user'"/.test(bubble),
+      'MessageBubble 对 system/user role 应隐藏 bubble__role（UI13-P5：user 角色头已移至气泡下方 caption）',
+    );
   });
 
   // v3-P1（review-v3 P1）：plan/权限拒绝导致 /init 未写入（is_error=true）时也须发 init_write_skipped。
@@ -2121,7 +2135,7 @@ void (async () => {
     assert.ok(preload.includes('IPC_CHANNELS.COMMANDS_GLOBAL_CHANGED'), 'preload 应订阅该通道');
     const appVue = readFileSync(path.join('src', 'renderer', 'App.vue'), 'utf8');
     assert.ok(appVue.includes('onGlobalCommandsChanged'), 'App.vue 应注册全局广播消费');
-    assert.ok(appVue.includes('applyGlobalFallback'), 'App.vue 应调 commandStore.applyGlobalFallback');
+    assert.ok(appVue.includes('applyGlobalBroadcast'), 'App.vue 应调 commandStore.applyGlobalBroadcast（P2a §2.3 统一消费，fallback 内聚于 store）');
     const store = readFileSync(path.join('src', 'renderer', 'stores', 'command-store.ts'), 'utf8');
     assert.ok(store.includes('applyGlobalFallback'), 'command-store 应有 applyGlobalFallback action');
     const backend = readFileSync(path.join('src', 'main', 'modules', 'sdk-backend.ts'), 'utf8');
@@ -2174,7 +2188,17 @@ void (async () => {
     const stops = (idx.match(/stopCommandSourceWatcher\(\);/g) || []).length;
     assert.ok(stops >= 2, `window-all-closed 与 before-quit 都应停止 watcher（实际 ${stops}）`);
     assert.ok(/getUserHome:\s*effectiveUserHome/.test(idx), '用户级根锚点应注入 effectiveUserHome（禁裸 homedir 口径）');
-    assert.ok(/runGlobalCommandProbe\(mainWindow\)\s*:\s*false|runGlobalCommandProbe\(mainWindow\)\s*\)/.test(idx), 'index.ts 应透传探测启动结果（发现1）');
+    // D4（R3 P2-1/watch8）：旧正则 /runGlobalCommandProbe(mainWindow).../ 仅被 index.ts:265 注释行
+    // 文本命中（node 实证剥注释即失配），语义覆盖空洞——改钉 D2 现语义两条正向锚：
+    assert.ok(/triggerGlobalProbe: \(\) => true,/.test(idx), 'watcher 无条件跳过（D2）');
+    assert.ok(idx.includes('runGlobalCommandProbe(mainWindow);'), '启动直调保留');
+    // 剥注释自证：新钉不得依赖 :265 注释文本——在测试内以字符串变换模拟剔除该注释行后重跑同断言。
+    const idxNoComment = idx
+      .split(/\r?\n/)
+      .filter((l) => !l.includes('mainWindow ? runGlobalCommandProbe(mainWindow) : false'))
+      .join('\n');
+    assert.ok(/triggerGlobalProbe: \(\) => true,/.test(idxNoComment), '剥注释后 watcher 无条件跳过钉仍绿（D2）');
+    assert.ok(idxNoComment.includes('runGlobalCommandProbe(mainWindow);'), '剥注释后启动直调钉仍绿');
     const backend = readFileSync(path.join('src', 'main', 'modules', 'sdk-backend.ts'), 'utf8');
     assert.ok(/export function ensureGlobalCommandProbeFresh/.test(backend), 'D6 应导出节流重试');
     assert.ok(/lastGlobalProbeAttemptAt = Date\.now\(\)/.test(backend), 'runGlobalCommandProbe 应推进尝试时刻（成败都计节流窗口）');

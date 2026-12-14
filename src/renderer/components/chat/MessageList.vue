@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, watch, nextTick, computed, onMounted, onBeforeUnmount } from 'vue';
-import type { Message } from '../../../shared/types/session';
 import type { TurnFileDiffItem, TurnFileDiffTurnSummary } from '../../../shared/types/turn-file-diff';
 import MessageBubble from './MessageBubble.vue';
 import StreamRenderer from './StreamRenderer.vue';
@@ -10,15 +9,29 @@ import StalledBanner from './StalledBanner.vue';
 import ApiRetryBanner from './ApiRetryBanner.vue';
 import TurnFileChangesCard from './TurnFileChangesCard.vue';
 import TurnDiffDialog from './TurnDiffDialog.vue';
+import TranslationChrome from './TranslationChrome.vue';
+import TranslationViewport from './TranslationViewport.vue';
 import { groupMessagesForRender, computeStats, type RenderItem } from '../../utils/group-messages';
+import type { RenderableMessage } from '../../../shared/types/export-image';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { mapFinalTextToTurnStart } from '../../utils/turn-diff-attach';
 import { useSessionStore } from '../../stores/session-store';
 import { useTurnDiffStore, type TurnDiffPatchTarget } from '../../stores/turn-diff-store';
-import { shouldHidePersistedForStreaming } from '../../../shared/turn-boundary';
+import { useTranslationStore } from '../../stores/translation-store';
+// P7：编辑态 store（isBeingEdited 判定源）。
+import { useComposerEditStore } from '../../stores/composer-edit-store';
+import { selectContiguousPrefixSegments } from '../../../shared/translation-core';
+import { computeStreamDedupStartIndex, shouldHidePersistedForStreaming } from '../../../shared/turn-boundary';
+import { buildBackgroundTaskOutcomeMap, mergeBackgroundTaskOutcomes, type BackgroundTaskOutcome } from '../../../shared/task-notification';
+// P4（2026-11-21 批次）：turnFootnote interrupted/error 分支的耗时数字与②气泡脚注同一时钟格式
+// 入口（formatDurationClock 恒 m:ss/H:MM:SS）。本组件无 formatDurationMs 消费（streamTimerText
+// 已随计时器迁移出 MessageList，历史 C4 钉在 tdd-c-chat-stream 卷基线红面中）。
+import { formatDurationClock } from '../../../shared/format-duration';
 
 const props = defineProps<{
-  messages: Message[];
+  // B4（2026-12-10）：放宽为 RenderableMessage[]（Message 是其子类型，零破坏）——导出页
+  // 透传 runnerState.messages（全量 RenderableMessage 快照）时类型兼容。
+  messages: RenderableMessage[];
   streamingContent: string;
   streamingThinking: string;
   streamingTool: string;
@@ -30,6 +43,21 @@ const props = defineProps<{
 }>();
 
 const sessionStore = useSessionStore();
+const translationStore = useTranslationStore();
+// P7：编辑态 store 透传（isBeingEdited 判定 + editMessage emit 消费面）。
+const composerEditStore = useComposerEditStore();
+const emit = defineEmits<{
+  /** 点击最后一条真实用户消息的「编辑」钮（ChatPage 进入编辑态）。 */
+  editMessage: [message: RenderableMessage];
+  /** 点击「正在下方编辑」占位（聚焦底部主输入框，不滚动——TC15）。 */
+  focusComposer: [];
+}>();
+// 当前活动会话编辑中的目标消息 id（isBeingEdited 透传面）。
+const activeEditTargetMessageId = computed<string | null>(() => {
+  const sid = sessionStore.activeSession?.id;
+  if (!sid) return null;
+  return composerEditStore.activeEdit(sid)?.targetMessageId ?? null;
+});
 const container = ref<HTMLElement | null>(null);
 // OPT-6：内层内容 wrapper（ResizeObserver 观察面）。
 const innerRef = ref<HTMLElement | null>(null);
@@ -37,6 +65,56 @@ const innerRef = ref<HTMLElement | null>(null);
 // 主聊天流：parentAgentId === null 的消息（子 agent 过程抽到右侧「子Agent」Tab）。
 // 分组规则（最小颗粒度 + 因果配对 + 正文独立气泡）见 utils/group-messages.ts。
 const mainFlowMessages = computed(() => props.messages.filter((m) => !m.parentAgentId));
+
+// ── P7（五项增强 2026-12-01）：编辑入口判定 ────────────────────────────────
+// 桥接只读（bridgeLocked）与导出模式下不提供编辑（TC14 前端面）。
+const bridgeLocked = computed(() => sessionStore.activeSession?.bridgePlatform != null);
+// 反向扫描主流程消息：最后一条 role==='user' 且非 user:steer 的消息 id 才开放「编辑」
+//（TC01：仅最后一条真实用户消息；历史早期消息/助手/系统消息均不渲染）。
+const lastEditableUserMessageId = computed<string | null>(() => {
+  if (props.exportMode || bridgeLocked.value) return null;
+  for (let i = mainFlowMessages.value.length - 1; i >= 0; i--) {
+    const m = mainFlowMessages.value[i]!;
+    if (m.role === 'user') {
+      return m.processKind === 'user:steer' ? null : m.id;
+    }
+    if (m.role === 'assistant' || m.role === 'tool' || m.role === 'system') continue;
+  }
+  return null;
+});
+
+// C6（UI 补全）：中断回合最终正文 id 集合。渲染层推断（00-review-summary §5-D2② 裁决）：
+// 本回合存在中止系统行（system:aborted，cli-shared.ts:208 单点）且该气泡为回合最终正文，
+// 零 IPC/落库改动。合并单元沿用末段 id（ec67675）→ 推断 id 与渲染气泡 message.id 恒等。
+// B4（F-P1-04，2026-12-10 主对话去噪）：本 computed 的 source 严格采用「导出项存在且主流程为空时
+// 才兜底展平导出项，否则一律走全量主流程消息」——同时满足：① 主对话在线/分页导出均以全量消息
+// 切界（导出分页切片不含通知/中止行时脚注不丢失）；② tdd-c-chat-stream（导出项非空 + 主流程空 →
+// 走导出项展平）与 tdd-midrun-steer（正则同形）零破坏。注：computed 体内不得出现这些依赖标识符
+// 之外的内容（两份既有脚本会提取体求值）。
+const interruptedFinalTextIds = computed<Set<string>>(() => {
+  const source: RenderableMessage[] = props.exportItems && mainFlowMessages.value.length === 0 ? props.exportItems.flatMap((it) => (it.type === 'fold' ? it.messages : [it.message])) : mainFlowMessages.value;
+  const out = new Set<string>();
+  let aborted = false;
+  let lastBodyId: string | null = null;
+  const settle = (): void => {
+    if (aborted && lastBodyId) out.add(lastBodyId);
+    aborted = false;
+    lastBodyId = null;
+  };
+  for (const m of source) {
+    // R2-FE-P3-02（round-002）：user:steer 中途引导不切裂回合边界（对齐 D-08 /
+    // finalizeTurnTranslations 同口径）——steer 之后回合内 system:aborted 行与 assistant 最终
+    // 正文仍属同一回合，旧代码把 steer 当新回合边界提前 settle，丢 assistant「已中断」脚注。
+    // A4（2026-12-05）：system:task_notification（唤醒触发头）同为结算边界——后续唤醒轮被
+    // 用户中断（即使零正文）的「已中断」只作用于触发头之后的段，绝不向前污染上一轮已完成回复。
+    if (m.role === 'user' && m.processKind !== 'user:steer') { settle(); continue; } // 新回合边界：结算上一回合
+    if (m.processKind === 'system:task_notification') { settle(); continue; } // A4：唤醒触发头结算上一段
+    if (m.eventType === 'system' && m.processKind === 'system:aborted') aborted = true;
+    if (m.role === 'assistant' && m.eventType === 'message' && m.processKind === null) lastBodyId = m.id;
+  }
+  settle(); // 末回合
+  return out;
+});
 
 // ── 轮末文件改动卡片（turn-diff，计划 §4-P5）──
 // 挂载链：回合最终 assistant 正文（attachMap 锚点）→ summary 命中该回合 → 卡片挂正文气泡后；
@@ -125,10 +203,16 @@ const renderItems = computed<RenderItem[]>(() => {
   const hideText = props.streamingContent !== '';
   const hideThinking = props.streamingThinking !== '';
   if (!hideText && !hideThinking) return all;
-  // 本回合消息 id 集合（基于 store.messages 的 turnStartIndex）。
+  // 本回合消息 id 集合（A4：以 computeStreamDedupStartIndex 起算——切界锚定最后一条真实
+  // user 或最后一条 system:task_notification（唤醒触发头）中更靠后者，流式去重只作用于本次
+  // 唤醒触发头之后，绝不隐藏前序轮次已落库正文；computeTurnStartIndex 语义不变仍供别处）。
   const turnIds = new Set<string>();
-  const msgs = sessionStore.messages;
-  for (let i = sessionStore.turnStartIndex; i < msgs.length; i += 1) {
+  // R3-P2-03（2026-12-10 独立评审 round3）：改用主流程消息——嵌套 L2 system:task_notification
+  // （parentAgentId 非空）混入 sessionStore.messages 会在通知处错误切界（前序主流正文跌出
+  // turnIds 与流式块双显）；mainFlowMessages 已过滤，与下方去重对象 `all` 同源同界。
+  const msgs = mainFlowMessages.value;
+  const dedupStart = computeStreamDedupStartIndex(msgs);
+  for (let i = dedupStart; i < msgs.length; i += 1) {
     turnIds.add(msgs[i].id);
   }
   // 去重：落库即清（P1-5）后流式块只含「未落库的当前段」，已落库早段不再被本回合批量隐藏、
@@ -158,6 +242,54 @@ const renderItems = computed<RenderItem[]>(() => {
     out.push(item);
   }
   return out;
+});
+
+// F1（2026-11-15 八问题批次）：回合终态脚注——该回合最后内容块之后的独立载体（renderItems
+// 循环后的列表尾，正文结尾/工具+思考结尾/纯工具/纯文本四形态共用同一载体，与尾部消息类型无关）。
+// 数据源：当次回合内存 meta（use-chat turn_ended 两分支经 setTurnFootnote 无条件记账；markRunning
+// 新回合边界清槽 → 恒只显最新回合）。
+// P2（2026-11-21 批次）：success 形态不再渲染（信息无损——②气泡脚注与④TurnTimer 完成态在场）；
+// DB lastTurn* 回落是 success 形态专用载体（V12 只在成功回合双写）→ 一并不渲染（原
+// network_interrupted 让位判定随回落整体消失死亡代码化，一并删除）；interrupted/error 保留。
+// exportMode 不渲染（导出面不新增载体）；sending 期间回合未终，不渲染。
+const turnFootnote = computed<{ text: string; kind: 'interrupted' | 'error' } | null>(() => {
+  if (props.exportMode) return null;
+  if (props.sending) return null;
+  const sid = sessionStore.activeSession?.id;
+  if (!sid) return null;
+  const note = sessionStore.turnFootnote[sid];
+  if (note) {
+    // P2：success 形态不再渲染（信息无损——②气泡脚注与④TurnTimer 完成态在场）。
+    if (note.outcome === 'success') return null;
+    // P4：耗时数字与②气泡脚注同一时钟格式入口（恒 m:ss/H:MM:SS，不再小数秒）。
+    const dur = note.durationMs > 0 ? formatDurationClock(note.durationMs) : '';
+    if (note.outcome === 'interrupted') {
+      return { kind: 'interrupted', text: dur ? `已中断 · 运行 ${dur}` : '已中断' };
+    }
+    return { kind: 'error', text: dur ? `失败 · 运行 ${dur}` : '失败' };
+  }
+  return null;
+});
+
+// A4（2026-12-05，A4-06/07）+ B4（2026-12-10）：后台终态映射派生——持久化 system:task_notification
+// 与实时终态任务卡单源融合（IR2-P3-05 / F-P2-02 / F-P3-01）。
+//  - 数据源优先 props.messages（主对话在线/导出全量快照），为空时兜底展平 props.exportItems；
+//  - 导出模式（exportMode）只读持久化通知（buildBackgroundTaskOutcomeMap，分页切片不含通知也能
+//    从全量 messages 取到终态）；
+//  - 非导出模式调 mergeBackgroundTaskOutcomes 融合实时终态 live 卡（持久化短暂滞后时立即收敛）；
+//  - 真实变量名 sessionStore（F-P3-01 纠偏，非 store）。
+const taskOutcomesByToolUseId = computed<Record<string, BackgroundTaskOutcome>>(() => {
+  const sourceMsgs: RenderableMessage[] =
+    props.messages.length > 0
+      ? props.messages
+      : props.exportItems
+        ? props.exportItems.flatMap((it) => (it.type === 'fold' ? it.messages : [it.message]))
+        : [];
+  if (props.exportMode) {
+    return buildBackgroundTaskOutcomeMap([...sourceMsgs]);
+  }
+  const liveTasks = Object.values(sessionStore.activeBackgroundTasks);
+  return mergeBackgroundTaskOutcomes(sourceMsgs, liveTasks);
 });
 
 // 焦点跟随：发送中，最后一个 fold 自动展开（active）；用户手动展开过的保留。发送结束按 foldable 规则。
@@ -246,6 +378,10 @@ onMounted(() => {
   if (innerRef.value) resizeObserver.observe(innerRef.value);
 });
 
+// UI13-P11（条目 9）：代码块复制反馈 1.5s 计时器句柄收敛（成功/失败两路共用）——卸载全清，
+// 按钮已随 DOM 销毁，timer 到点不再触达已脱离的按钮元素。
+const copyResetTimers = new Set<ReturnType<typeof setTimeout>>();
+
 onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   resizeObserver = null;
@@ -254,7 +390,65 @@ onBeforeUnmount(() => {
     cancelAnimationFrame(scrollRafId);
     scrollRafId = null;
   }
+  // UI13-P11：代码块复制反馈计时器全清（含未到点的反馈窗口）。
+  for (const timer of copyResetTimers) clearTimeout(timer);
+  copyResetTimers.clear();
 });
+
+// ── P5 挂载点 B（2026-11-19 UI 五点批次）：流式中正文位原文/译文二选一（变体三·沉浸替换式）──
+// stream target entry 从 translation-store 投影查得（状态源在主进程）。stream-group 无角色行
+//（StreamRenderer.vue:23 注释提到的 .msg-label 标签行已不存在——stale 注释，不复活）。
+// A6（2026-11-23）：正文视口上方 .tr-chrome 行常显切换钮（正文非空即显），正文下方入口行已移除。
+// 导出模式不接翻译（exportMode 恒 undefined）。
+const streamEntry = computed(() => {
+  if (props.exportMode) return undefined;
+  return translationStore.forTarget(sessionStore.activeSession?.id, { kind: 'stream' });
+});
+const showStreamTranslation = computed(() => {
+  const e = streamEntry.value;
+  return !!e && e.showingTranslation && e.status !== 'stopped';
+});
+const streamTranslateState = computed<'idle' | 'translating' | 'done' | 'error'>(() => {
+  const s = streamEntry.value?.status;
+  if (s === 'translating') return 'translating';
+  if (s === 'error') return 'error';
+  if (s === 'done') return 'done';
+  return 'idle';
+});
+
+// T-F2（round-002 fix）：切换钮进度计数走 completedCount 口径——与 use-translation-display 的
+// translatedCount 同源同参（selectContiguousPrefixSegments(e.segments, e.status, e.totalSegments)，
+// 见该文件 :105），不再用 segments.length（乱序未回填槽会虚计，理论 off-by-one）。
+// 不实例化 use-translation-display 的申报（下述机制背景已随 2026-11-28 N1 私有化失效，见
+// use-translation-display.ts:64-70 注）：其模块级节流表曾闭包绑定「首个调用实例」的 refs，
+// MessageList 为常驻父组件——stop→重译（新 translationId）时本组件实例会先于 TranslationViewport
+// 抢建新 tid 的节流器，令视口 blocks 恒空。私有化后表已移入 composable 实例作用域
+//（use-translation-display.ts:71，各实例各持一份），该机制不复存在；此处维持仅内联同一纯函数
+// 取计数的最小实现不变（详见 round-002/fix-r2-transui-report.md 申报节）。
+const streamTranslatedCount = computed(() => {
+  const e = streamEntry.value;
+  if (!e) return 0;
+  return selectContiguousPrefixSegments(e.segments, e.status, e.totalSegments).completedCount;
+});
+
+// A6：流式切换钮点击路由（同挂载点 A）：未翻译（无 entry / stopped）→ START（源 = 当前流式全文）；
+// translating / done → toggleShowing（切回原文期间原文照常流入，译文在主进程后台继续补齐）。
+// 翻译进行中没有中止入口（用户裁决）；error 态由「重新翻译」钮走 onStreamRetry。
+function onStreamToggle(): void {
+  const sid = sessionStore.activeSession?.id;
+  if (!sid) return;
+  const e = streamEntry.value;
+  if (!e || e.status === 'stopped') {
+    if (!props.streamingContent.trim()) return;
+    void translationStore.start(sid, { kind: 'stream' }, props.streamingContent);
+    return;
+  }
+  translationStore.toggleShowing(e.translationId);
+}
+function onStreamRetry(): void {
+  const e = streamEntry.value;
+  if (e) void translationStore.retry(e.translationId);
+}
 
 // 发送者角色：fold（思考/工具过程）算 assistant 侧，message 按 role 判断。
 // 用于间距分组：同一发送者的连续消息间距收紧，发送者切换时间距加大。
@@ -289,15 +483,19 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
   if (ok) {
     button.textContent = '已复制';
     button.classList.add('code-block__copy--copied');
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      copyResetTimers.delete(timer);
       button.textContent = '复制';
       button.classList.remove('code-block__copy--copied');
     }, 1500);
+    copyResetTimers.add(timer);
   } else {
     button.textContent = '失败';
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      copyResetTimers.delete(timer);
       button.textContent = '复制';
     }, 1500);
+    copyResetTimers.add(timer);
   }
 }
 </script>
@@ -316,8 +514,19 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
             :stats="item.stats"
             :active="item.key === activeFoldId"
             :exportMode="exportMode"
+            :task-outcomes="taskOutcomesByToolUseId"
           />
-          <MessageBubble v-else :class="{ 'msg-transition': isSenderTransition(idx) }" :message="item.message" :exportMode="exportMode" />
+          <MessageBubble
+            v-else
+            :class="{ 'msg-transition': isSenderTransition(idx) }"
+            :message="item.message"
+            :exportMode="exportMode"
+            :interrupted="interruptedFinalTextIds.has(item.message.id)"
+            :can-edit="item.message.id === lastEditableUserMessageId"
+            :is-being-edited="item.message.id === (activeEditTargetMessageId ?? '')"
+            @edit="(m) => emit('editMessage', m)"
+            @focus-composer="emit('focusComposer')"
+          />
           <!-- 轮末文件改动卡（turn-diff）：仅挂 message 项后（fold 项不挂），见 turnDiffCards 计算注释。
                数据未拉到 / 进行中回合 / 无 summary 时整体缺席（sending 下降沿防抖重拉后自然显形）。 -->
           <TurnFileChangesCard
@@ -336,6 +545,14 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
             <button type="button" class="turn-diff-error__retry" title="重新拉取轮末改动摘要" @click="retryTurnDiffSummaries">重试</button>
           </div>
         </template>
+        <!-- F1（2026-11-15 八问题批次）：回合终态脚注独立载体——renderItems 循环后的列表尾
+             （「该回合最后内容块之后」由载体位置结构性保证：turn-diff 卡片/R3 提示行均挂循环内
+             item 后，脚注恒在其后；四形态一致可见）。sending 期间 stream-group 在场但脚注已被
+             computed v-if 排除，无交错。三 kind 色分离：success=muted / interrupted=warn / error=fail。 -->
+        <div v-if="turnFootnote" :class="['turn-footnote', `turn-footnote--${turnFootnote.kind}`]" data-testid="turn-footnote">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3.5 2" /></svg>
+          <span>{{ turnFootnote.text }}</span>
+        </div>
         <div v-if="streamingContent || streamingThinking || streamingTool || sessionStore.activeStalledInfo || sessionStore.activeApiRetryInfo || sessionStore.activeApiRetryTerminalFallback" class="stream-group" :class="{ 'msg-transition': isStreamTransition() }">
           <!-- 卡死检测横幅：主进程看门狗判定无响应时显形，提供 继续等待/重试/中断。 -->
           <StalledBanner />
@@ -346,7 +563,25 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
             <span class="tool-stream__label">🔧 正在调用工具…</span>
             <pre class="tool-stream__content">{{ streamingTool }}</pre>
           </div>
-          <StreamRenderer v-if="streamingContent" :content="streamingContent" />
+          <!-- A6（2026-11-23）：流式正文视口上方一行（与消息列同宽）右端的翻译切换钮——正文非空即常显，
+               状态 / 颜色 / 点击路由同 A5；流式正文为空时不显示。正文下方的入口行已移除。 -->
+          <div v-if="!exportMode && streamingContent.trim()" class="tr-chrome">
+            <TranslationChrome
+              :state="streamTranslateState"
+              :showing-translation="showStreamTranslation"
+              :translated-count="streamTranslatedCount"
+              :total-segments="streamEntry?.totalSegments ?? 0"
+              @toggle="onStreamToggle"
+              @retry="onStreamRetry"
+            />
+          </div>
+          <!-- P5 挂载点 B：正文位原文/译文二选一（变体三·沉浸替换式）——译文原位替换正文渲染，
+               showStreamTranslation=false 时回落 StreamRenderer（渲染逐字节不变）。 -->
+          <StreamRenderer v-if="streamingContent && !showStreamTranslation" :content="streamingContent" />
+          <TranslationViewport
+            v-else-if="streamingContent && showStreamTranslation && streamEntry"
+            :translation-id="streamEntry.translationId"
+          />
         </div>
       </div>
     </div>
@@ -436,8 +671,21 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
   gap: 0.25rem;
 }
 
+/* A6：流式翻译切换钮行（正文视口正上方，与消息列同宽；swap-pill 经 display:contents 参与
+   本行 flex、margin-left:auto 推行尾）。
+   选择器限定 `.stream-group > .tr-chrome`（A5 期修正，2026-11-25）：裸 `.tr-chrome` 会同时命中
+   TranslationChrome 根 span（子组件根节点带本组件 scope 属性）——父规则 display:flex 后加载胜，
+   span 被抬成收缩 flex item，margin-left:auto 只能推到 span 右端、贴不了行右缘（A2-B5 skip
+   申报的 scoped 双命中冲突，归 A5/A6 域收口）；行是 .stream-group 直接子级、span 不是，限定后
+   双命中消除。 */
+.stream-group > .tr-chrome {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* R3：轮末改动摘要加载失败轻提示——token 对齐 ChangesPanel .changes__error 横条
-   （--color-danger / --radius-sm / color-mix），宽度对齐轮末改动卡片（max-width: 752px），
+   （--color-danger / --radius-sm / color-mix），宽度随消息列拉伸（A2-5，与气泡右缘对齐），
    作为消息流内的行内轻提示（区别于面板顶部横条，不占面板布局）。 */
 .turn-diff-error {
   display: flex;
@@ -448,7 +696,6 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
   border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--color-danger) 8%, transparent);
-  max-width: 752px;
 }
 .turn-diff-error__text {
   flex: 1;
@@ -505,13 +752,19 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* A1-4（2026-11-23）：导出快照是静态长图，无法滚动——宽表格在会话里靠表格自身横向滚动（main.css
+   .markdown-body table 的 overflow:auto），进快照会被裁掉右半。导出模式改折行：块宽 fit-content，
+   内层表格在块内收缩换行（单元格已有 overflow-wrap:anywhere）。放得下的表格宽度仍 = max-content，
+   与改前一致。 */
+.message-list--export :deep(.markdown-body table:not(.d2h-diff-table)) {
+  width: fit-content;
+}
 
 .tool-stream {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-panel-soft);
   padding: 10px 14px;
-  max-width: 752px;
   box-shadow: inset 0 1px 2px rgba(0,0,0,0.08);
 }
 
@@ -534,5 +787,38 @@ async function handleCopyClick(event: MouseEvent): Promise<void> {
   color: var(--color-text-muted);
   max-height: 160px;
   overflow-y: auto;
+}
+
+/* F1（2026-11-15 八问题批次）：回合终态脚注载体——列表尾独立一行，与尾部消息类型无关。
+   三 kind 色分离：success=muted（与 .bubble__meta 同族）/ interrupted=warn / error=fail；
+   浅深双板全走 var()（零硬编码色值）；时钟 svg 与 bubble__meta-clock 同形（12px）。 */
+.turn-footnote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-footnote--interrupted {
+  color: var(--color-warn-strong);
+}
+
+.turn-footnote--error {
+  color: var(--color-fail-strong);
+}
+
+.turn-footnote svg {
+  width: 0.75rem;
+  height: 0.75rem;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.85;
 }
 </style>

@@ -34,7 +34,9 @@ export function mapFinalTextToTurnStart(messages: ReadonlyArray<RenderableMessag
   // 当前回合最后一条 assistant 正文 text 的消息 id。
   let latestTextId: string | null = null;
   for (const m of messages) {
-    if (m.role === 'user') {
+    // R1-P3-06（round-001）：与主进程 turn-boundary D-08 同口径——user:steer 是中途引导不是
+    // 回合起界，不切裂回合（引导后无新 assistant 直接 result 时脚注/卡片锚点不漂）。
+    if (m.role === 'user' && m.processKind !== 'user:steer') {
       // 回合收口：上一回合有「首条 user + 最终正文」才产出键，endMessageId=本条（下回合首条）user id。
       if (turnStartId !== null && latestTextId !== null) {
         map.set(latestTextId, { turnStartMessageId: turnStartId, endMessageId: m.id });

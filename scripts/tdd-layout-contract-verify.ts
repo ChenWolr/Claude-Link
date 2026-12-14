@@ -1,7 +1,10 @@
 // tdd-layout-contract-verify.ts
 // 配置页布局接线契约（结构文本契约）：钉住「配置页不再用 aspect-ratio:3/2 锁死工作区、
-// 不再用 ResizeObserver 实测舞台、内容列宽统一绑定 min(100%, var(--chat-bottom-max-width))、
-// 工作区 flex:1 填满舞台剩余高度」这一套消除「最大化 vs 还原不一致」的接线不变量。
+// 不再用 ResizeObserver 实测舞台、舞台 flex:1 填满主区剩余高度、连接页复合面板撑满」这一套
+// 消除「最大化 vs 还原不一致」的接线不变量。
+// P4（ui-v2 round-001）同步留痕：设置页外壳升级 ZCode 内嵌舞台 .settings-frame >
+// __scroll > .settings-col（旧 .settings-inner/--col-w 800px 列/.stage/.workbench 四件随
+// 横向 Tab 栏撤除整体退役），舞台/列宽契约按新外壳重锚（断言面=ConfigPage + AppLayout）。
 // 运行：npx tsx scripts/tdd-layout-contract-verify.ts
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
@@ -15,6 +18,7 @@ function check(name: string, fn: () => void): void {
 }
 
 const src = readFileSync(join(__dirname, '../src/renderer/pages/ConfigPage.vue'), 'utf8');
+const layoutSrc = readFileSync(join(__dirname, '../src/renderer/components/layout/AppLayout.vue'), 'utf8');
 const pmSrc = readFileSync(join(__dirname, '../src/renderer/components/providers/ProviderManager.vue'), 'utf8');
 const mlSrc = readFileSync(join(__dirname, '../src/renderer/components/providers/ProviderModelList.vue'), 'utf8');
 
@@ -32,23 +36,35 @@ check('配置页不再用 min(舞台宽, 舞台高×1.5) 双变量公式', () =>
   assert.ok(!/Math\.min\(w,\s*h\s*\*\s*1\.5\)/.test(src), '仍含 Math.min(w, h*1.5)——保留双变量取小');
 });
 
-check('内容列宽绑定统一 800px 契约 min(100%, var(--chat-bottom-max-width))', () => {
+check('舞台 .settings-frame 用 flex:1 填满主区剩余高度（min-height:0 解除最小尺寸钳制）', () => {
   assert.ok(
-    src.includes("'--col-w': 'min(100%, var(--chat-bottom-max-width))'"),
-    '--col-w 未绑定到 min(100%, var(--chat-bottom-max-width))',
+    /\.settings-frame\s*\{[^}]*flex:\s*1[^}]*min-height:\s*0[^}]*\}/s.test(src),
+    '.settings-frame 未用 flex:1 填满（可能仍是 flex:none）',
   );
 });
 
-check('工作区 .workbench 用 flex:1 填满舞台剩余高度', () => {
+check('设置态主区 workspace-main--config：panel 底 + 8px 内嵌（左贴侧栏零边距，右上呼吸）', () => {
+  assert.ok(layoutSrc.includes("'workspace-main--config': isConfigRoute"), 'AppLayout 缺 config 修饰类绑定');
+  assert.ok(/\.workspace-main--config\s*\{[^}]*background:\s*var\(--color-panel\);[^}]*padding:\s*8px 8px 8px 0;[^}]*\}/s.test(layoutSrc),
+    '.workspace-main--config 形态漂移（须 panel 底 + 8px 8px 8px 0）');
+});
+
+check('舞台滚动层 .settings-frame__scroll：flex:1 + 内部滚动；连接页变体 overflow:hidden + clamp 内距', () => {
   assert.ok(
-    /\.workbench\s*\{[^}]*flex:\s*1[^}]*\}/s.test(src),
-    '.workbench 未用 flex:1 填满（可能仍是 flex:none）',
+    /\.settings-frame__scroll\s*\{[^}]*flex:\s*1[^}]*overflow-y:\s*auto;[^}]*\}/s.test(src),
+    '.settings-frame__scroll 未承担舞台内部滚动',
+  );
+  assert.ok(
+    /\.settings-frame__scroll\.is-conn-layout\s*\{[^}]*overflow:\s*hidden;[^}]*padding:\s*clamp\([^}]*\}/s.test(src),
+    '连接页变体缺 overflow:hidden + clamp 内距',
   );
 });
 
-check('settings-inner 不再用 5% 百分比 gutter（改固定 2rem）', () => {
-  assert.ok(!/padding:\s*1\.5rem\s*5%/.test(src), '仍用 5% 百分比 gutter');
-  assert.ok(/padding:\s*1\.5rem\s*2rem\s*1\.75rem/.test(src), 'padding 未收敛到 2rem 固定值');
+check('内容列 .settings-col 居中契约（默认 880px；连接页 980px）', () => {
+  assert.ok(/\.settings-col\s*\{[^}]*max-width:\s*880px;[^}]*margin:\s*0 auto;[^}]*\}/s.test(src),
+    '.settings-col 默认列宽/居中形态漂移');
+  assert.ok(/\.settings-col\.is-conn-layout\s*\{[^}]*max-width:\s*980px;[^}]*\}/s.test(src),
+    '.settings-col 连接页 980px 变体漂移');
 });
 
 // ── 批 A：连接页窄容器响应式降级 ──

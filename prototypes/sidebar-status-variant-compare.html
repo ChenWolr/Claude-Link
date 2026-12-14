@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>侧栏会话卡 · 状态标识三变体对比</title>
+<style>
+/* ═══ token 与 variables.css（warm-paper 默认板）一致 ═══ */
+:root {
+  color-scheme: light;
+  --color-bg: #F8F4ED;
+  --color-panel: #F4F0EA;
+  --color-panel-soft: #FCFAF5;
+  --color-border: rgba(122, 96, 88, 0.18);
+  --color-border-strong: #D9D0C6;
+  --color-text: #3B3D3F;
+  --color-text-muted: #6A6C70;
+  --color-accent: #537D96;
+  --color-accent-strong: #456A80;
+  --color-on-accent: #FFFFFF;
+  --color-warn: #C9A227;
+  --color-warn-strong: #8A6D2B;
+  --color-danger: #8B3A3A;
+  --color-success: #4A9E5E;
+  --color-success-strong: #2E7D46;
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --radius-xs: 4px; --radius-sm: 8px; --radius-md: 12px; --radius-pill: 999px;
+  --ring-light: inset 0 -1px 0 rgba(0, 0, 0, 0.04);
+  --elevation-1: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 120ms;
+  --sidebar-width: 240px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: var(--color-bg); color: var(--color-text); font-family: var(--font-sans); font-size: 16px; padding: 28px 32px 40px; }
+
+/* ═══ 全局滚动条（main.css 一致：8px，容器悬停才显形） ═══ */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+*:hover::-webkit-scrollbar-thumb { background: var(--color-border); background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--color-text-muted); background-clip: padding-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+/* ═══ 对比页骨架（非应用 UI） ═══ */
+.page__head h1 { font-size: 16px; font-weight: 700; margin-bottom: 4px; }
+.page__head p { font-size: 12px; line-height: 1.6; color: var(--color-text-muted); margin-bottom: 20px; max-width: 1080px; }
+.panels { display: flex; align-items: flex-start; gap: 36px; }
+.panel { display: flex; flex-direction: column; width: var(--sidebar-width); }
+.panel__head { height: 60px; margin-bottom: 10px; padding-left: 2px; }
+.panel__head h2 { font-size: 13px; font-weight: 700; margin-bottom: 4px; }
+.panel__head p { font-size: 11px; line-height: 1.6; color: var(--color-text-muted); }
+.panel--current .panel__head h2 { color: var(--color-text-muted); font-weight: 600; }
+.slot .sidebar { height: 560px; border-radius: 10px; border: 1px solid var(--color-border); box-shadow: 0 8px 24px rgba(60, 40, 20, 0.06); }
+
+.legend { list-style: none; margin-top: 14px; padding: 0 2px; display: flex; flex-direction: column; gap: 6px; }
+.legend__item { display: flex; align-items: center; gap: 10px; font-size: 11px; line-height: 1.4; color: var(--color-text-muted); min-height: 22px; }
+.legend__item b { color: var(--color-text); font-weight: 600; }
+.legend__swatch { flex: none; width: 26px; display: grid; place-items: center; }
+/* C 栏图例样本是文字标签，样本槽加宽左对齐 */
+.v-quiet .legend__swatch { width: 64px; justify-content: flex-start; }
+.sample-card { position: relative; flex: none; width: 26px; height: 22px; border-radius: 5px; background: var(--color-panel-soft); border: 1px solid var(--color-border); }
+
+/* ═══════════ 侧栏（AppSidebar.vue 1:1） ═══════════ */
+.sidebar { display: flex; flex-direction: column; width: var(--sidebar-width); min-width: var(--sidebar-width); border-right: 1px solid var(--color-border-strong); background: var(--color-panel); padding: 14px 12px 12px; }
+.sidebar__brand { display: flex; align-items: center; gap: 9px; padding: 2px 4px 0; margin-bottom: 14px; }
+.brand-mark { display: grid; width: 20px; height: 20px; flex: none; place-items: center; border-radius: 6px; background: var(--color-accent); color: var(--color-on-accent); font-size: 0.59375rem; font-weight: 800; letter-spacing: 0.02em; }
+.sidebar__brand h1 { font-size: 0.8125rem; font-weight: 650; letter-spacing: -0.01em; }
+.new-button { display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-panel); color: var(--color-text); font-size: 0.8125rem; font-weight: 600; font-family: inherit; cursor: pointer; }
+.new-button:hover { background: var(--color-panel-soft); }
+.new-button svg { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--color-text-muted); stroke-width: 2; stroke-linecap: round; }
+.new-button kbd { margin-left: auto; font-family: inherit; font-size: 0.65625rem; color: var(--color-text-muted); border: 1px solid var(--color-border); border-radius: 4px; padding: 1px 5px; background: var(--color-bg); }
+.sidebar__search-wrap { position: relative; margin-top: 10px; }
+.sidebar__search-icon { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 13px; height: 13px; fill: none; stroke: var(--color-text-muted); stroke-width: 2; stroke-linecap: round; pointer-events: none; }
+.sidebar__search { width: 100%; height: 30px; border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--color-panel-soft); color: var(--color-text); padding: 0 30px 0 28px; font-size: 0.78125rem; font-family: inherit; outline: none; }
+.sidebar__search::placeholder { color: var(--color-text-muted); }
+.sidebar__search-slash { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-size: 0.65625rem; color: var(--color-text-muted); border: 1px solid var(--color-border); border-radius: 4px; padding: 0 5px; background: var(--color-panel); pointer-events: none; }
+.sidebar__tabs { display: flex; align-items: center; gap: 2px; margin-top: 12px; padding: 0 4px; border-bottom: 1px solid var(--color-border); }
+.sidebar__tab { position: relative; border: 0; background: none; cursor: pointer; padding: 6px 8px 8px; font-size: 0.78125rem; font-weight: 600; color: var(--color-text-muted); font-family: inherit; }
+.sidebar__tab--active { color: var(--color-text); }
+.sidebar__tab--active::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--color-accent); }
+.sidebar__multiselect { margin-left: auto; margin-bottom: 3px; display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-muted); cursor: pointer; }
+.sidebar__multiselect:hover { background: var(--color-panel-soft); color: var(--color-danger); }
+.sidebar__multiselect svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.sidebar__sessions { display: flex; min-height: 0; flex: 1; flex-direction: column; margin-top: 8px; padding: 0 2px 8px; overflow-y: auto; }
+/* 右侧三个变体栏：滚动条位置按修复后画法——居中于卡片右缘与侧栏右边缘之间（两侧各 7px）。
+   最左「现状」栏保持真实 CSS 不动，作为对照。 */
+.panel:not(.panel--current) .sidebar__sessions { margin-right: -5px; padding: 0 7px 8px 2px; }
+.sidebar__group { display: flex; align-items: baseline; gap: 6px; padding: 14px 6px 5px; }
+.sidebar__group:first-child { padding-top: 6px; }
+.sidebar__group__label { flex: 1; min-width: 0; font-size: 0.65625rem; font-weight: 650; letter-spacing: 0.07em; color: var(--color-text-muted); }
+.sidebar__group__count { flex: none; font-size: 0.65625rem; font-weight: 600; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+
+/* 会话卡（真实规则：无外边距，卡片紧贴堆叠） */
+.session-card { --card-bg: var(--color-panel-soft); position: relative; display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: var(--radius-md); background: var(--color-panel-soft); box-shadow: var(--ring-light), var(--elevation-1); border: 1px solid var(--color-border); color: var(--color-text); cursor: pointer; font-size: 0.8125rem; }
+.session-card:hover, .session-card.is-hover { --card-bg: color-mix(in srgb, var(--color-text) 4%, var(--color-panel-soft)); background: var(--card-bg); }
+.session-card.active { --card-bg: color-mix(in srgb, var(--color-accent) 8%, var(--color-panel-soft)); background: var(--card-bg); border-color: color-mix(in srgb, var(--color-accent) 45%, transparent); }
+.session-card.active:hover, .session-card.active.is-hover { --card-bg: color-mix(in srgb, var(--color-accent) 8%, var(--color-panel-soft)); background: var(--card-bg); }
+.session-card.active .session-card__name { font-weight: 600; }
+.session-card__row1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.session-card__name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.session-card__pin-mark { flex: none; width: 12px; height: 12px; fill: var(--color-accent); }
+.session-card__pending { flex: none; font-size: 0.6875rem; line-height: 1; padding: 2px 4px; border-radius: 4px; background: color-mix(in srgb, var(--color-warn) 16%, transparent); }
+.session-card__ops { display: flex; align-items: center; gap: 2px; flex: none; opacity: 0; }
+.session-card:hover .session-card__ops, .session-card:focus-within .session-card__ops, .session-card.is-hover .session-card__ops { opacity: 1; }
+.session-card__ops button { position: relative; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-muted); cursor: pointer; font-family: inherit; }
+.session-card__ops button:hover { background: color-mix(in srgb, var(--color-text) 8%, var(--color-panel-soft)); color: var(--color-text); }
+.session-card__ops svg { width: 13px; height: 13px; fill: currentColor; }
+.session-card__interrupt:hover { color: var(--color-danger) !important; }
+.session-card__row2 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.session-card__proj { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.6875rem; line-height: 1.6; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--color-panel-soft); border: 1px solid var(--color-border); color: var(--color-text-muted); }
+.session-card__time { margin-left: auto; flex: none; font-size: 0.6875rem; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.sidebar__footer { display: flex; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--color-border); }
+.settings-link { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--color-text); font-size: 0.78125rem; text-decoration: none; }
+.settings-link:hover { background: var(--color-panel-soft); }
+.settings-link svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+.sidebar__collapse { display: grid; width: 26px; height: 26px; margin-left: auto; padding: 0; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-muted); cursor: pointer; }
+.sidebar__collapse:hover { background: var(--color-panel-soft); color: var(--color-text); }
+.sidebar__collapse svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ═══════════ 状态语义色（session-display-status.ts 五态） ═══════════ */
+[data-state="running"] { --session-status-color: var(--color-warn); --session-status-text: var(--color-warn-strong); }
+[data-state="retrying"], [data-state="network_interrupted"] { --session-status-color: var(--color-danger); --session-status-text: var(--color-danger); }
+[data-state="completed"] { --session-status-color: var(--color-success); --session-status-text: var(--color-success-strong); }
+@keyframes st-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+/* ── 现状：22px 状态方块（AppSidebar.vue 逐字） ── */
+.session-card__status { flex: none; width: 22px; height: 22px; border-radius: 6px; background: var(--session-status-color, var(--color-border)); box-shadow: 0 0 0 0 color-mix(in srgb, var(--session-status-color, var(--color-warn)) 55%, transparent); animation: session-status-pulse 1.2s ease-in-out infinite; }
+[data-state="completed"] .session-card__status, [data-state="network_interrupted"] .session-card__status, [data-state="idle"] .session-card__status { box-shadow: none; animation: none; }
+@keyframes session-status-pulse { 0%, 100% { opacity: 1; box-shadow: 0 0 0 0 color-mix(in srgb, var(--session-status-color, var(--color-warn)) 55%, transparent); } 50% { opacity: 0.55; box-shadow: 0 0 0 4px transparent; } }
+
+/* ── 变体 A「状态点」：22px 方块 → 7px 圆点，位置与五态语义不变 ── */
+.v-dot .session-card__status { width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 3px color-mix(in srgb, var(--session-status-color) 18%, transparent); animation: st-pulse 1.2s ease-in-out infinite; }
+/* 静态态（已完成/已中断）实心点、无光环——光环只给「活着」的呼吸态 */
+.v-dot [data-state="completed"] .session-card__status, .v-dot [data-state="network_interrupted"] .session-card__status { box-shadow: none; }
+.v-dot [data-state="idle"] .session-card__status { background: transparent; box-shadow: none; }
+
+/* ── 变体 B「左缘条」：名称行无状态槽位，状态为卡片左缘 3×18px 短条 ── */
+.v-bar .session-card__status, .v-quiet .session-card__status { display: none; }
+.v-bar .session-card::before, .v-bar .sample-card::before { content: ''; position: absolute; left: -1px; top: 50%; transform: translateY(-50%); width: 3px; height: 18px; border-radius: 3px; background: var(--session-status-color); }
+.v-bar [data-state="idle"]::before { display: none; }
+.v-bar [data-state="running"]::before, .v-bar [data-state="retrying"]::before { animation: st-pulse 1.2s ease-in-out infinite; }
+
+/* ── 变体 C「安静常态 + 文字标签」：已完成/空闲不显示；活跃/异常态在第二行右端出文字 ── */
+.session-card__state { display: none; flex: none; align-items: center; gap: 4px; font-size: 0.6875rem; font-weight: 600; color: var(--session-status-text); white-space: nowrap; }
+.session-card__state i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--session-status-color); }
+.v-quiet [data-state="running"] > .session-card__state, .v-quiet [data-state="retrying"] > .session-card__state, .v-quiet [data-state="network_interrupted"] > .session-card__state,
+.v-quiet [data-state="running"] .session-card__state, .v-quiet [data-state="retrying"] .session-card__state, .v-quiet [data-state="network_interrupted"] .session-card__state { display: inline-flex; }
+.v-quiet [data-state="running"] .session-card__state i, .v-quiet [data-state="retrying"] .session-card__state i { animation: st-pulse 1.2s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .session-card__status, .v-bar .session-card::before, .v-bar .sample-card::before, .session-card__state i { animation: none; }
+}
+
+/* ── 附带发现（可选开关，默认关＝现状行为）：右上角操作钮组用 opacity 隐藏但仍占布局，
+   每张卡吃掉标题 46px（2 钮）～70px（3 钮）。开启后钮组改为悬停浮层：绝对定位在卡片
+   右上角（位置与现状一致）、带同底色渐隐遮罩盖住标题尾部，标题拿回这部分宽度。 ── */
+.switch { display: inline-flex; align-items: center; gap: 8px; margin: -8px 0 18px; font-size: 12px; color: var(--color-text); cursor: pointer; user-select: none; }
+.switch input { width: 14px; height: 14px; accent-color: var(--color-accent); margin: 0; }
+.switch span { color: var(--color-text-muted); }
+.ops-overlay .session-card__ops { position: absolute; top: 8px; right: 10px; z-index: 1; padding-left: 28px; border-radius: var(--radius-sm); background: linear-gradient(to right, transparent, var(--card-bg) 52%); }
+</style>
+</head>
+<body>
+  <header class="page__head">
+    <h1>侧栏会话卡 · 状态标识三变体</h1>
+    <p>四栏同一份数据、同一比例（侧栏 240px）。最左为现状对照；右侧三栏只有状态标识不同，侧栏其余部分与实际程序一致。「selftest 静态清单登记」为强制悬停态，展示右上角操作钮。右侧三栏的滚动条位置已按修复后画法（居中于卡片右缘与侧栏右边缘之间，两侧各 7px），鼠标移入会话列表可见；最左现状栏保持真实 CSS。</p>
+  </header>
+
+  <label class="switch"><input type="checkbox" id="ops-toggle"><span>附带对照：操作钮组改为「悬停浮层」，不再占用标题宽度（默认关＝现状行为）</span></label>
+
+  <div class="panels">
+    <section class="panel panel--current">
+      <header class="panel__head"><h2>现状（对照）</h2><p>22px 状态方块。「已完成」是粘性终态，几乎每张卡都顶着色块。</p></header>
+      <div class="slot"></div>
+      <ul class="legend">
+        <li class="legend__item" data-state="running"><span class="legend__swatch"><span class="session-card__status"></span></span><b>执行中</b>黄 · 呼吸</li>
+        <li class="legend__item" data-state="retrying"><span class="legend__swatch"><span class="session-card__status"></span></span><b>重试中</b>红 · 呼吸</li>
+        <li class="legend__item" data-state="network_interrupted"><span class="legend__swatch"><span class="session-card__status"></span></span><b>已中断</b>红</li>
+        <li class="legend__item" data-state="completed"><span class="legend__swatch"><span class="session-card__status"></span></span><b>已完成</b>绿</li>
+        <li class="legend__item" data-state="idle"><span class="legend__swatch"><span class="session-card__status"></span></span><b>空闲</b>灰</li>
+      </ul>
+    </section>
+
+    <section class="panel v-dot">
+      <header class="panel__head"><h2>变体 A · 状态点（已选定）</h2><p>方块缩成 7px 圆点，位置与五态语义不变。</p></header>
+      <div class="slot"></div>
+      <ul class="legend">
+        <li class="legend__item" data-state="running"><span class="legend__swatch"><span class="session-card__status"></span></span><b>执行中</b>黄 · 呼吸</li>
+        <li class="legend__item" data-state="retrying"><span class="legend__swatch"><span class="session-card__status"></span></span><b>重试中</b>红 · 呼吸</li>
+        <li class="legend__item" data-state="network_interrupted"><span class="legend__swatch"><span class="session-card__status"></span></span><b>已中断</b>红</li>
+        <li class="legend__item" data-state="completed"><span class="legend__swatch"><span class="session-card__status"></span></span><b>已完成</b>绿</li>
+        <li class="legend__item" data-state="idle"><span class="legend__swatch"><span class="session-card__status"></span></span><b>空闲</b>不显示</li>
+      </ul>
+    </section>
+
+    <section class="panel v-bar">
+      <header class="panel__head"><h2>变体 B · 左缘条</h2><p>名称行不再留状态槽位；状态改为贴在卡片左缘的 3px 短条。</p></header>
+      <div class="slot"></div>
+      <ul class="legend">
+        <li class="legend__item" data-state="running"><span class="legend__swatch"><span class="sample-card"></span></span><b>执行中</b>黄 · 呼吸</li>
+        <li class="legend__item" data-state="retrying"><span class="legend__swatch"><span class="sample-card"></span></span><b>重试中</b>红 · 呼吸</li>
+        <li class="legend__item" data-state="network_interrupted"><span class="legend__swatch"><span class="sample-card"></span></span><b>已中断</b>红</li>
+        <li class="legend__item" data-state="completed"><span class="legend__swatch"><span class="sample-card"></span></span><b>已完成</b>绿</li>
+        <li class="legend__item" data-state="idle"><span class="legend__swatch"><span class="sample-card"></span></span><b>空闲</b>无条</li>
+      </ul>
+    </section>
+
+    <section class="panel v-quiet">
+      <header class="panel__head"><h2>变体 C · 安静常态 + 文字</h2><p>已完成/空闲不显示；仅执行中、重试中、已中断在第二行右端出「● 文字」。</p></header>
+      <div class="slot"></div>
+      <ul class="legend">
+        <li class="legend__item" data-state="running"><span class="legend__swatch"><span class="session-card__state"><i></i><span>执行中</span></span></span><span>黄字 · 点呼吸</span></li>
+        <li class="legend__item" data-state="retrying"><span class="legend__swatch"><span class="session-card__state"><i></i><span>重试中</span></span></span><span>红字 · 点呼吸</span></li>
+        <li class="legend__item" data-state="network_interrupted"><span class="legend__swatch"><span class="session-card__state"><i></i><span>已中断</span></span></span><span>红字</span></li>
+        <li class="legend__item" data-state="completed"><span class="legend__swatch"></span><span><b>已完成</b>不显示</span></li>
+        <li class="legend__item" data-state="idle"><span class="legend__swatch"></span><span><b>空闲</b>不显示</span></li>
+      </ul>
+    </section>
+  </div>
+
+  <!-- 四栏共用模板：script 克隆，保证数据逐字一致 -->
+  <template id="tpl-sidebar">
+    <aside class="sidebar">
+      <div class="sidebar__brand"><div class="brand-mark">CL</div><h1>Claude Link</h1></div>
+      <div class="sidebar__new-wrap">
+        <button class="new-button" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          <span>新会话</span>
+          <kbd>Ctrl N</kbd>
+        </button>
+      </div>
+      <div class="sidebar__search-wrap">
+        <svg class="sidebar__search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input class="sidebar__search" type="search" placeholder="搜索会话标题">
+        <span class="sidebar__search-slash" aria-hidden="true">/</span>
+      </div>
+      <div class="sidebar__tabs" role="group" aria-label="会话分组方式">
+        <button class="sidebar__tab sidebar__tab--active" type="button">全部</button>
+        <button class="sidebar__tab" type="button">项目</button>
+        <button class="sidebar__multiselect" type="button" title="批量删除" aria-label="批量删除">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+        </button>
+      </div>
+      <nav class="sidebar__sessions">
+        <div class="sidebar__group"><span class="sidebar__group__label">今天</span><span class="sidebar__group__count">3</span></div>
+
+        <div class="session-card active" data-state="running">
+          <div class="session-card__row1">
+            <span class="session-card__status" role="img" aria-label="执行中" title="执行中"></span>
+            <span class="session-card__name">修复聊天页横向滚动条问题</span>
+            <div class="session-card__ops">
+              <button type="button" class="session-card__interrupt" title="长按 1 秒中断" aria-label="中断会话"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg></button>
+              <button type="button" class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+              <button type="button" class="session-card__delete" title="删除会话" aria-label="删除会话">×</button>
+            </div>
+          </div>
+          <div class="session-card__row2">
+            <span class="session-card__proj">claude-link</span>
+            <span class="session-card__time">14:02</span>
+            <span class="session-card__state" title="执行中"><i aria-hidden="true"></i><span>执行中</span></span>
+          </div>
+        </div>
+
+        <div class="session-card" data-state="completed">
+          <div class="session-card__row1">
+            <span class="session-card__status" role="img" aria-label="任务已完成" title="任务已完成"></span>
+            <svg class="session-card__pin-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg>
+            <span class="session-card__name">翻译设置 UI 三变体评审</span>
+            <div class="session-card__ops">
+              <button type="button" class="session-card__pinbtn" title="取消置顶"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+              <button type="button" class="session-card__delete" title="删除会话" aria-label="删除会话">×</button>
+            </div>
+          </div>
+          <div class="session-card__row2">
+            <span class="session-card__proj">claude-link</span>
+            <span class="session-card__time">11:37</span>
+          </div>
+        </div>
+
+        <div class="session-card" data-state="idle">
+          <div class="session-card__row1">
+            <span class="session-card__status" role="img" aria-label="空闲" title="空闲"></span>
+            <span class="session-card__name">agent2API 部署脚本排查与云服务器同步验证</span>
+            <div class="session-card__ops">
+              <button type="button" class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+              <button type="button" class="session-card__delete" title="删除会话" aria-label="删除会话">×</button>
+            </div>
+          </div>
+          <div class="session-card__row2">
+            <span class="session-card__proj">agent2api</span>
+            <span class="session-card__time">09:15</span>
+          </div>
+        </div>
+
+        <div class="sidebar__group"><span class="sidebar__group__label">昨天</span><span class="sidebar__group__count">3</span></div>
+
+        <div class="session-card" data-state="retrying">
+          <div class="session-card__row1">
+            <span class="session-card__status" role="img" aria-label="网络异常，正在重试" title="网络异常，正在重试"></span>
+            <span class="session-card__name">sidecar 进程崩溃分析</span>
+            <div class="session-card__ops">
+              <button type="button" class="session-card__interrupt" title="长按 1 秒中断" aria-label="中断会话"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg></button>
+              <button type="button" class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+              <button type="button" class="session-card__delete" title="删除会话" aria-label="删除会话">×</button>
+            </div>
+          </div>
+          <div class="session-card__row2">
+            <span class="session-card__time">昨天 10:03</span>
+            <span class="session-card__state" title="网络异常，正在重试"><i aria-hidden="true"></i><span>重试中</span></span>
+          </div>
+        </div>
+
+        <div class="session-card" data-state="network_interrupted">
+          <div class="session-card__row1">
+            <span class="session-card__status" role="img" aria-label="网络异常，已中断" title="网络异常，已中断"></span>
+            <span class="session-card__name">问题对话框三变体效果图</span>
+            <span class="session-card__pending" title="该会话有待确认的弹窗">⏳</span>
+            <div class="session-card__ops">
+              <button type="button" class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+              <button type="button" class="session-card__delete" title="删除会话" aria-label="删除会话">×</button>
+            </div>
+          </div>
+          <div class="session-card__row2">
+            <span class="session-card__time">昨天 20:44</span>
+            <span class="session-card__state" title="网络异常，已中断"><i aria-hidden="true"></i><span>已中断</span></span>
+          </div>
+        </div>
+
+        <div class="session-card is-hover" data-state="completed">
+          <div class="session-card__row1">
+            <span class="session-card__status" role="img" aria-label="任务已完成" title="任务已完成"></span>
+            <span class="session-card__name">selftest 静态清单登记</span>
+            <div class="session-card__ops">
+              <button type="button" class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+              <button type="button" class="session-card__delete" title="删除会话" aria-label="删除会话">×</button>
+            </div>
+          </div>
+          <div class="session-card__row2"><span class="session-card__time">昨天 16:20</span></div>
+        </div>
+
+        <div class="sidebar__group"><span class="sidebar__group__label">本周</span><span class="sidebar__group__count">3</span></div>
+
+        <div class="session-card" data-state="completed">
+          <div class="session-card__row1">
+            <span class="session-card__status" role="img" aria-label="任务已完成" title="任务已完成"></span>
+            <span class="session-card__name">v0.4.17 发布流程与 selftest 静态清单登记更新</span>
+            <div class="session-card__ops">
+              <button type="button" class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+              <button type="button" class="session-card__delete" title="删除会话" aria-label="删除会话">×</button>
+            </div>
+          </div>
+          <div class="session-card__row2"><span class="session-card__time">周一 18:30</span></div>
+        </div>
+
+        <div class="session-card" data-state="idle">
+          <div class="session-card__row1">
+            <span class="session-card__status" role="img" aria-label="空闲" title="空闲"></span>
+            <span class="session-card__name">MCP 冒烟隔离 profile</span>
+            <div class="session-card__ops">
+              <button type="button" class="session-card__pinbtn" title="置顶会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+              <button type="button" class="session-card__delete" title="删除会话" aria-label="删除会话">×</button>
+            </div>
+          </div>
+          <div class="session-card__row2"><span class="session-card__time">周一 15:12</span></div>
+        </div>
+
+        <div class="session-card" data-state="completed">
+          <div class="session-card__row1">
+            <span class="session-card__status" role="img" aria-label="任务已完成" title="任务已完成"></span>
+            <svg class="session-card__pin-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg>
+            <span class="session-card__name">turn-diff checkpoint 对齐与 rewind 回归</span>
+            <div class="session-card__ops">
+              <button type="button" class="session-card__pinbtn" title="取消置顶"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg></button>
+              <button type="button" class="session-card__delete" title="删除会话" aria-label="删除会话">×</button>
+            </div>
+          </div>
+          <div class="session-card__row2"><span class="session-card__time">周一 09:40</span></div>
+        </div>
+      </nav>
+      <div class="sidebar__footer">
+        <a class="settings-link" href="#">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0 .33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>配置</span>
+        </a>
+        <button class="sidebar__collapse" type="button" title="折叠侧栏" aria-label="折叠侧栏">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 4 7 8l3.5 4M6.5 4 3 8l3.5 4"/></svg>
+        </button>
+      </div>
+    </aside>
+  </template>
+
+  <script>
+    // 四栏克隆同一模板，保证数据一致；差异只来自各 panel 上的变体类
+    const tpl = document.getElementById('tpl-sidebar');
+    document.querySelectorAll('.panel .slot').forEach((slot) => slot.appendChild(tpl.content.cloneNode(true)));
+    document.getElementById('ops-toggle').addEventListener('change', (e) => document.body.classList.toggle('ops-overlay', e.target.checked));
+  </script>
+</body>
+</html>

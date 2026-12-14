@@ -21,7 +21,9 @@ function readIfExists(rel: string): string | null {
 }
 
 const composableSrc = readIfExists('../src/renderer/composables/use-hold-action.ts');
-const toolbarSrc = readIfExists('../src/renderer/components/chat/SessionToolbar.vue');
+// U2（2026-11-30）：中断钮（逻辑+模板+样式）已从 SessionToolbar.vue 原样迁入独立组件
+// AbortHoldButton.vue——C 组接入契约读取目标随迁（断言字面零放松）。
+const toolbarSrc = readIfExists('../src/renderer/components/chat/AbortHoldButton.vue');
 const chatPageSrc = readIfExists('../src/renderer/pages/ChatPage.vue');
 const appHeaderSrc = readIfExists('../src/renderer/components/layout/AppHeader.vue');
 const e2eRealSrc = readIfExists('../scripts/cdp-real-window-e2e.mjs');
@@ -136,8 +138,10 @@ function fakePointer(opts: { x?: number; y?: number } = {}): PointerEvent {
     preventDefault: () => {},
   } as unknown as PointerEvent;
 }
-function fakeKey(key: string, repeat = false): KeyboardEvent {
-  return { key, repeat, preventDefault: () => {} } as unknown as KeyboardEvent;
+// preventDefault 可选计数 stub（R4-F1）：传入 pd 对象则每次调用计数 +1，用于观测拦截/放行；
+// 不传时保持原 no-op 语义（既有用例调用点不变）。
+function fakeKey(key: string, repeat = false, pd?: { count: number }): KeyboardEvent {
+  return { key, repeat, preventDefault: () => { if (pd) pd.count += 1; } } as unknown as KeyboardEvent;
 }
 
 await check('B1 单击（<durationMs 松开）不触发 onComplete', async () => {
@@ -315,13 +319,105 @@ await check('B10 满时长完成后同 tick sending 翻 false → 不二次触�
   assert.equal(calls, 1, `doneTimer 已被 watch 清掉，不应二次触发（实际 ${calls} 次）`);
 });
 
-console.log('\n=== C 组 · SessionToolbar.vue 接入契约 ===');
-
-await check('C1 title 常驻「长按 1 秒中断」', () => {
-  assert.ok(toolbarSrc!.includes('title="长按 1 秒中断"'), '中断按钮缺常驻 title');
+// B11–B14（R4-F1/F-r3-A-1）：round-002 放行窗口收窄（holding 中 repeat 帧 preventDefault、
+// 不重复 beginHold）的真执行行为钉。preventDefault 观测用 fakeKey 计数 stub；
+// 「beginHold 不重复触发」以 holdProgress 不归零 + 恰触发一次读出（重复 beginHold 会把进度清 0 重计时）。
+await check('B11 Space 首按 → preventDefault 调用 + holding 启动（R4-F1 钉①）', async () => {
+  const m = await loadHold();
+  if (!m) throw new Error('use-hold-action 模块不存在');
+  const pd = { count: 0 };
+  const h = m.useHoldAction(() => {}, { durationMs: 60 });
+  h.onKeydown(fakeKey(' ', false, pd));
+  assert.equal(pd.count, 1, `Space 首按应 preventDefault 恰 1 次（实际 ${pd.count} 次）`);
+  assert.equal(h.holding.value, true, 'Space 首按应启动 holding');
+  h.resetHold();
 });
 
-await check('C2 指针五件套 + 键盘两件接入；pointerdown 带 .prevent 吃原生 click', () => {
+await check('B12 holding 中 repeat 帧 → preventDefault 且不重复 beginHold：holding/进度不归零、恰触发一次（R4-F1 钉②）', async () => {
+  const m = await loadHold();
+  if (!m) throw new Error('use-hold-action 模块不存在');
+  const pd = { count: 0 };
+  let calls = 0;
+  const h = m.useHoldAction(() => { calls += 1; }, { durationMs: 60 });
+  h.onKeydown(fakeKey(' ', false, pd)); // 首按启动（已被拦 1 次）
+  assert.equal(h.holding.value, true, '首按应启动 holding');
+  await pump(4, 2); // 小步泵两帧推进进度（<durationMs，不满）
+  const progressBefore = h.holdProgress.value;
+  assert.ok(progressBefore > 0, `泵帧后进度应已上行（实际 ${progressBefore}）`);
+  const pdBefore = pd.count;
+  h.onKeydown(fakeKey(' ', true, pd)); // holding 中 repeat 连发帧
+  assert.equal(pd.count, pdBefore + 1, `holding 中 repeat 帧应 preventDefault（实际增量 ${pd.count - pdBefore}）`);
+  assert.equal(h.holding.value, true, 'repeat 帧不应改变 holding 观测');
+  // caveat（M5-A-1）：进度不归零观测无法单独区分『拦后 return』与『拦后误调 beginHold』——
+  // beginHold 为 composable 内部无外部观测面；本组主拦截力在 preventDefault 计数断言。
+  assert.equal(h.holdProgress.value, progressBefore, 'repeat 帧不应重置进度（重复 beginHold 会把 holdProgress 归 0）');
+  await pumpUntil(() => calls >= 1);
+  assert.equal(calls, 1, `原 hold 计时不受 repeat 帧干扰，应恰好触发一次（实际 ${calls} 次）`);
+  h.resetHold();
+});
+
+await check('B13 resetHold 后的 repeat 帧 → 不 preventDefault、不启动 hold（R4-F1 钉③：放行窗口只收窄到未持按）', async () => {
+  const m = await loadHold();
+  if (!m) throw new Error('use-hold-action 模块不存在');
+  const pd = { count: 0 };
+  let calls = 0;
+  const h = m.useHoldAction(() => { calls += 1; }, { durationMs: 60 });
+  h.onKeydown(fakeKey(' ', false, pd)); // 首按启动
+  assert.equal(h.holding.value, true, '首按应启动 holding');
+  h.resetHold(); // 显式复位（如 sending watch 取消路径）
+  assert.equal(h.holding.value, false, 'resetHold 应复位 holding');
+  const pdBefore = pd.count; // =1：仅首按拦的那次
+  h.onKeydown(fakeKey(' ', true, pd)); // 复位后的 repeat 帧：未持按 → 放行
+  assert.equal(pd.count, pdBefore, `未持按的 repeat 帧不应 preventDefault（实际增量 ${pd.count - pdBefore}）`);
+  assert.equal(h.holding.value, false, '未持按的 repeat 帧不应启动 hold');
+  await pump();
+  assert.equal(calls, 0, `放行的 repeat 帧不应触发 onComplete（实际 ${calls} 次）`);
+});
+
+await check('B14 Enter 首按 preventDefault 启动；holding 中 repeat 帧 preventDefault 且不重复 beginHold（R4-F1 钉④，与①②同构）', async () => {
+  const m = await loadHold();
+  if (!m) throw new Error('use-hold-action 模块不存在');
+  const pd = { count: 0 };
+  let calls = 0;
+  const h = m.useHoldAction(() => { calls += 1; }, { durationMs: 60 });
+  h.onKeydown(fakeKey('Enter', false, pd)); // 同构①：首按
+  assert.equal(pd.count, 1, `Enter 首按应 preventDefault 恰 1 次（实际 ${pd.count} 次）`);
+  assert.equal(h.holding.value, true, 'Enter 首按应启动 holding');
+  await pump(4, 2);
+  const progressBefore = h.holdProgress.value;
+  assert.ok(progressBefore > 0, `泵帧后进度应已上行（实际 ${progressBefore}）`);
+  h.onKeydown(fakeKey('Enter', true, pd)); // 同构②：holding 中 repeat
+  assert.equal(pd.count, 2, `holding 中 Enter repeat 帧应 preventDefault（实际 ${pd.count} 次）`);
+  assert.equal(h.holding.value, true, 'repeat 帧不应改变 holding 观测');
+  // caveat（M5-A-1）：进度不归零观测无法单独区分『拦后 return』与『拦后误调 beginHold』——
+  // beginHold 为 composable 内部无外部观测面；本组主拦截力在 preventDefault 计数断言。
+  assert.equal(h.holdProgress.value, progressBefore, 'repeat 帧不应重置进度');
+  await pumpUntil(() => calls >= 1);
+  assert.equal(calls, 1, `原 hold 计时不受 repeat 帧干扰，应恰好触发一次（实际 ${calls} 次）`);
+  h.resetHold();
+});
+
+console.log('\n=== C 组 · 中断钮组件（AbortHoldButton.vue，U2 迁入自 SessionToolbar）接入契约 ===');
+
+await check('C1 title/aria 动态绑定（A4 裁决 R1 同步）：getAbortTitleText(0) === 常驻「长按 1 秒中断」、getAbortTitleText(2) 含连带中止提示、按钮 :title/:aria-label 动态绑定', async () => {
+  // A4（2026-12-05 裁决 R1）：title 从静态字面改动态绑定（backgroundTaskCount>0 时诚实连带
+  // 中止提示）；0 后台任务时 getAbortTitleText(0) 与原静态字面逐字一致（零回归）。
+  const composerUi = readIfExists('../src/shared/composer-ui.ts');
+  assert.ok(composerUi, 'src/shared/composer-ui.ts 不存在');
+  assert.ok(composerUi.includes('中止主回合将同时中止运行中的') && composerUi.includes("n > 0") && composerUi.includes("getAbortTitleText"), 'getAbortTitleText 缺裁决 R1 双分支形态');
+  // 行为断言：真实函数 0/2 两档输出（0=原字面零回归；2=含连带中止提示）。
+  // R1-P3-02（round-002 修复）：旧写法 `void import(...).then(async assert)` 是孤儿 Promise——
+  // then 回调内的断言失败逃逸 check 计数（C1 仍显 ✅）。改在 await check 的 async 回调内
+  // await import（对齐 tdd-ui-v2-p3-input-footer-verify.ts P3-T4 形态），断言失败进 check → 退出码。
+  const m = await import('../src/shared/composer-ui');
+  assert.equal(m.getAbortTitleText(0), '长按 1 秒中断');
+  assert.equal(m.getAbortTitleText(2), '长按 1 秒中断（中止主回合将同时中止运行中的 2 个后台子任务）');
+  assert.ok(toolbarSrc!.includes(':title="abortTitle"'), '中断按钮 title 未动态绑定 abortTitle');
+  assert.ok(toolbarSrc!.includes(':aria-label="abortAriaLabel"'), '中断按钮 aria-label 未动态绑定 abortAriaLabel');
+  assert.ok(toolbarSrc!.includes('backgroundTaskCount?: number'), 'AbortHoldButton 缺 backgroundTaskCount 可选 prop');
+});
+
+await check('C2 指针五件套 + 键盘两件接入；pointerdown 带 .prevent 抑制默认行为，click 仍派发（阻冒泡由调用方 @click.stop 承担）', () => {
   for (const binding of [
     '@pointerdown.prevent="onAbortPointerDown"',
     '@pointermove="onAbortPointerMove"',
@@ -339,7 +435,8 @@ await check('C3 内层进度填充 span：width 绑定 holdProgress', () => {
   assert.ok(toolbarSrc!.includes('ctl__abort-fill'), '缺内层进度填充 span');
   assert.ok(/width: `\$\{abortHoldProgress\}%`/.test(toolbarSrc!), '填充宽度未绑定 abortHoldProgress');
   const fill = toolbarSrc!.match(/\.ctl__abort-fill\s*\{[^}]*\}/)?.[0] ?? '';
-  assert.ok(fill.includes('color-mix'), '填充未用 color-mix');
+  // 渐变尾钉原型基准 token（option-a-zcode-native-v2 L451）：--color-danger-ink 实存于 variables.css。
+  assert.ok(fill.includes('var(--color-danger-ink)'), '填充渐变尾未用 var(--color-danger-ink)（原型 1:1 基准配方）');
 });
 
 await check('C4 holding 态可视反馈：.ctl__btn--abort-holding 规则存在', () => {
@@ -431,12 +528,12 @@ await check('D7 选择器 document 级 Esc preventDefault 双保险（review R3-
   const pmSrc = readIfExists('../src/renderer/components/chat/ProviderModelSelector.vue');
   assert.ok(tlSrc, 'ThinkingLevelSelector.vue 不存在');
   assert.ok(pmSrc, 'ProviderModelSelector.vue 不存在');
-  const tlFn = tlSrc!.match(/function handleEscape[\s\S]{0,400}?\n\}/)?.[0] ?? '';
+  const tlFn = tlSrc!.match(/function handleEscape[\s\S]{0,600}?\r?\n\}/)?.[0] ?? '';
   assert.ok(
     /event\.preventDefault\(\)/.test(tlFn) && /showMenu\.value = false/.test(tlFn),
     'ThinkingLevelSelector handleEscape 消费 Esc 时未 preventDefault（菜单开时 Esc 应标记已消费，双保险急停避让）',
   );
-  const pmFn = pmSrc!.match(/function handleEscape[\s\S]{0,400}?\n\}/)?.[0] ?? '';
+  const pmFn = pmSrc!.match(/function handleEscape[\s\S]{0,600}?\r?\n\}/)?.[0] ?? '';
   assert.ok(
     /event\.preventDefault\(\)/.test(pmFn) && /close\(\)/.test(pmFn),
     'ProviderModelSelector handleEscape 消费 Esc 时未 preventDefault（菜单开时 Esc 应标记已消费，双保险急停避让）',

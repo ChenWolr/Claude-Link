@@ -5,6 +5,12 @@
 // ③haltQueue 幂等闸带 standby 条件；④runTaskNow=cancelTimers→插队→popExecute；⑤settleCurrent 发
 // task_settled；⑥CHAT_SEND 挂 beginUserTurn+exit 兜底、CHAT_ABORT 挂 abortHalt。
 // 纯源码 + 纯函数断言，不依赖 Electron 运行时。
+// [2026-11-15 eight-issues 批次 A3 最小同步] 随 A3 最小同步：恢复门接管禁用（00 规范 A3 契约），
+// 旧字面已强制移除——§11「ChatInput disabled 判据保留」旧钉所钉的 ChatPage 绑定字面即被反转点
+//（全仓唯一出现处，无合法途径保留），改钉新形态：:disabled 换 computed chatInputDisabled。
+// [2026-12-01 五项增强 P4 最小同步] chatInputDisabled 再收窄为恢复门单判据 queueRecovering
+//（旧 (sending && !queueEnabled) 锁死分支按计划 P4.1-4 移除；本文件 §11 钉面同步，与
+// scripts/tdd-queue-restore-gate-verify.ts 同口径）。升级裁决 dwfq-7c72e36e-1 采纳（2026-11-15）。
 import { readFileSync, existsSync } from 'node:fs';
 import {
   sanitizeTaskDelayMinutes,
@@ -157,7 +163,10 @@ function fnBody(source: string, signature: string): string {
   check('engine: armAfterTurn 开关关保留 switch_off', fnBody(engine, 'function armAfterTurn').includes("'switch_off'"));
   check('engine: armFromUserAction 以 standby 为前置', fnBody(engine, 'function armFromUserAction').includes("state.status !== 'standby'"));
   const armUserBody = fnBody(engine, 'function armFromUserAction');
-  check('engine: armFromUserAction 守卫开关+可执行任务+无活动进程', armUserBody.includes('queueEnabled') && armUserBody.includes('getPendingTasks(sessionId)') && armUserBody.includes('getActiveProcess(sessionId)'));
+  // round-001 B7 批撞钉最小同步（R1-P2-06 / B2 批申报变更）：armFromUserAction 活动守卫由
+  // getActiveProcess(sessionId) 升级为 isAnyTurnInFlight(sessionId)（前台占坑+锁+pending+活跃
+  // 后台任务全量谓词——后台驻留期点「恢复」不再起假倒计时）；守卫面严格超集，断言语义收紧非放松。
+  check('engine: armFromUserAction 守卫开关+可执行任务+无活动进程', armUserBody.includes('queueEnabled') && armUserBody.includes('getPendingTasks(sessionId)') && armUserBody.includes('isAnyTurnInFlight(sessionId)'));
 
   check('engine: 导出 runTaskNow', engine.includes('export function runTaskNow'));
   const runNowBody = fnBody(engine, 'export function runTaskNow');
@@ -168,9 +177,11 @@ function fnBody(source: string, signature: string): string {
   check('engine: runTaskNow 不再拦截已暂停任务', !runNowBody.includes('已暂停的任务请先恢复'));
   check('engine: runTaskNow 对 paused 任务先解除暂停', runNowBody.includes('if (task.paused) taskRepo.setTaskPaused(taskId, false)'));
   check('engine: runTaskNow 守卫队列开关', runNowBody.includes('queueEnabled'));
-  // hb12-P2-11 最小同步：runTaskNow 守卫改用谓词 isUserTurnInFlight（内部含 getActiveProcess，
-  // 另纳 chatSendLocks/pendingFirstPrompt——直发 prepare 窗口内不可 run-now），守卫语义加严不改松。
-  check('engine: runTaskNow 守卫活动进程', runNowBody.includes('isUserTurnInFlight(') || runNowBody.includes('getActiveProcess('));
+  // hb12-P2-11 最小同步 + P4 最小同步（2026-12-01）：runTaskNow 守卫谓词更名
+  // isUserTurnInFlight → isForegroundTurnInFlight（前台三分量不变：getActiveProcess/
+  // chatSendLocks/pendingFirstPrompt；后台子任务维度按计划 P4.1-5 拆给自动出队全量谓词
+  // isAnyTurnInFlight，手动插队允许后台驻留期人工执行——守卫语义不放松）。
+  check('engine: runTaskNow 守卫活动进程', runNowBody.includes('isUserTurnInFlight(') || runNowBody.includes('isForegroundTurnInFlight(') || runNowBody.includes('getActiveProcess('));
 
   check('engine: settleCurrent 发 task_settled（中断路径唯一信号）', fnBody(engine, 'function settleCurrent').includes("'task_settled'"));
 
@@ -202,9 +213,14 @@ function fnBody(source: string, signature: string): string {
   check('engine: popExecute 置 status running + currentTaskId', popBody.includes("state.status = 'running'") && popBody.includes('state.currentTaskId = task.id'));
   check('engine: popExecute 写 executedHistory running 条目', popBody.includes("outcome: 'running'"));
   check('engine: popExecute 发 task_started', popBody.includes("'task_started'"));
-  check('engine: popExecute 的 child exit 兜底存在', popBody.includes("child.on('exit'"));
-  check('engine: exit 兜底以 currentTaskId 匹配为闸（result 先到自然失效）', popBody.includes('state.currentTaskId !== task.id'));
-  check('engine: exit 兜底调 noteTurnOutcome', popBody.includes('noteTurnOutcome(sessionId, code === 0'));
+  // A-2 round-002 最小同步：popExecute 内 exit 兜底块已抽取为 attachQueueExitFallback（R2-BE-P2-03，
+  // 原块原样内聚）——以下三条钉取材面改为 popExecute 函数体 + attachQueueExitFallback 函数体拼接，
+  // check 名称与语义不变：「兜底存在 / currentTaskId 闸 / noteTurnOutcome 分类」三点仍被钉住。
+  const exitFallbackBody = /function attachQueueExitFallback\([\s\S]*?\n\}/.exec(engine)?.[0] ?? '';
+  const popAndFallbackBody = popBody + exitFallbackBody;
+  check('engine: popExecute 的 child exit 兜底存在', popAndFallbackBody.includes("child.on('exit'"));
+  check('engine: exit 兜底以 currentTaskId 匹配为闸（result 先到自然失效）', popAndFallbackBody.includes('state.currentTaskId !== task.id'));
+  check('engine: exit 兜底调 noteTurnOutcome', popAndFallbackBody.includes('noteTurnOutcome(sessionId, code === 0'));
   check('engine: popExecute 建消息带 parentTaskId', popBody.includes('parentTaskId: task.id'));
   check('engine: prepare/spawn 失败→settle failed + haltQueue', popBody.includes("settleCurrent(sessionId, 'failed', mainWindow)"));
 
@@ -375,13 +391,26 @@ function fnBody(source: string, signature: string): string {
 // ── 11) ChatPage.vue：两路收敛 ──
 {
   const chatPage = read('../src/renderer/pages/ChatPage.vue');
-  check('ChatPage: 入队判据 sending+queueEnabled（queueEnabled && (sending || 引擎running双保险)）', /queueEnabled\.value && \(sending\.value \|\|/.test(chatPage));
-  check('ChatPage: 软防线 queueState running 双保险', /taskStore\.queueState\.status === 'running'/.test(chatPage));
+  // P4 最小同步（2026-12-01）：A2 内联入队判据（queueEnabled && (sending || queueBusy ||
+  // unknown)）随发送路由单源化被 resolveComposerSendRoute 真值表委托替代——钉面改钉
+  // 单源委托形态（sendRoute computed 调 resolveComposerSendRoute + handleSend 分发），
+  // 语义不变：入队仍以 queueEnabled 为总闸（真值表 effectiveQueueOn）。
+  check('ChatPage: 入队判据单源委托 resolveComposerSendRoute（P4 真值表，queueEnabled 总闸内含）', /const sendRoute = computed\(\(\) => resolveComposerSendRoute\(\{/.test(chatPage) && /resolveComposerSendRoute\(/.test(chatPage));
+  check('ChatPage: 引擎双保险平移——enqueue 分支走 taskStore.addTask（queueState 快照面保留派生）', /route === 'enqueue'/.test(chatPage) && chatPage.includes("taskStore.queueState.status === 'countdown'"));
   check('ChatPage: 入队走 taskStore.addTask', chatPage.includes('taskStore.addTask(sessionId, payload)'));
   check('ChatPage: 其余走 sendMessage', chatPage.includes('sendMessage(payload)'));
   check('ChatPage: 删旧队列发送路由', !chatPage.includes(OLD_QUEUE_SEND));
   check('ChatPage: 删 isQueueSession 三路路由', !chatPage.includes('isQueueSession'));
-  check('ChatPage: ChatInput disabled 判据保留', chatPage.includes(':disabled="sending && !queueEnabled"'));
+  // 随 A3 最小同步：恢复门接管禁用（00 规范 A3 契约），旧内联字面已强制移除（头注留痕）；
+  // P4 最小同步（2026-12-01）：chatInputDisabled 收窄为恢复门单判据（旧 (sending &&
+  // !queueEnabled) 锁死分支按计划 P4.1-4 移除，路由改由 composer-ui 真值表分流），
+  // 恢复门禁用语义保留——新钉口径 = queueRecovering 判据仍在 computed 内（与
+  // scripts/tdd-queue-restore-gate-verify.ts A3-1① 同口径）。
+  const chatDisabledIdx = chatPage.indexOf('const chatInputDisabled = computed');
+  const chatDisabledBody = chatDisabledIdx > -1 ? chatPage.slice(chatDisabledIdx, chatPage.indexOf(');', chatDisabledIdx)) : '';
+  check('ChatPage: ChatInput disabled 判据（恢复门 computed 接管，queueRecovering 保留）',
+    chatPage.includes(':disabled="chatInputDisabled"')
+    && chatDisabledBody.includes('queueRecovering.value'));
 }
 
 // ── 12) MessageBubble.vue：来自队列标 ──

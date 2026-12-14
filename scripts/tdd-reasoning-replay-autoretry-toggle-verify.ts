@@ -64,9 +64,12 @@ check('行为/外观 tab 边界可定位', behaviorTabStart >= 0 && appearanceTa
 const behaviorTab = behaviorTabStart >= 0 && appearanceTabStart > behaviorTabStart
   ? configPage.slice(behaviorTabStart, appearanceTabStart)
   : '';
+// round-004 G1 单源上移（J4 最小同步）：页面挂单源——等强度改钉「页面挂单源 + shared 清单含字段」。
 check('PERSISTED_FIELDS 纳入 autoRetryReasoningReplay（自动保存链）', (() => {
-  const m = configPage.match(/const PERSISTED_FIELDS = \[[\s\S]*?\] as const;/);
-  return !!m && m[0].includes("'autoRetryReasoningReplay'");
+  if (!configPage.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;')) return false;
+  const sharedFields = (readRel('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  return sharedFields.includes("'autoRetryReasoningReplay'");
 })());
 check('行为 tab 有「上游错误自动重试」toggle（field--toggle 形态 + checkbox 绑定）', (() => {
   const at = behaviorTab.indexOf('上游错误自动重试');

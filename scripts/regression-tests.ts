@@ -104,8 +104,8 @@ function testTurnTimingContracts(): void {
   assert.ok(timerIdx > composerIdx && timerIdx < inputIdx, 'TurnTimer 须在浮岛内、ChatInput 之前（紧贴输入框）');
   // MessageList 不再内嵌 turn-timer（旧计时器已迁出，避免重复显示）。
   assert.ok(!messageList.includes('turn-timer'), 'MessageList 不得再内嵌 turn-timer');
-  // MessageBubble：结束耗时用共享 formatDurationMs 口径 + 时钟图标 + tabular-nums。
-  assert.ok(messageBubble.includes('formatDurationMs'), 'MessageBubble 结束耗时须复用 formatDurationMs');
+  // MessageBubble：结束耗时用共享时钟格式口径（P4：formatDurationClock 恒 m:ss/H:MM:SS）+ 时钟图标 + tabular-nums。
+  assert.ok(messageBubble.includes('formatDurationClock'), 'MessageBubble 结束耗时须复用 formatDurationClock（P4 时钟格式单源）');
   assert.ok(messageBubble.includes('bubble__meta-clock'), 'MessageBubble 结束耗时须带时钟图标');
   assert.ok(messageBubble.includes('font-variant-numeric: tabular-nums'), '结束耗时数字须 tabular-nums 防抖动');
 }
@@ -679,15 +679,30 @@ async function testAttachmentPromptBuilderContracts(): Promise<void> {
       assert.ok(chatSendStart >= 0, '须注册 CHAT_SEND');
       // hb12-P2-2 最小同步：CHAT_SEND 的 exit 兜底插入已知终态让位分支（~200B），函数体变长，
       // 断言窗口 4500→6000（断言语义不变：仍要求 promote 位于 spawn 之后的顺序不变量）。
-      const chatSendBody = ipcHandlers.slice(chatSendStart, chatSendStart + 6000);
+      // P5 最小同步（2026-12-01 五项增强）：CHAT_SEND 头部新增后台驻留复用块（~3.5KB，兼容复用/
+      // setModel / BACKGROUND_RESTART_REQUIRED 确认链），窗口 6000→15000；驻留复用块含自身的
+      // createMessageWithAttachments（驻留 push 路径），首个 idxCreate 命中驻留块——顺序断言改按
+      // 「常规 spawn 路径锚点 spawnForChat(sessionId」前的最后一个 createMessageWithAttachments
+      // 语义（round-002 B4 恢复顺序强断言）：prepare < 落库 < spawn < promote 四点顺序；
+      // 常规路径最终落库锚 = spawnForChat(sessionId 之前最后一个 createMessageWithAttachments
+      // （lastIndexOf on slice(0, idxSpawn)），跳过驻留复用块内更早的落库点；同时保留 ≥2 处
+      // 落库点断言兼容驻留路径。
+      // B5 最小同步（2026-12-03 R1-P0-01）：CHAT_SEND 头部新增 sdkMessageUuid 无条件落库 +
+      // userMessageUuid 透传（~7KB），窗口 15000→22000；断言语义不变：仍要求
+      // prepare < 落库 < spawn < promote 顺序不变量。
+      const chatSendBody = ipcHandlers.slice(chatSendStart, chatSendStart + 22000);
       const idxActive = chatSendBody.indexOf('getActiveProcess(sessionId)');
       const idxPrepare = chatSendBody.indexOf('prepareAttachmentPrompt');
-      const idxCreate = chatSendBody.indexOf('createMessageWithAttachments');
       const idxSpawn = chatSendBody.indexOf('spawnForChat(sessionId');
       const idxPromote = chatSendBody.indexOf("markAttachmentsStatus(prepared.attachmentIds, 'message')");
       assert.ok(idxActive >= 0 && idxPrepare > idxActive, 'prepare 须在 active 检查之后');
-      assert.ok(idxCreate > idxPrepare, '落库须在 prepare 之后');
-      assert.ok(idxSpawn > idxCreate, 'spawn 须在落库之后');
+      assert.ok(
+        (chatSendBody.match(/createMessageWithAttachments/g) ?? []).length >= 2,
+        '落库点须 ≥2 处（常规 CHAT_SEND 路径 + P5 驻留复用路径）',
+      );
+      const idxCreate = chatSendBody.slice(0, idxSpawn).lastIndexOf('createMessageWithAttachments');
+      assert.ok(idxPrepare >= 0 && idxCreate > idxPrepare, '常规路径最终落库须在 prepare 之后');
+      assert.ok(idxSpawn > idxCreate, 'spawn 须在常规路径落库之后');
       assert.ok(idxPromote > idxSpawn, '升格 message 须在 spawn/send 成功之后');
 
       assert.ok(messageRepo.includes('promoteAttachments'), 'message-repo 须支持 promoteAttachments');
@@ -707,7 +722,9 @@ async function testAttachmentPromptBuilderContracts(): Promise<void> {
       assert.ok(ipcHandlers.includes("killProcess(sessionId, 'session_cleanup')"), 'CHAT_SEND 启动链同步失败须清理 entry');
       assert.ok(ipcHandlers.includes('spawned'), 'CHAT_SEND 须记录 spawn 是否已占坑');
       assert.ok(/if \(type === 'result'\)[\s\S]*?deleteEntry\(sessionId, entry\);[\s\S]*?emitExit\(0\);[\s\S]*?return;/.test(sdkBackend), 'result 终态须先释放 entry 再通知退出');
-      assert.ok(/if \(isCurrentEntry\(sessionId, entry\) && !gotResult\)[\s\S]*?deleteEntry\(sessionId, entry\);[\s\S]*?emitExit/.test(sdkBackend), '流末合成终态须先释放 entry 再通知退出');
+      // B3 最小同步（2026-12-03 R1-P1-03）：runQuery 闭包 gotResult 提升为 entry 字段，守卫字面随字段形同步；
+      // 断言语义不变：仍要求无 result 守卫 → 先释放 entry → 再通知退出。
+      assert.ok(/if \(isCurrentEntry\(sessionId, entry\) && entry\.gotResult !== true\)[\s\S]*?deleteEntry\(sessionId, entry\);[\s\S]*?emitExit/.test(sdkBackend), '流末合成终态须先释放 entry 再通知退出');
       assert.ok(sdkBackend.includes('let exitEmitted = false'), 'SDK query exit 回调须幂等');
       // 队列语义 v3：出队执行体改名 popExecute；spawn/prepare 失败 → settle 'failed' + 熔断（不再回队）。
       assert.ok(/async function popExecute\(/.test(taskQueue), '队列出队执行体须为 async popExecute');
@@ -736,12 +753,16 @@ function testAttachmentDraftUiContracts(): void {
   const draftStore = readFileSync(new URL('../src/renderer/stores/chat-draft-store.ts', import.meta.url), 'utf8');
   const appVue = readFileSync(new URL('../src/renderer/App.vue', import.meta.url), 'utf8');
 
-  // 1) AttachmentDraftList 出现在 .chat-composer 之前
-  const idxList = chatPage.indexOf('<AttachmentDraftList');
+  // 1) AttachmentDraftList 附件浮岛位置（slate-ui-completion E6/裁决 E-C5 连带改钉：「composer 之前」
+  //    旧位已退场——附件行入岛，composer 开标签之后；TurnTimer 之后/输入行之前的细序链由
+  //    tdd-ui-e-input-area-verify.ts E6-01 ① 钉，此处按 E-input-area-impl.md §6.5 处方补全四索引链）。
   const idxComposer = chatPage.indexOf('class="chat-composer"');
+  const idxList = chatPage.indexOf('<AttachmentDraftList');
+  const idxTimer = chatPage.indexOf('<TurnTimer');
+  const idxInput = chatPage.indexOf('<ChatInput');
   assert.ok(idxList >= 0, 'ChatPage 须挂载 AttachmentDraftList');
   assert.ok(idxComposer >= 0, 'ChatPage 须有 .chat-composer');
-  assert.ok(idxList < idxComposer, '附件草稿列表须在 .chat-composer 之前');
+  assert.ok(idxComposer < idxList && idxTimer < idxList && idxList < idxInput, '附件草稿列表须在浮岛内（TurnTimer 之后、ChatInput 之前）');
 
   // 2) 拖放高亮 class（非常驻边框）
   assert.ok(chatPage.includes("'chat-composer--drag'"), '须有拖放高亮 class');
@@ -946,7 +967,11 @@ function testAttachmentTask7AContracts(): void {
   assert.ok(/stageAttachmentPaths[\s\S]{0,200}PickAttachmentsResult/.test(ipcHandlers), 'stageAttachmentPaths 提取函数须返回逐项结果');
   assert.ok(ipcHandlers.includes('errors.push({ filename,'), 'handler 须逐项收集失败原因');
   // T4 自绘改造：选择器调起移入函数体（窗口随 picker 前置代码加宽 600→900）。
-  const pickBlock = chatPage.slice(chatPage.indexOf('onPickAttachments'), chatPage.indexOf('onPickAttachments') + 900);
+  // B5 最小同步（2026-12-03 R1-P1-01/R1-P2-12）：onPickAttachments 函数体前置段新增
+  // targetScopeKey/drifted 守卫与 attachmentStagingCount 包裹（注释亦新增 onPickAttachments
+  // 字样抢占 indexOf 首锚），锚点精化为 'async function onPickAttachments' + 窗口 900→2200；
+  // 断言语义不变：仍要求解构 attachments/errors + 部分失败集中提示 showNotice。
+  const pickBlock = chatPage.slice(chatPage.indexOf('async function onPickAttachments'), chatPage.indexOf('async function onPickAttachments') + 2200);
   assert.ok(pickBlock.includes('attachments') && pickBlock.includes('errors'), 'ChatPage 须解构 attachments/errors');
   assert.ok(pickBlock.includes('showNotice'), '部分失败须集中提示');
 
@@ -1005,7 +1030,16 @@ function testAttachmentTask7BContracts(): void {
   assert.ok(engine.includes('getMessagesByTask'), '须按 parent_task_id 查已有 user message 实现幂等');
   assert.ok(/spawnForTask\([\s\S]*prepared\.prompt/.test(engine), 'popExecute 须把 prepared.prompt 传给 spawnForTask');
   assert.ok(engine.includes('prepared.additionalDirectories'), 'popExecute 须透传 additionalDirectories');
-  assert.ok(/const executionGeneration = generation[\s\S]*child\.on\('exit'[\s\S]*isQueueGenerationActive\(sessionId, executionGeneration\)/.test(engine), '旧 child exit 不得覆盖新执行状态（代际守卫）');
+  // A-1 round-002 最小同步：popExecute 内 exit 兜底块已抽取为 attachQueueExitFallback（R2-BE-P2-03，
+  // 原块原样内聚）——原整文件三段顺序正则改为两钉组合，钉住同一生产语义（代际守卫/exit 兜底闸/
+  // noteTurnOutcome 分类缺一不可）：①兜底函数体含四要素；②popExecute 保留代际快照与调用传参。
+  const exitFallbackBody = /function attachQueueExitFallback\([\s\S]*?\n\}/.exec(engine)?.[0] ?? '';
+  assert.ok(exitFallbackBody.includes("child.on('exit'"), '旧 child exit 不得覆盖新执行状态（代际守卫）');
+  assert.ok(exitFallbackBody.includes('isQueueGenerationActive(sessionId, executionGeneration)'), '旧 child exit 不得覆盖新执行状态（代际守卫）');
+  assert.ok(exitFallbackBody.includes('state.currentTaskId !== task.id'), '旧 child exit 不得覆盖新执行状态（代际守卫）');
+  assert.ok(exitFallbackBody.includes("noteTurnOutcome(sessionId, code === 0 ? 'success' : 'error', mainWindow)"), '旧 child exit 不得覆盖新执行状态（代际守卫）');
+  assert.ok(/async function popExecute\([\s\S]*const executionGeneration = generation/.test(engine), '旧 child exit 不得覆盖新执行状态（代际守卫）');
+  assert.ok(/async function popExecute\([\s\S]*attachQueueExitFallback\(child, sessionId, state, task, executionGeneration, mainWindow\)/.test(engine), '旧 child exit 不得覆盖新执行状态（代际守卫）');
   assert.ok(engine.includes('user_message_created'), '引擎创建 user message 后须 emit user_message_created 事件');
 
   // 4) resume 统一：resolveCliSessionId（内存优先 + DB fallback）
@@ -1262,10 +1296,14 @@ function testConnectionSurfaceWhitelistContracts(): void {
     'export-image-store 的 fetch 必须位于 downloadWebFiles（P5 票据下载）内',
   );
 
-  // 断言 B：主进程+shared 的 HTTP 直连文件 ∈ {topic-analyzer, model-resolver, bridge/init, mcp/mcp-probe}。
+  // 断言 B：主进程+shared 的 HTTP 直连文件 ∈ {topic-analyzer, model-resolver, bridge/init, mcp/mcp-probe,
+  // translation-engines}。
   // bridge/init：2026-09-21 IM 机器人计划新增 BRIDGE_FEISHU_TEST 连通测试（POST tenant_access_token/internal）。
   // mcp/mcp-probe：MCP 管理计划（2026-10-12）新增 mcp:probe 探活的 http/sse 直连（POST JSON-RPC 握手）。
-  // （\.request\( 覆盖 topic-analyzer 的 https/http 模块别名 lib.request 形态；该别名全树仅此一处。）
+  // translation-engines（2026-11-20 第三轮 R6 免费引擎组）：AI 回复翻译引擎适配器+组 HTTP 直连面
+  //（bing-web/alibaba-web/qq-transmart/sogou-web/youdao-web 出站）；translation-service 自身已无
+  // 直连（R6 引擎层置换后为编排层，退出本白名单）。
+  // （\.request\( 覆盖 topic-analyzer 与 translation-engines 的 https/http 模块别名 lib.request 形态。）
   // 白名单盲区补记（2026-09-21 review P3f）：bridge 的微信三文件（wechat-ilink/wechat-login/
   // wechat-adapter）经 fetchFn 注入形态发起全部 iLink 出站流量，上面的 \bfetch\s*\( 源码正则
   // 看不见——该面已由下方断言 B2 的 typeof fetch 第二扫描登记收口，新增出站点先过 B2。
@@ -1284,8 +1322,9 @@ function testConnectionSurfaceWhitelistContracts(): void {
       'main/modules/mcp/mcp-probe.ts',
       'main/modules/model-resolver.ts',
       'main/modules/topic-analyzer.ts',
+      'main/modules/translation-engines.ts',
     ],
-    '主进程/shared 的 HTTP 直连文件超出白名单（自动命名/模型清单/bridge 连通测试/MCP 探活四处外不得新增直连）',
+    '主进程/shared 的 HTTP 直连文件超出白名单（自动命名/模型清单/bridge 连通测试/MCP 探活/translation-engines（2026-11-20 第三轮 R6 免费引擎组）AI 回复翻译引擎直连之外不得新增直连）',
   );
 
   // 断言 B2（review R1 P3f 主体）：DI 形态出站面第二扫描——fetch 经 `typeof fetch` 注入
@@ -1307,6 +1346,9 @@ function testConnectionSurfaceWhitelistContracts(): void {
   // 断言 C：spawn/execFile 文件 ∈ {connection-tester, sdk-backend, changes-panel, cli-detector, mcp/mcp-probe}。
   // （\bexecFile\b 含 import/promisify 形态——cli-detector 经 execFileAsync 调用，字面 execFile( 漏检。）
   // mcp/mcp-probe：MCP 管理计划（2026-10-12）新增 mcp:probe 探活的 stdio spawn + Windows taskkill 树杀（/T /F）。
+  // git-branch（P4b 2026-11-27 登记；fix-round1 P3-11 2026-11-28 移出）：其 git 调用一律复用
+  // changes-panel 的 runGitRaw（零新增子进程面），移出时同步改写其头注去掉 execFile 字面描述，
+  // 本文件正文不再命中本断言正则——白名单回归原集合（断言本身零放松）。
   const processSpawn = /\bspawn\s*\(|\bexecFile\b/;
   const spawnHits = [...sources.entries()].filter(([, src]) => processSpawn.test(src)).map(([file]) => file).sort();
   assert.deepEqual(
@@ -1317,8 +1359,9 @@ function testConnectionSurfaceWhitelistContracts(): void {
       'main/modules/connection-tester.ts',
       'main/modules/mcp/mcp-probe.ts',
       'main/modules/sdk-backend.ts',
+      'main/modules/win-tree-kill.ts',
     ],
-    'spawn/execFile 文件超出白名单（连接测试/post-turn 探针/打开方式/CLI 检测/MCP stdio 探活五处外不得新增子进程）',
+    'spawn/execFile 文件超出白名单（连接测试/post-turn 探针/打开方式/CLI 检测/MCP stdio 探活之外不得新增子进程）',
   );
 
   // 断言 D：--setting-sources 隔离参数仅存于 connection-tester 与 shared/post-turn-probe，且两处都在。
@@ -1541,7 +1584,7 @@ function testMigrationsHandlePartiallyAppliedContextColumns(): void {
   };
 
   assert.doesNotThrow(() => runMigrations(db as never));
-  assert.equal(schemaVersion, 15); // V15（turn_file_checkpoints 回合文件快照）落地后同步
+  assert.equal(schemaVersion, 17); // V17（P7 消息 SDK uuid + 提交配置快照列，2026-12-01 五项增强）落地后同步
   assert.ok(sessionColumns.has('provider_override'), 'V8：迁移后须补 provider_override 列');
   assert.ok(sessionColumns.has('last_context_tokens'));
   assert.ok(sessionColumns.has('last_context_updated_at'));
@@ -1605,7 +1648,7 @@ function testAttachmentMigrationsCreateTablesAndAreIdempotent(): void {
   };
 
   assert.doesNotThrow(() => runMigrations(db as never));
-  assert.equal(schemaVersion, 15, '迁移后 schema version 须升到当前（V15 turn_file_checkpoints 落地后=15）');
+  assert.equal(schemaVersion, 17, '迁移后 schema version 须升到当前（V17 P7 消息 SDK uuid + 提交配置快照列落地后=17）');
   assert.ok(sessionsColumns.has('provider_override'), 'V8：老库迁移须补 provider_override 列');
   assert.ok(allExecSql.some((sql) => sql.includes('model_override = NULL')), 'V8：须执行 model_override 别名清洗 SQL');
   assert.ok(createdTables.has('attachments'), '须建 attachments 表');
@@ -1761,7 +1804,11 @@ function testPermissionPromptIntegration(): void {
   assert.ok(ipcHandlers.includes('sendMessage(sessionId, prepared.prompt)'), 'CHAT_SEND 须用原样 prepared.prompt，不得翻译命令文本');
   assert.ok(/async function runQuery\([\s\S]*?prompt: SdkPrompt/.test(sdkBackend), 'runQuery 须接收原始 prompt（命令与普通消息同一入口）');
   assert.ok(
-    sdkBackend.includes('toStreamingPrompt(prompt)') && !/startSdkQuery\(prompt,/.test(sdkBackend),
+    // round-001 B7 批撞钉最小同步（编排器裁定）：R1-P0-01（B5 批）给 toStreamingPrompt 增加第二参
+    // clientUuid（opts.userMessageUuid 透传，全入口 sdk_message_uuid 与 SDKUserMessage.uuid 同源），
+    // 本钉同步钉住 uuid 透传契约新字面——同时钉「经 toStreamingPrompt 包装」与「第二参为
+    // userMessageUuid」两点（相对旧单参钉收紧非放松）。
+    sdkBackend.includes('toStreamingPrompt(prompt, opts.userMessageUuid)') && !/startSdkQuery\(prompt,/.test(sdkBackend),
     'runQuery 须把原始 prompt 经 toStreamingPrompt 包装后传给 SDK query（streaming input，无中间翻译）',
   );
   assert.ok(!sdkBackend.includes('translateSlashCommand') && !sdkBackend.includes('commandToPrompt'), '不得存在命令 prompt 翻译器（绕过 SDK 的近似实现）');
@@ -2552,9 +2599,21 @@ function testMarkdownRenderProfiles(): void {
 function testMarkdownSecurityAndProtocolContracts(): void {
   const rawHtml = renderMarkdown('<script>alert(1)</script>');
   assert.ok(!rawHtml.includes('<script>'));
-  for (const unsafe of ['javascript:alert(1)', 'vbscript:msgbox(1)', 'data:text/html,x', 'file:///D:/secret']) {
+  // fix-2 F3 契约变更：markdown-it 默认 validateLink 硬拦 file: 使 file:/// 文件链接根本不产出
+  // <a>（文件预览链路死路），markdown.ts 对 md 单例覆盖 validateLink 放行 file:，安全边界移至
+  // 「按钮化接管：href 置 javascript:void(0)，点击走文件预览抽屉/主进程 FS fail-closed」+ 残余
+  // file: 导航由主进程 link-guard block（shouldOpenExternally/getNavigationDisposition 对 file:
+  // 的钉保留在本文件上方，即该兜底仍在）。因此 javascript/vbscript/data:text/html 仍断言「不产出
+  // <a」；file: 改断言「输出不得携带可导航 href」。
+  for (const unsafe of ['javascript:alert(1)', 'vbscript:msgbox(1)', 'data:text/html,x']) {
     assert.ok(!renderMarkdown(`[x](${unsafe})`).includes('<a '), `危险链接必须拒绝: ${unsafe}`);
   }
+  const fileLinkOut = renderMarkdown('[x](file:///D:/secret)');
+  assert.ok(
+    fileLinkOut.includes('<a ') && fileLinkOut.includes('href="javascript:void(0)"'),
+    'file: 链接（F3 放行）必须按钮化接管：href 置 javascript:void(0)（点击不产生导航）',
+  );
+  assert.ok(!fileLinkOut.includes('href="file:'), 'file: 链接不得保留可导航的 href="file:…"');
   assert.ok(renderMarkdown('![x](data:image/png;base64,AAAA)').includes('<img'), '明确允许栅格 data image');
   assert.ok(!renderMarkdown('![x](data:image/svg+xml,<svg/>)').includes('<img'), '拒绝 SVG data URL');
   assert.equal(shouldOpenExternally('tel:+8612345'), true, 'tel 链接应与 renderer 注释一致走系统协议');
@@ -2664,6 +2723,10 @@ function assertReducedMotionCoverage(files: Array<{ name: string; text: string }
   const required = new Set<string>();
   const covered = new Set<string>();
   const animationRule = /([^{}]+)\{([^{}]*)\}/g;
+  // /[^{}]+/ 选择器捕获组会把上一条规则 } 之后的独立注释行胶进捕获（正则不识注释）——先剥
+  // CSS 注释再拆分，防止注释前缀致 required/covered 字符串失配误报（契约语义不变，只修探针
+  // 解析失真；先例：ThinkingBlock.vue/TranslationViewport.vue shimmer 注释位误报）。
+  const stripCssComments = (value: string): string => value.replace(/\/\*[\s\S]*?\*\//g, '');
   const collectMediaBodies = (text: string): string[] => {
     const bodies: string[] = [];
     const mediaStart = /@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)\s*\{/g;
@@ -2685,14 +2748,14 @@ function assertReducedMotionCoverage(files: Array<{ name: string; text: string }
     for (const match of text.matchAll(animationRule)) {
       const declarations = match[2];
       if (!/(?:animation\s*:|animation-iteration-count\s*:)\s*[^;}]*\binfinite\b/.test(declarations)) continue;
-      for (const selector of match[1].split(',').map((value) => value.trim())) {
+      for (const selector of stripCssComments(match[1]).split(',').map((value) => value.trim())) {
         if (selector && !selector.startsWith('@')) required.add(selector);
       }
     }
     for (const body of collectMediaBodies(text)) {
       for (const match of body.matchAll(animationRule)) {
         if (/(?:animation\s*:|animation-iteration-count\s*:)\s*none\b/.test(match[2])) {
-          for (const selector of match[1].split(',').map((value) => value.trim())) {
+          for (const selector of stripCssComments(match[1]).split(',').map((value) => value.trim())) {
             if (selector && !selector.startsWith('@')) covered.add(selector);
           }
         }
@@ -3115,8 +3178,8 @@ function testChangesPanelContracts(): void {
   // 共享工具名集合（触碰集采集与片段 diff 入口过滤共用）
   assert.deepEqual(
     [...TOOL_DIFF_TOOL_NAMES].sort(),
-    ['Edit', 'MultiEdit', 'Write', 'edit', 'multi_edit', 'multiedit', 'write'].sort(),
-    'TOOL_DIFF_TOOL_NAMES 须覆盖两种大小写与 MultiEdit 别名',
+    ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'edit', 'multi_edit', 'multiedit', 'notebookedit', 'write'].sort(),
+    'TOOL_DIFF_TOOL_NAMES 须覆盖两种大小写、MultiEdit 别名与 NotebookEdit',
   );
 
   // === unified-diff 纯解析器契约（diff-parser）===
@@ -3589,23 +3652,30 @@ function testWorkspaceHistoryRemoveContracts(): void {
   const store = read('../src/renderer/stores/session-store.ts');
   assert.ok(store.includes('async removeRecentWorkspace(dir: string)'), 'session-store 须有 removeRecentWorkspace action');
   assert.ok(store.includes('window.claudeLink.removeRecentWorkspace(dir)'), 'store 须经 window.claudeLink.removeRecentWorkspace 删除');
-  const toolbar = read('../src/renderer/components/chat/SessionToolbar.vue');
-  assert.ok(toolbar.includes('@click.stop="removeRecent(dir)"'), '目录行须有删除按钮（stop 防误选目录）');
-  assert.ok(toolbar.includes('menu__recent-list'), '最近目录须包在滚动容器 menu__recent-list');
-  assert.ok(/max-height:\s*7rem/.test(toolbar) && /overflow-y:\s*auto/.test(toolbar), '最近目录须 4 条封顶 + 溢出滚动');
+  // P4b（2026-11-27 UI plan）迁移裁决：工作空间选择器（含最近目录列表/删除钮/滚动容器）
+  // 自 SessionToolbar 上移 ComposerWorkspaceBar 顶栏——三查锚点随之迁锚（断言字面零放松）。
+  const composerBar = read('../src/renderer/components/chat/ComposerWorkspaceBar.vue');
+  assert.ok(composerBar.includes('@click.stop="removeRecent(dir)"'), '目录行须有删除按钮（stop 防误选目录）');
+  assert.ok(composerBar.includes('menu__recent-list'), '最近目录须包在滚动容器 menu__recent-list');
+  assert.ok(/max-height:\s*7rem/.test(composerBar) && /overflow-y:\s*auto/.test(composerBar), '最近目录须 4 条封顶 + 溢出滚动');
 }
 
 // 占坑同步释放契约（rapid-send 回归钉，2026-09-05）：result 转发后必须同 tick 释放占坑
 // （deleteEntry+emitExit），post-turn 快照 await 只能在释放之后；探针调度须带空闲守卫。
 // 背景：旧顺序下 5s 快照超时卡在 result 与 deleteEntry 之间，UI 空闲后 2–3s 发消息被
 // 「当前回合仍在执行」拒绝。本钉锁死代码顺序，防回归。
+// [2026-11-15 eight-issues 批次 A2 点最小同步] endMarker 定位锚由旧两参字面
+// `scheduleReasoningReplayRetryForTurn(sessionId, mainWindow);` 改为 B1 点（RR 中断互斥，
+// 见 scripts/tdd-rr-autoretry-interrupt-mutex-verify.ts）落定的新三参形态
+// `…(sessionId, mainWindow, () => interruptedQueries.has(query));`——原两参字面在 sdk-backend.ts
+// 已零残留，旧锚致本契约必红（e4 点实施报告已取证跨点债）；仅同步定位锚字面，切片顺序断言零改动。
 function testTurnEntrySyncReleaseContracts(): void {
   const { readFileSync } = require('node:fs') as typeof import('node:fs');
   const sdkBackend = readFileSync(new URL('../src/main/modules/sdk-backend.ts', import.meta.url), 'utf8');
   // result 分支切片：从「同步释放占坑」锚注释到本分支末尾的 scheduleReasoningReplayRetryForTurn。
   const marker = sdkBackend.indexOf('—— 同步释放占坑');
   assert.ok(marker !== -1, 'result 分支须保留「—— 同步释放占坑」锚注释（本契约的定位锚）');
-  const endMarker = sdkBackend.indexOf('scheduleReasoningReplayRetryForTurn(sessionId, mainWindow);', marker);
+  const endMarker = sdkBackend.indexOf('scheduleReasoningReplayRetryForTurn(sessionId, mainWindow, () => interruptedQueries.has(query));', marker);
   assert.ok(endMarker !== -1, 'result 分支末尾须有 scheduleReasoningReplayRetryForTurn 调用');
   const branch = sdkBackend.slice(marker, endMarker);
   const releaseIdx = branch.indexOf('deleteEntry(sessionId, entry);');
@@ -3645,7 +3715,10 @@ function testFinishKillLateArrivalContracts(): void {
   assert.ok(/wasCurrent && \(reason === 'user' \|\| reason === 'watchdog'\)/.test(region), 'aborted 终态补发须以 wasCurrent 为门（回合已自然收尾时不得再叠加 aborted）');
   // 窗口 700→1300（A13/D11-F6 5db45f7 最小同步）：gate 与探针间插入 watchdog 挂账兑现
   //（A13 修复行，~400 字符），断言语义不变（探针仍以 wasCurrent 为门）。
-  assert.ok(/wasCurrent && \(reason === 'user' \|\| reason === 'watchdog'\)[\s\S]{0,1300}schedulePostTurnProbe\(sessionId, mainWindow, entry\.queryInstance/.test(region), 'finishKill 探针调度须以 wasCurrent 为门（新回合在途时旧代际探针作废）');
+  // 窗口 1300→2200（2026-12-03 round-001 B4/B5/B6 批最小同步）：gate 与探针间再插入
+  // watchdogErrorPending 兑现 + settleOrphanedBackgroundTasks 收口块（实测 gap=1400），
+  // 断言语义不变（探针仍以 wasCurrent 为门）。
+  assert.ok(/wasCurrent && \(reason === 'user' \|\| reason === 'watchdog'\)[\s\S]{0,2200}schedulePostTurnProbe\(sessionId, mainWindow, entry\.queryInstance/.test(region), 'finishKill 探针调度须以 wasCurrent 为门（新回合在途时旧代际探针作废）');
   assert.ok(/abortEntry\(entry\);/.test(region), 'abortEntry 保持无条件（entry 级、幂等，迟到时杀掉旧回合残留 CLI 仍正确）');
 }
 

@@ -29,26 +29,44 @@ const GIT_MAX_BUFFER = 8 * 1024 * 1024;
 // `diff <空树> -- <path>` exit 0 正常出全新增 diff，而 `diff HEAD` 则 exit 128（ambiguous 'HEAD'）。
 const EMPTY_TREE_HASH = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
-interface RawGitResult {
+// 导出供 turn-diff 复用（git 基线链），逻辑零改动。
+// stderr（P4a 01-实现细节.md §4.1(2)）：git checkout 的脏工作区冲突 / 分支已存在信息全在 stderr，
+// 原返回体只有 stdout 导致 git-branch 模块无法分类错误。可选字段，既有调用方零破坏。
+export interface RawGitResult {
   stdout: string;
+  stderr?: string;
   code: number;
 }
 
 // 跑一次 git；退出码 0/1（--no-index 文件不同时为 1）都当成功返回 stdout，
 // 仅 spawn 失败 / 超时（err.code 非 number）才 reject。
-function runGitRaw(cwd: string, args: string[]): Promise<RawGitResult> {
+// 可选 opts（P2-12）：timeoutMs 覆盖默认 3s（写路径如切/建分支传 30s——大仓 checkout 远超 3s）；
+// optionalLocksZero 按调用注入子进程 env GIT_OPTIONAL_LOCKS='0'（P3-11：取代旧「模块加载时
+// 钉入 process.env」的全局污染——未传选项的调用不再被全局钉入波及）。
+// fix-r2 D-M1（round-001 review F-3 留档）：optionalLocksZero 仅按调用注入——git-branch 模块
+// 8 处调用全带（READ/WRITE_GIT_OPTS）；changes-panel 自身 status/diff/rev-parse 读路径
+// 有意维持基线语义（无全局 process.env 钉入）。
+// 导出供 turn-diff 复用（git 基线链），既有两参调用行为零改动。
+export function runGitRaw(
+  cwd: string,
+  args: string[],
+  opts?: { timeoutMs?: number; optionalLocksZero?: boolean },
+): Promise<RawGitResult> {
+  const timeoutMs = opts?.timeoutMs ?? GIT_TIMEOUT_MS;
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  if (opts?.optionalLocksZero) env.GIT_OPTIONAL_LOCKS = '0';
   return new Promise((resolve, reject) => {
     execFile(
       'git',
       ['-C', cwd, ...args],
       {
         maxBuffer: GIT_MAX_BUFFER,
-        timeout: GIT_TIMEOUT_MS,
+        timeout: timeoutMs,
         encoding: 'buffer',
         windowsHide: true, // hb12-CHG-02：Windows 上不闪 git 控制台窗
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        env,
       },
-      (err, stdoutBuf) => {
+      (err, stdoutBuf, stderrBuf) => {
         const REPLACEMENT_CHAR = String.fromCharCode(0xfffd);
         const decode = (buf: Buffer | undefined): string => {
           const utf8 = (buf ?? Buffer.alloc(0)).toString('utf8');
@@ -63,8 +81,13 @@ function runGitRaw(cwd: string, args: string[]): Promise<RawGitResult> {
           return utf8;
         };
         const stdout = decode(stdoutBuf as Buffer | undefined);
-        if (!err) return resolve({ stdout, code: 0 });
-        if (typeof err.code === 'number') return resolve({ stdout: stdout || (err.stdout != null ? String(err.stdout) : ''), code: err.code });
+        // P4a（01-实现细节.md §4.1(2)）：checkout 的脏工作区冲突/分支已存在信息全在 stderr，
+        // 一并返回供 git-branch 模块分类；可选字段，既有调用方零破坏。
+        // fix-r2 F3：stderr 与 stdout 复用同款 decode helper（U+FFFD 占比>5% 重解 latin1），
+        // 此前 stderr 纯 toString('utf8') 在 GBK 乱码场景输出替换符海。
+        const stderr = decode(stderrBuf as Buffer | undefined);
+        if (!err) return resolve({ stdout, stderr, code: 0 });
+        if (typeof err.code === 'number') return resolve({ stdout: stdout || (err.stdout != null ? String(err.stdout) : ''), stderr, code: err.code });
         reject(err); // 超时 / git 不存在 / spawn 错误
       },
     );

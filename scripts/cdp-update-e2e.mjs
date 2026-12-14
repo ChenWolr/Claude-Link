@@ -15,12 +15,17 @@
 // 用法：node scripts/cdp-update-e2e.mjs
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const CDP_PORT = 9224;
 const FEED_PORT = 8788;
 const EXE = 'dist-electron/win-unpacked/claude-link.exe';
-const ISO_DIR = 'D:/software/Cache/claude-link-update-e2e-userdata';
+// R3（2026-11-11 脱敏收尾，对齐 aceadb3 先例）：隔离 userData 根可经 CLAUDE_LINK_CACHE_ROOT 覆盖；
+// 未设时落 os.tmpdir() 子目录——去盘符硬编码，隔离目录读写自身语义不变。
+const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache');
+const ISO_DIR = path.join(CACHE_ROOT, 'claude-link-update-e2e-userdata');
 let pass = 0, fail = 0;
 const log = (m) => console.log(`[update-e2e] ${m}`);
 async function check(name, fn) {
@@ -242,6 +247,11 @@ try {
     if (ensured !== true) throw new Error('更新说明 details 不存在或未展开（弹窗缺 releaseNotes）');
     await sleep(300); // 等展开布局与 rAF 兜底稳定后再缩窗
     await cdpCall(ws, 'Emulation.setDeviceMetricsOverride', { width: 1280, height: 560, deviceScaleFactor: 1, mobile: false });
+    // F3（2026-11-30 发布链诊断）：Emulation 覆写与 window resize 事件派发存在竞态（三跑两败一过，
+    // 失败读数=卡片停留 800 视口态：height 663.8 未被 max-height 压到 520、钳制链整体未运行）——
+    // 真实用户缩窗必然派发真实 resize（视觉验证正常），此处手动补派发仿真环境缺失的事件，
+    // 确定性触发壳层 80ms + 组件 120ms 钳制链与 100vh 重算；全部断言零放松。
+    await evalExpr(ws, `window.dispatchEvent(new Event('resize')); true`);
     // F2（R1 评审）：视口覆写后全部断言体包进 try，finally 兜底 clear——任一步 throw 时
     // 560px 视口不泄漏给 E5；clear 自身失败可吞（不掩盖原始用例失败）。
     try {

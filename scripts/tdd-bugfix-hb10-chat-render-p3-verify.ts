@@ -13,6 +13,11 @@
 //  CHR-V01     短错误正文豁免折叠（reasoning_replay 失败气泡可见）。
 //  CHR-V04     cost 脚注门控 durationMs || costUsd != null（cost 缺失时耗时仍显示）。
 //
+// [钉面同步 2026-11-17 eight-issues-batch]：ToolCallBlock meta 行已由 costMsg 单象改写为
+// metaMsg computed（F1：use/result 任一 durationMs!=null||endedAt!=null 即取，CHR-07「结束于」
+// 并入同一行）——⑤ 断言与 CHR-07/CHR-V04 要点行随新形态同步；新契约由
+// scripts/tdd-turn-final-footnote-verify.ts F1-5 节钉（04-实施计划.md §4.1）。
+//
 // 运行：npx tsx scripts/tdd-bugfix-hb10-chat-render-p3-verify.ts
 
 import { strict as assert } from 'node:assert';
@@ -61,6 +66,11 @@ check('① ProcessGroup：foldOpenState 模块级 reactive Map + manualClosed �
 
 // ①b CHR-03 行为级（hb13-v A3）：抽取真实模块级声明+声明链（foldable→foldKey→manualOpen→
 // manualClosed→open→toggle），以项目内 vue 的 computed/reactive 实跑——toggle 后 open 立即翻转。
+// A4（2026-12-05）同步：open 链新增 hasRunningBackgroundTool——组作用域判定只读上游
+// backgroundToolUseIds computed（背景任务集合由调用方按本组 messages 过滤后经 __deps 注入）。
+// M-4（round-001 备忘 4）清理：旧头注「读 store.activeBackgroundTasks」与 harness 中闲置的
+// store 注入均已失效（ProcessGroup.vue:85 链只依赖 backgroundToolUseIds）；清理后 ①b 仍
+// 须验证 false → true → false 三态，实跑面不弱化。
 check('①b ProcessGroup 行为级：toggle 后 open 立即翻转（reactive Map 触发 computed 重算）', () => {
   const declLine = pg.match(/^const foldOpenState = reactive\(new Map<string, boolean>\(\)\);$/m);
   assert.ok(declLine, '未找到模块级 foldOpenState 声明');
@@ -71,12 +81,16 @@ check('①b ProcessGroup 行为级：toggle 后 open 立即翻转（reactive Map
   const toggleEnd = pg.indexOf('\n}', toggleIdx);
   const chainSrc = `${declLine[0]}\n${pg.slice(chainIdx, toggleEnd + 2)}`;
   const js = ts.transpileModule(chainSrc, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  const wrapper = `(function(__deps){ const {computed, reactive, isFoldable, props} = __deps; ${js}; return { open, toggle }; })`;
+  const wrapper = `(function(__deps){ const {computed, reactive, isFoldable, props, backgroundToolUseIds} = __deps; ${js}; return { open, toggle }; })`;
   const harness = vm.runInNewContext(wrapper, vm.createContext({}))({
     computed: vueComputed,
     reactive: vueReactive,
     isFoldable,
     props: { messages: [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }], stats: {}, active: false, exportMode: false },
+    // IR1-P1-01（A4-05）：foldable→toggle 源码链新增 hasRunningBackgroundTool 依赖上游
+    // backgroundToolUseIds computed；注入空 Set（本组无后台运行中任务），保留 toggle/open
+    // 三态行为断言零弱化。M-4：闲置 store 注入已删。
+    backgroundToolUseIds: vueComputed(() => new Set<string>()),
   });
   assert.equal(harness.open.value, false, '初始态应为折叠（manualOpen 空 ?? (active=false || !foldable=false)）');
   harness.toggle();
@@ -111,11 +125,12 @@ check('④ 导出投影：ExportMessageRow/SELECT/toRenderable 补 api_error_kin
   assert.match(msgRepo, /title, is_error, api_error_kind, created_at\s+FROM messages WHERE session_id/, 'SELECT 窄投影缺列');
 });
 
-// ⑤ CHR-07 + V04。
+// ⑤ CHR-07 + V04。[钉面同步 2026-11-17] costMsg 单象 → metaMsg computed（F1 扩展门控，
+// 新契约由 tdd-turn-final-footnote-verify F1-5 钉）。
 check('⑤ ToolCallBlock meta：cost 门控放宽 + 「结束于」补展示（exportMode/展开态）', () => {
-  assert.match(tcb, /v-if="costMsg && \(costMsg\.durationMs \|\| costMsg\.costUsd != null\)"/, 'CHR-V04 门控形态不符');
+  assert.match(tcb, /v-if="metaMsg && \(metaMsg\.durationMs != null \|\| metaMsg\.endedAt != null\)"/, 'CHR-V04 门控形态不符（metaMsg 新形态）');
   assert.match(tcb, /· 结束于/, 'CHR-07 缺「结束于」展示');
-  assert.match(tcb, /\(exportMode \|\| expanded\) && costMsg\.endedAt/, 'endedAt 显示条件不符（仅 exportMode/展开态）');
+  assert.match(tcb, /\(exportMode \|\| expanded\) && metaMsg\.endedAt/, 'endedAt 显示条件不符（仅 exportMode/展开态）');
 });
 
 // ⑥ CHR-08。
@@ -159,12 +174,19 @@ check('⑩ CHR-01：use-stream 三 watch 改节流（首条立即+50ms 间隔+tr
   assert.match(useStreamSrc, /pushTool\(content\)/, 'tool watch 未接节流');
   assert.doesNotMatch(useStreamSrc, /\}, 50\);/, '旧 50ms 防抖形态须移除');
 });
-check('⑫ CHR-03：ToolCallBlock parse 失败回退展示原文 pre', () => {
-  const idx = tcb.indexOf('v-if="useParsed"');
-  assert.ok(idx > -1, '缺 useParsed 分支');
-  const body = tcb.slice(idx, idx + 300);
-  assert.match(body, /v-else-if="use"/, '缺 parse 失败原文回退分支');
-  assert.match(body, /\{\{ use\.content \}\}/, '回退分支未展示原文');
+// ⑫ hb12-CHR-03（2026-11-09 C7 模板合并改钉，编排器裁定）：入参 JSON 展示模板已由旧
+// 「v-if=useParsed / v-else-if=use 两分支 + {{ use.content }}」合并为 jsonText computed
+// 单测量面（useParsed 命中 → JSON.stringify(input)；parse 失败/非 JSON → props.use?.content
+// 原文回退）。parse 失败回退展示原文的语义不变，仅改钉法：钉 jsonText computed 两分支字面 +
+// pre 渲染 {{ jsonText }}；旧两分支字面残留清零（负向钉）。
+check('⑫ CHR-03：ToolCallBlock parse 失败回退展示原文 pre（C7 jsonText 合并形态）', () => {
+  const fnIdx = tcb.indexOf('const jsonText = computed(() => {');
+  assert.ok(fnIdx > -1, '缺 jsonText computed（C7 合并形态前提）');
+  const body = tcb.slice(fnIdx, fnIdx + 400);
+  assert.match(body, /if \(useParsed\.value\) return JSON\.stringify\(useParsed\.value\.input \?\? \{\}, null, 2\);/, '缺 useParsed JSON 序列化分支');
+  assert.match(body, /return props\.use\?\.content \?\? '';/, '缺 parse 失败原文回退分支（CHR-03 语义本体）');
+  assert.match(tcb, /<pre>\{\{ jsonText \}\}<\/pre>/, '原文回退未接 pre 展示面（{{ jsonText }} 缺失）');
+  assert.doesNotMatch(tcb, /\{\{ use\.content \}\}/, '旧原文分支字面残留（模板应已合并）');
 });
 
 // ⑬ hb13-v B10.3：折叠豁免清单补 system:error——失败原因独立成条不被折进过程组（错误可见性）。

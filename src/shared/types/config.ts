@@ -3,6 +3,47 @@ export type ModelAlias = 'sonnet' | 'haiku' | 'opus' | 'fable';
 import type { NonAutoThinkingLevel } from './thinking';
 import type { PermissionMode } from '../permission-resolver';
 
+// ── AI 回复翻译引擎组（2026-11-19 UI 五点批次 P5；2026-11-20 第三轮 R6 免费网页 MT 引擎终稿）──
+// 出厂种子常量在 shared/translation-core.ts（DEFAULT_TRANSLATION_ENGINES，单一真相源，config-manager
+// 与渲染层 defaultConfig 共用；先例 WEB_ACCESS_DEFAULT_PORT 于 shared/web-access-protocol.ts）。
+// sanitize 纪律（§5.2.2）：写路径不清洗、读路径 getConfig 恒产出该键（sanitizeTranslationConfig）；
+// 旧配置缺键读出种子不报错、不迁移不升版。
+
+// 2026-11-22 扩容批次 p7/W4 终态五 kind：google-gtx（用户裁决「谷歌先剔除掉」）与 baidu-web
+// （死引擎清理）已移出联合类型——适配器/端点常量/种子同步整链删除，存量条目经
+// sanitizeTranslationConfig 读路径剔除+规范种子补齐归一（见 shared/translation-core.ts）。
+// 2026-12-01 五项增强批次 P1：2026-11-24 停服下线的原第三位免费引擎移出联合类型，
+// volcengine-web（火山翻译免费网页接口）接入——存量死条目经 sanitize 读路径剔除 +
+// seed-volcengine-web 补齐归一（同上，D-07 order 连续重赋）。
+export type TranslationEngineKind = 'bing-web' | 'alibaba-web' | 'volcengine-web' | 'sogou-web'
+                                  | 'youdao-web';
+
+export interface TranslationEngineConfig {
+  // uuid（出厂种子用稳定可读字面 id）
+  id: string;
+  kind: TranslationEngineKind;
+  enabled: boolean;
+  // 优先级，小者先；探测「按结果应用」按延迟升序改写此值
+  order: number;
+  // 存量配置兼容只读废键（2026-12-01 五项增强批次 P2）：5 引擎固定官方域、endpoint 无任何
+  // 配置语义；sanitizeTranslationConfig 读路径统一剥离（含 bing-web，空白/域名/带协议脏值均剥），
+  // 产出条目不含 'endpoint' 键——字段保留仅为旧配置反序列化不报错（旧 UI 输入框已整节点拆除）
+  endpoint?: string;
+  // 出站经代理（出厂种子全直连缺省；字段与 sanitize 透传保留——机械休眠面，评审 P3-7 口径：
+  // 无出厂/UI 入口消费者，将来引擎加回即恢复消费）
+  useProxy?: boolean;
+}
+
+export interface TranslationConfig {
+  // 出厂种子五条（P1 2026-12-01 终态序）：bing-web(0)/alibaba-web(1)/volcengine-web(2)/
+  // sogou-web(3)/youdao-web(4)，全 enabled 全直连；存量配置经 sanitize 读路径归一恰五引擎
+  //（含停服引擎死条目剔除 + seed-volcengine-web 补齐 + order 连续重赋）
+  engines: TranslationEngineConfig[];
+  // 翻译专用出站代理地址字段已随 2026-11-22 扩容批次 p8/W4 P1-B 代理面回撤整链删除——它存在的
+  // 唯一理由是 google（已剔除）；存量键经 sanitizeTranslationConfig 读路径剥离，出站代理仅剩
+  // env（HTTPS_PROXY 等）> Electron 系统代理链（useProxy:true 引擎消费）。
+}
+
 // 网页访问（局域网直连）配置（docs/plans/2026-10-20-web-access-plan.md P1）。默认关：
 // enabled=false 时完全不监听任何端口。allowedHosts 是 Host 白名单（防 DNS rebinding）的
 // 隧道/反代域名预留（默认 []，本期局域网直连不内置 tunnel 客户端）；清洗规则见
@@ -61,6 +102,14 @@ export interface AppConfig {
   disableFeedbackSurvey: boolean;
   disableTelemetry: boolean;
   disableNonessentialTraffic: boolean;
+  // 子 Agent 默认后台运行（2026-12-05 七项修复 A3，决策 D1/D8）：开启时①压过历史隐藏开关
+  // disableBackgroundTasks——buildSpawnEnv / buildClaudeLinkSettingsBlock 不注入
+  // CLAUDE_CODE_DISABLE_BACKGROUND_TASKS（启用=不注入该禁用键，绝不赋 '0'）；②生产
+  // buildSdkOptions 挂 PreToolUse('Agent|Task') 自动后台化 + 追加精简系统引导；③防吞唤醒
+  // 竞态闭环（hasPendingBgNotificationDuringTurn + 10s 空等收口）。关闭时完整恢复旧行为
+  //（尊重 disableBackgroundTasks、零 hook、零引导）。必填：主进程 getConfig 归一化恒产出该键
+  //（?? true 兜底，不覆盖用户显式 false）、渲染层 defaultConfig 有默认 true。
+  subagentAlwaysBackground: boolean;
   // 多供应商库（r3-r9）：「最近一次会话选用」的记忆性字段，只作新会话初始值，不是选用语义。
   // 供应商档案本体（含加密 key）只在主进程 config-manager 内部，经 config:listProviders 以
   // ProviderProfileView（掩码）出主进程，故不进 AppConfig 公开形状。
@@ -95,11 +144,13 @@ export interface AppConfig {
   // defaultConfig 有默认值。token 刻意不在此形状内：存 electron-store 独立键 webAccessToken
   //（与 providerProfiles 先例一致），config:get 永不携带。
   webAccess: WebAccessConfig;
-  // S5（2026-10-22 six-issues §7.1）：Skill 自动同步开关，默认 true。仅控制 skills 目录 watcher
-  // 变更触发的全局重探（index.ts triggerGlobalProbe 注入回调处每次触发现读配置守卫，拨动即刻生效、
-  // 无需重启）；关闭后目录变化需手动「立即刷新」（COMMANDS_REFRESH_GLOBAL 通道）。
-  // 启动时初始全局探测与 ensureGlobalCommandProbeFresh 空快照兜底不受此开关影响（保底能力不变）。
+  // P6（2026-11-29 ui-v2）：已彻底停用自动同步，默认 false（兼容存量字段保留）；watcher
+  // triggerGlobalProbe 恒跳过，重探仅经手动单作用域刷新与会话开启探测（README 同步）。
   skillAutoSync: boolean;
+  // AI 回复翻译引擎组（R6；形状见上方 TranslationConfig）。可选字段是刻意的：主进程 getConfig
+  // sanitize 恒产出该键（sanitizeTranslationConfig 兜底种子），渲染层 defaultConfig（config-store）
+  // 不携带亦可经类型检查——消费侧一律 `?? DEFAULT_TRANSLATION_ENGINES` 双保险（零配置开箱）。
+  translation?: TranslationConfig;
 }
 
 // Claude Link 管理库内的单台 MCP 服务器（§1.1 数据模型）。只承载定义，不含启停状态

@@ -34,19 +34,34 @@ function check(name: string, fn: () => void): void {
 const useChatSrc = readFileSync(new URL('../src/renderer/composables/use-chat.ts', import.meta.url), 'utf8');
 const appSrc = readFileSync(new URL('../src/renderer/App.vue', import.meta.url), 'utf8');
 
-// 提取 retryLastTurn 函数体（自函数声明起，至 createChat 尾部 return 语句止）。
+// 提取 retryLastTurn 函数体（自函数声明起，至紧随其后的 steerMessage 声明止——切片严格收窄
+// 到 retryLastTurn 自身闭合。R1-P2-18（2026-12-03 round1 评审）：旧切片终点为 createChat 尾部
+// return，把 P5 插入的 steerMessage（含 2 处 error.value 赋值）一并扫入并将原 `=== 0` 禁令
+// 放宽为 `=== 2`——retryLastTurn 自身若被引入 error.value 提示将漏检。修复：终点收窄 + 恢复
+// 零容忍原契约；steerMessage 自身的 error 生命周期（null 清理 + catch 赋值）由本文件下方
+// steerMessage 独立切片承载，契约不放松）。
 const retryIdx = useChatSrc.indexOf('async function retryLastTurn');
 assert.ok(retryIdx > -1, 'use-chat.ts 缺 retryLastTurn（源码结构变化，契约需复核）');
-const returnIdx = useChatSrc.indexOf('return { sending', retryIdx);
-assert.ok(returnIdx > -1, 'use-chat.ts 缺 createChat 尾部 return（源码结构变化，契约需复核）');
-const retryBody = useChatSrc.slice(retryIdx, returnIdx);
+const steerIdx = useChatSrc.indexOf('async function steerMessage', retryIdx);
+assert.ok(steerIdx > retryIdx, 'use-chat.ts 缺 retryLastTurn 之后的 steerMessage（切片终点锚失效，契约需复核）');
+const retryBody = useChatSrc.slice(retryIdx, steerIdx);
 // 整行注释剥离后再断言「不再写 error.value / store.fail 计数」——注释里提及 error.value = null
 // 或 store.fail（说明性文字）不是代码，不应误伤契约。
 const retryCode = retryBody.replace(/^[ \t]*\/\/[^\n]*$/gm, '');
 
+// steerMessage 独立切片（自其声明起，至 createChat 尾部 return 止——R1-P2-18 同步钉其
+// error.value 恰 2 处形态，防「收窄切片后 steer 侧形态漂移」漏检）。
+const returnIdx = useChatSrc.indexOf('return { sending', steerIdx);
+assert.ok(returnIdx > -1, 'use-chat.ts 缺 createChat 尾部 return（源码结构变化，契约需复核）');
+const steerCode = useChatSrc.slice(steerIdx, returnIdx).replace(/^[ \t]*\/\/[^\n]*$/gm, '');
+
 console.log('\n=== X17（R08-F1）：retryLastTurn 附件提示改短暂通知（sessionStore.fail → App.vue 全局 toast） ===');
-check('retryLastTurn 函数体内不再写 error.value（三处旧提示全部摘除）', () => {
-  assert.ok(!/error\.value\s*=/.test(retryCode), `retryLastTurn 仍存在 error.value 赋值（共 ${(retryCode.match(/error\.value\s*=/g) ?? []).length} 处）`);
+check('retryLastTurn 函数体内 error.value 严格 0 处（零容忍原契约：提示全走 store.fail，error 横幅语义不复辟）', () => {
+  assert.equal((retryCode.match(/error\.value\s*=/g) ?? []).length, 0, 'retryLastTurn 函数体内出现 error.value 赋值（旧切片被 steerMessage 稀释为 ===2 的漏检形态回潮）');
+  assert.doesNotMatch(retryCode, /error\.value\s*=\s*[^;]*余量|error\.value\s*=\s*[^;]*附件/, 'error.value 不得承载附件提示文案');
+});
+check('steerMessage 函数体内 error.value 恰 2 处（null 清理 + catch 赋值，切片收窄后仍钉住其形态）', () => {
+  assert.equal((steerCode.match(/error\.value\s*=/g) ?? []).length, 2, 'steerMessage error.value 赋值应恰 2 处');
 });
 check('三处提示改写 sessionStore.fail（余量不足 + 纯文本重发 ×2，文案逐字保留）', () => {
   assert.equal((retryCode.match(/store\.fail\(/g) ?? []).length, 3, 'store.fail 调用应为 3 处（rejected / created=0 / catch）');
@@ -71,7 +86,7 @@ check('sendMessage 入口 error.value = null 原样保留（正常发送 error �
   const sIdx = useChatSrc.indexOf('async function sendMessage');
   assert.ok(sIdx > -1, '缺 sendMessage');
   const sBody = useChatSrc.slice(sIdx, sIdx + 2500);
-  assert.match(sBody, /clearAbortTimer\(sessionId\);\s*\r?\n\s*resetTurnCache\(\);\s*\r?\n\s*error\.value = null;/, 'sendMessage 入口清错链被改动（超出本点影响面）');
+  assert.match(sBody, /clearAbortTimer\(sessionId\);\s*\r?\n\s*resetTurnCache\(\);\s*\r?\n\s*error.value = null;/, 'sendMessage 入口清错链被改动（超出本点影响面）');
 });
 check('无残留死通道 retryAttachmentNotice（ChatPage 消费端已回退，通道不得遗留在 use-chat）', () => {
   assert.ok(!useChatSrc.includes('retryAttachmentNotice'), 'use-chat.ts 仍含 retryAttachmentNotice（无消费端的死代码）');

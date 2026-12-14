@@ -1,5 +1,5 @@
 // api.ts
-// preload 桥：通过 contextBridge 把 IPC 调用暴露为 window.claudeLink（114 个方法，随下方 ClaudeLinkAPI 接口成员增减同步）。
+// preload 桥：通过 contextBridge 把 IPC 调用暴露为 window.claudeLink（134 个方法，随下方 ClaudeLinkAPI 接口成员增减同步）。
 // 渲染进程 window.claudeLink.xxx() → ipcRenderer.invoke(IPC_CHANNELS.XXX) → ipc-handlers 的对应 handler。
 
 import { ipcRenderer } from 'electron';
@@ -7,13 +7,16 @@ import type { AppConfig, McpManagedServer, ModelInfo, ProviderLibrarySnapshot, P
 import type { Session, Message } from '../shared/types/session';
 import type { Task, QueueOverview } from '../shared/types/task';
 import type { AttachmentSummary, AttachmentPreviewResponse, ChatSendPayload, SendMessageResult, CloneMessageAttachmentsResult } from '../shared/types/attachment';
-import type { ChatEventPayload, QueueEventPayload, ContextStatsPayload, InteractionPromptCancelPayload, InteractionPromptPayload, InteractionPromptResponsePayload, InteractionHistoryEntry, RecordInteractionHistoryInput, StageAttachmentBytesInput, AttachmentPreviewRequest, PickAttachmentsResult, CommandChangedPayload, CommandGlobalChangedPayload, SessionCommandSnapshot, SessionCreateSpec, WebAccessInfoView } from '../shared/types/ipc';
+import type { ChatEventPayload, QueueEventPayload, ContextStatsPayload, InteractionPromptCancelPayload, InteractionPromptPayload, InteractionPromptResponsePayload, InteractionHistoryEntry, RecordInteractionHistoryInput, StageAttachmentBytesInput, AttachmentPreviewRequest, PickAttachmentsResult, CommandChangedPayload, CommandGlobalChangedPayload, SessionCommandSnapshot, SessionCreateSpec, WebAccessInfoView, FsPreviewResult, EditLastUserMessagePayload, EditLastUserMessageResult, StopRunningTaskResult } from '../shared/types/ipc';
 import type { CliDetectionResult } from '../shared/types/cli';
+// P5 AI 回复翻译：载荷类型真相源在 shared/translation-core（先例 topic-analyzer-core 纯函数三端共用）。
+import type { TranslationEventPayload, TranslationProbeResult, TranslationStartResult, TranslationStateView, TranslationTarget } from '../shared/translation-core';
 import type { SkillProjectDirsPayload } from '../shared/types/command';
 import type { BridgeConfigGetResult, BridgeConfigSaveInput, BridgeBindingView, BridgePlatformStatusEntry, WechatQrcodeStatusResult, BridgeFeishuTestResult } from '../shared/types/bridge';
 import type { AppUpdateInfo, AppUpdateState } from '../shared/types/update';
 import { IPC_CHANNELS } from '../shared/constants';
 import type { ChangesListResult, ChangesDiffResult, ChangesOpenResult } from '../shared/types/changes';
+import type { GitBranchListResult, GitBranchMutateResult } from '../shared/git-branch';
 import type { FsListResult, FsMkdirResult, FsRenameResult, FsRootsResult, FsShowResult, FsStatResult, FsTrashResult, ExportTargetRequest, ExportTargetResponse } from '../shared/types/fs-picker';
 // SA-2：回合投影镜像类型的 stalled 字段复用 shared StallInfo（主进程 turn-projection.ts
 // import 同一 shared 类型；type-only，无运行时引入）。
@@ -121,10 +124,14 @@ export interface McpWriteScopedPayload {
 
 /** mcp:exportScoped 请求体：导出当前作用域全部服务器定义为 {"mcpServers":{…}} JSON 并由
  *  主进程写入系统剪贴板（§1.3 渲染层零明文——JSON 与 env/headers 明文不出主进程，回包只有
- *  count）。project 的 dir 必填，须属已知项目目录集（主进程与 writeScoped 同源校验）。 */
+ *  count）。project 的 dir 必填，须属已知项目目录集（主进程与 writeScoped 同源校验）。
+ *  UI13-P10：可选 name——缺省=整作用域导出；存在=单服务器导出（产物同构
+ *  {"mcpServers":{"<name>":{…}}}，count 恒 1；name 须为该作用域现存服务器名，否则主进程
+ *  throw「目标服务器不存在」）。 */
 export interface McpExportScopedPayload {
   scope: 'managed' | 'user' | 'project';
   dir?: string;
+  name?: string;
 }
 
 /** mcp:parseMcpJson 回包条目（主进程 src/main/modules/mcp/mcp-config.ts:ParsedMcpEntry 同构
@@ -141,10 +148,20 @@ export interface McpParsedJsonEntry {
   timeoutMs?: number;
 }
 
-/** mcp:parseMcpJson 回包：ok=true 带解析条目；ok=false 带中文错误消息（坏 JSON/根非对象/
- *  三形态都取不到合法 map），失败不 throw。 */
+/** mcp:parseMcpJson 回包（主进程 mcp-config.ts:parseMcpServersJson 唯一解析源，handler 一行
+ *  直转）。ok=true：servers=解析条目（McpParsedJsonEntry[]，可为空）；可选明细两键——
+ *  result.skipped=条目级跳过明细（name=map 键 + 中文原因；单条 transport 判不出/必填缺失/
+ *  名称非法仅跳过该条目、不整体失败——UI13-P9 跳过原因可见化），result.fieldNotes=args/env
+ *  字段级忽略提示（裁决 R6：字段丢弃、条目仍导入）；两键类型上可选（主进程恒携带、可为空
+ *  数组，渲染层 ?? [] 容错），全部条目被跳过时 ok 仍 true（servers 空、skipped 携带）。
+ *  ok=false：error=中文错误消息（坏 JSON/根非对象/三形态都取不到合法 map），失败不 throw。 */
 export type McpParseJsonResult =
-  | { ok: true; servers: McpParsedJsonEntry[] }
+  | {
+      ok: true;
+      servers: McpParsedJsonEntry[];
+      skipped?: Array<{ name: string; reason: string }>;
+      fieldNotes?: Array<{ name: string; reason: string }>;
+    }
   | { ok: false; error: string };
 
 // ── 回合投影载荷类型（SA-2；内联镜像主进程 src/main/modules/turn-projection.ts 的
@@ -166,10 +183,23 @@ export interface TurnApiRetryTransientView {
   sdkMaxRetries?: number;
 }
 
-/** 后台任务（system task_*）记录（turn-projection.TurnBackgroundTask 镜像）。 */
+/** 后台任务（system task_*）记录（turn-projection.TurnBackgroundTask 镜像）。
+ *  P8：镜像可选元数据与终态 status（子 Agent 反查 + 刷新恢复，防终态复活）。
+ *  B1（2026-12-10）：同步增补 progressDescription/finishedAt/usage/summary/outputFile 五可选字段。 */
 export interface TurnBackgroundTaskView {
+  taskId?: string;
   startedAtServer: number;
   lastProgress?: unknown;
+  toolUseId?: string;
+  description?: string;
+  taskType?: string;
+  subagentType?: string;
+  status?: 'completed' | 'failed' | 'stopped';
+  progressDescription?: string;
+  finishedAt?: number;
+  usage?: { totalTokens?: number; toolUses?: number; durationMs?: number };
+  summary?: string;
+  outputFile?: string;
 }
 
 /** 回合投影快照（turn-projection.TurnProjectionSnapshot 镜像；serverNow 由查询时刻回填，
@@ -197,6 +227,14 @@ export interface TurnProjectionSnapshotView {
   backgroundTasks: Record<string, TurnBackgroundTaskView>;
   endedAt: number | null;
   outcome: 'success' | 'error' | 'interrupted' | null;
+  // P5（五项增强 2026-12-01）：后台驻留态（background_residency_changed 与 getRuntimeSnapshot
+  // 驱动；无进行中投影但存在驻留/待桥接摘要时主进程仍回含这些字段的快照——TC16 双端无偏差还原）。
+  backgroundResiding: boolean;
+  backgroundableToolUseIds: string[];
+  // R1-P1-05（round-001 B4 批）：驻留活跃后台任务 id 集（镜像主进程 turn-projection 快照同名字段；
+  // 渲染层 applyBackgroundResidency 据此还原驻留任务数，缺省时从非终态 backgroundTasks 派生）。
+  backgroundActiveTaskIds: string[];
+  interruptedThinkingBridge: import('../shared/types/cli').InterruptedThinkingBridgeView | null;
 }
 
 /** 进行中回合概览条目（turn-projection.TurnRunningEntry 镜像：仅未 ended 的投影）。 */
@@ -206,6 +244,11 @@ export interface TurnRunningOverviewEntry {
   generation: number;
   /** 概览捕获时刻主进程时钟（与快照 serverNow 同语义，供渲染端时钟偏移校正）。 */
   serverNow: number;
+  // ── A3（2026-12-05 七项修复）：镜像主进程三可选后台字段——纯后台驻留条目 startedAt:0 /
+  // generation:-1，渲染层据背景字段水合后台任务条、不调 markRunning（零新增 IPC 通道）。
+  backgroundResiding?: boolean;
+  backgroundActiveTaskIds?: string[];
+  backgroundableToolUseIds?: string[];
 }
 
 export interface ClaudeLinkAPI {
@@ -228,6 +271,16 @@ export interface ClaudeLinkAPI {
   // P2 目录历史跨端同步：WORKSPACES_CHANGED 信号订阅（空载荷 {}，收到后重拉 listRecentWorkspaces）。
   onWorkspacesChanged: (callback: () => void) => () => void;
   removeWorkspacesListener: () => void;
+  // 多供应商模型库（设置页=可选项库；密钥明文只在 save 时进主进程，list 只回掩码）。
+  // UI13-P8：项目 Skill 目录清单变化信号订阅（skills:projectDirsChanged，空载荷 {}——Skill tab
+  // 活跃时收到即重拉 getSkillProjectDirs；on*/remove*Listener 形态照 onWorkspacesChanged）。
+  onSkillsProjectDirsChanged: (callback: () => void) => () => void;
+  removeSkillsProjectDirsListener: () => void;
+  // E2（2026-11-15 eight-issues）：MCP 快照失效信号（mcp:snapshotChanged，空载荷 {}——MCP tab
+  // 活跃时收到即重拉 getMcpSnapshot；非活跃仅标 stale 进 tab 现查兜底；on*/remove*Listener
+  // 形态照 onWorkspacesChanged）。
+  onMcpSnapshotChanged: (callback: (payload: Record<string, never>) => void) => () => void;
+  removeMcpSnapshotListener: () => void;
   // 多供应商模型库（设置页=可选项库；密钥明文只在 save 时进主进程，list 只回掩码）。
   listProviders: () => Promise<ProviderLibrarySnapshot>;
   saveProvider: (input: ProviderSaveInput) => Promise<ProviderProfileView>;
@@ -261,7 +314,39 @@ export interface ClaudeLinkAPI {
   ) => Promise<Session | null>;
   searchSessions: (query: string) => Promise<Session[]>;
   analyzeTopic: (sessionId: string, firstMessage: string) => Promise<string | null>;
+  // ── AI 回复翻译（2026-11-19 UI 五点批次 P5）──
+  // START 立即返回（译文增量走 onTranslationEvent 推送——invoke 不携带长任务，规避 web 桥 60s
+  // 超时）；幂等扩展语义：同 target 重复 START = 更新源文本续译（流式增长）/缓存全命中即完成
+  // （重开）。空文本/超长/无凭据由主进程返回 {ok:false}（拒绝文案见 TranslationStartResult）。
+  translateStart: (sessionId: string, target: TranslationTarget, sourceText: string) => Promise<TranslationStartResult>;
+  // STOP：收起译文 + abort 在飞段请求（缓存保留）。false = translationId 不存在。
+  translateStop: (translationId: string) => Promise<boolean>;
+  // RETRY：仅重译失败段（已完成段走缓存不重复计费）。false = 条目不存在 / 非 error 态。
+  translateRetry: (translationId: string) => Promise<boolean>;
+  // GET_STATE：刷新/重连后重挂载（状态源在主进程，渲染层只是投影缓存）。
+  getTranslationStates: (sessionId: string) => Promise<TranslationStateView[]>;
+  // PROBE（2026-11-20 第三轮 R6）：一键探测——对启用引擎逐个串行发固定短文本，返回每引擎
+  // {ok, latencyMs, error}（TranslationProbeResult）；apply=true 时把 ok 引擎按延迟升序重排
+  // order 落盘并返回 appliedOrder（配置页「按结果应用」）。apply 非 true 按 false（不落盘）。
+  translateProbe: (apply?: boolean) => Promise<TranslationProbeResult>;
+  // 主→渲染推送：翻译增量/进度/终态（载荷 TranslationEventPayload，渲染层按 target 过滤渲染）。
+  onTranslationEvent: (callback: (payload: TranslationEventPayload) => void) => () => void;
+  removeTranslationListener: () => void;
   sendMessage: (sessionId: string, payload: ChatSendPayload) => Promise<SendMessageResult>;
+  // P5（五项增强 2026-12-01）：运行中「中途引导」——长开流 push priority:'next' 温和注入（T1）；
+  // 附件双轨（D-03）：直传图片原生直通 / 未挂载非图片 fail-closed 拒收并保留草稿。
+  steerChat: (sessionId: string, payload: ChatSendPayload) => Promise<SendMessageResult>;
+  // P5：前台工具「转后台」——后端严校 backgroundableToolUseIds.has（D-04），未就绪返 { ok:false, message }。
+  backgroundRunningTask: (sessionId: string, toolUseId: string) => Promise<{ ok: boolean; message?: string }>;
+  // P8（五项增强 2026-12-01）：后台任务/子 Agent 独立单任务停止（8s 有界超时 + 在飞去重，
+  // 零连坐；桥接只读返 { ok:false, code:'bridge_readonly' }——D-10）。
+  stopRunningTask: (sessionId: string, taskId: string) => Promise<StopRunningTaskResult>;
+  // P6（五项增强 2026-12-01）：点胶囊 [×] 清除待桥接思考摘要（主进程 broadcast 双端同步消失）。
+  // R1-P3-02（round-001）：对齐计划 §3.4-B——返回实际是否删除了摘要（不存在=幂等 no-op 返 false）。
+  dismissInterruptedThinkingBridge: (sessionId: string) => Promise<boolean>;
+  // P7（五项增强 2026-12-01）：最后一条用户消息编辑重发与彻底撤回（原子 7 步：预检 → 停稳 →
+  // 可选 rewindFiles → CLI 截断/forkSession → 单事务清 DB+写本会话配置 → 广播 → 发新回合）。
+  editLastUserMessage: (sessionId: string, payload: EditLastUserMessagePayload) => Promise<EditLastUserMessageResult>;
   abortChat: (sessionId: string) => Promise<void>;
   /** 批次二 #3：运行中回合中途切权限档（streaming 控制请求）；无运行回合返回 false。 */
   setRunningPermissionMode: (sessionId: string, mode: string | null) => Promise<boolean>;
@@ -280,6 +365,10 @@ export interface ClaudeLinkAPI {
   recordInteractionHistory: (input: RecordInteractionHistoryInput) => Promise<void>;
   onContextUpdate: (callback: (payload: ContextStatsPayload) => void) => () => void;
   removeContextListener: () => void;
+  // Git 分支切换器三通道（P4b）：载荷类型在 shared/git-branch.ts（三端共用纯逻辑单源）。
+  listGitBranches: (workingDir: string | null) => Promise<GitBranchListResult>;
+  switchGitBranch: (workingDir: string, branchName: string) => Promise<GitBranchMutateResult>;
+  createGitBranch: (workingDir: string, branchName: string) => Promise<GitBranchMutateResult>;
   listChanges: (workingDir: string | null, touchedPaths: string[]) => Promise<ChangesListResult>;
   getChangeDiff: (workingDir: string | null, path: string, context: number) => Promise<ChangesDiffResult>;
   openChangeFile: (workingDir: string | null, path: string, mode?: 'default' | 'choose') => Promise<ChangesOpenResult>;
@@ -326,10 +415,12 @@ export interface ClaudeLinkAPI {
   // Task 8：命令来源 provenance 诊断（origin/availability 计数 + unknown/hidden 命令名，脱敏派生视图）。
   getCommandDiagnostics: (sessionId: string) => Promise<import('../shared/types/ipc').CommandProvenance>;
   // 项目级 Skill 管理左栏数据（最近工作区 ∪ 默认工作区 + 每目录项目 Skill 全集 + 会话计数）。
-  getSkillProjectDirs: () => Promise<SkillProjectDirsPayload>;
+  // P2a（2026-11-27 计划 §2.2.4）：opts 可选参向后兼容扩参——bypassCache 穿透坏目录负缓存、
+  // dir 定向重枚举（主进程白名单校验）；返回载荷附带 userSkillsDisk 磁盘直读兜底条目。
+  getSkillProjectDirs: (opts?: { bypassCache?: boolean; dir?: string }) => Promise<SkillProjectDirsPayload>;
   // MCP 管理（设置页 MCP Tab）：快照现查（只读无副作用）/ 管理库全量保存（主进程 saveConfig
   // 互斥链）/ 启停 override 单键翻转（返回最新全量，渲染层以此为准）/ 探活（single 恒单元素数组）。
-  getMcpSnapshot: () => Promise<McpSnapshot>;
+  getMcpSnapshot: (opts?: { bypassCache?: boolean; dir?: string }) => Promise<McpSnapshot>;
   saveMcpManaged: (servers: McpManagedSaveEntry[]) => Promise<{ ok: true }>;
   setMcpOverride: (key: string, enabled: boolean) => Promise<{ overrides: Record<string, 'off'> }>;
   probeMcpServers: (target: McpProbeTarget) => Promise<McpProbeReport[]>;
@@ -375,6 +466,9 @@ export interface ClaudeLinkAPI {
   fsTrash: (paths: string[]) => Promise<FsTrashResult>;
   fsShowInExplorer: (path: string) => Promise<FsShowResult>;
   fsOpenPath: (absPath: string, mode: 'default' | 'choose') => Promise<ChangesOpenResult>;
+  // 文件预览面板只读读取通道（2026-11-04）：主进程强制 workspace 边界校验 + 分类上限截停。
+  // confirmOutsideRoot：用户已确认工作区外预览（抽屉「仍然预览」）；缺省 false 走 fail-closed，桌面/网页同参透传。
+  readFilePreview: (path: string, confirmOutsideRoot?: boolean) => Promise<FsPreviewResult>;
   // 导出目标协商（T5）：主→渲染请求选择保存目标；渲染层选定后经 resolveTarget 应答。
   resolveExportTarget: (jobId: string, resp: ExportTargetResponse) => Promise<boolean>;
   onExportTargetRequested: (callback: (req: ExportTargetRequest) => void) => () => void;
@@ -420,6 +514,20 @@ export function createApi(): ClaudeLinkAPI {
       return () => ipcRenderer.off(IPC_CHANNELS.WORKSPACES_CHANGED, listener);
     },
     removeWorkspacesListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.WORKSPACES_CHANGED),
+    // UI13-P8：项目 Skill 目录清单变化信号（on* 模式照抄 onWorkspacesChanged）。
+    onSkillsProjectDirsChanged: (callback) => {
+      const listener = () => callback();
+      ipcRenderer.on(IPC_CHANNELS.SKILL_PROJECT_DIRS_CHANGED, listener);
+      return () => ipcRenderer.off(IPC_CHANNELS.SKILL_PROJECT_DIRS_CHANGED, listener);
+    },
+    removeSkillsProjectDirsListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.SKILL_PROJECT_DIRS_CHANGED),
+    // E2：MCP 快照失效信号（on* 模式照抄 onWorkspacesChanged）。
+    onMcpSnapshotChanged: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: Record<string, never>) => callback(payload);
+      ipcRenderer.on(IPC_CHANNELS.MCP_SNAPSHOT_CHANGED, listener);
+      return () => ipcRenderer.off(IPC_CHANNELS.MCP_SNAPSHOT_CHANGED, listener);
+    },
+    removeMcpSnapshotListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.MCP_SNAPSHOT_CHANGED),
     listProviders: () => ipcRenderer.invoke(IPC_CHANNELS.PROVIDER_LIST) as Promise<ProviderLibrarySnapshot>,
     saveProvider: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROVIDER_SAVE, input) as Promise<ProviderProfileView>,
     deleteProvider: (providerId) => ipcRenderer.invoke(IPC_CHANNELS.PROVIDER_DELETE, providerId),
@@ -452,7 +560,33 @@ export function createApi(): ClaudeLinkAPI {
     recordTurnMeta: (sessionId, payload) => ipcRenderer.invoke(IPC_CHANNELS.SESSION_RECORD_TURN_META, sessionId, payload),
     searchSessions: (query) => ipcRenderer.invoke(IPC_CHANNELS.SESSION_SEARCH, query),
     analyzeTopic: (sessionId, firstMessage) => ipcRenderer.invoke(IPC_CHANNELS.SESSION_ANALYZE_TOPIC, sessionId, firstMessage),
+    // ── AI 回复翻译（P5）：4 invoke + 1 推送，形态照 analyzeTopic / onChatEvent 相邻先例 ──
+    translateStart: (sessionId, target, sourceText) => ipcRenderer.invoke(IPC_CHANNELS.TRANSLATE_START, sessionId, target, sourceText),
+    translateStop: (translationId) => ipcRenderer.invoke(IPC_CHANNELS.TRANSLATE_STOP, translationId),
+    translateRetry: (translationId) => ipcRenderer.invoke(IPC_CHANNELS.TRANSLATE_RETRY, translationId),
+    getTranslationStates: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.TRANSLATE_GET_STATE, sessionId),
+    // PROBE（P5b/R6）：apply 归一为 boolean 再过桥（主进程 `apply === true` 宽容口径的镜像端）。
+    translateProbe: (apply) => ipcRenderer.invoke(IPC_CHANNELS.TRANSLATE_PROBE, apply === true),
+    onTranslationEvent: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: TranslationEventPayload) => callback(payload);
+      ipcRenderer.on(IPC_CHANNELS.TRANSLATION_EVENT, listener);
+      return () => ipcRenderer.off(IPC_CHANNELS.TRANSLATION_EVENT, listener);
+    },
+    removeTranslationListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.TRANSLATION_EVENT),
     sendMessage: (sessionId, payload) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_SEND, sessionId, payload),
+    // P5：中途引导 / 转后台（载荷/返回形态与桌面 CHAT_SEND 同源）。
+    steerChat: (sessionId, payload) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_STEER, sessionId, payload),
+    backgroundRunningTask: (sessionId, toolUseId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.CHAT_BACKGROUND_TASK, sessionId, toolUseId) as Promise<{ ok: boolean; message?: string }>,
+    // P8：单任务停止（空参/桥接只读/无活进程/超时均结构化返回，零未捕获异常）。
+    stopRunningTask: (sessionId, taskId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.CHAT_STOP_TASK, sessionId, taskId) as Promise<StopRunningTaskResult>,
+    // P6：点胶囊 [×] 清除待桥接摘要（幂等；主进程 broadcast 同步双端）。R1-P3-02：返回实际是否删除。
+    dismissInterruptedThinkingBridge: (sessionId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.CHAT_DISMISS_THINKING_BRIDGE, sessionId) as Promise<boolean>,
+    // P7：编辑重发与彻底撤回（原子 7 步；web 端 120s 超时见 web-bridge CHANNEL_TIMEOUT_MS）。
+    editLastUserMessage: (sessionId, payload) =>
+      ipcRenderer.invoke(IPC_CHANNELS.CHAT_EDIT_LAST_USER_MESSAGE, sessionId, payload) as Promise<EditLastUserMessageResult>,
     abortChat: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ABORT, sessionId),
     setRunningPermissionMode: (sessionId, mode) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_SET_PERMISSION_MODE, sessionId, mode),
     // SA-2（回合投影只读查询）：两通道直连主进程内存投影，无 DB/事件流副作用。
@@ -486,6 +620,11 @@ export function createApi(): ClaudeLinkAPI {
       return () => ipcRenderer.off(IPC_CHANNELS.CONTEXT_UPDATE, listener);
     },
     removeContextListener: () => ipcRenderer.removeAllListeners(IPC_CHANNELS.CONTEXT_UPDATE),
+    listGitBranches: (workingDir) => ipcRenderer.invoke(IPC_CHANNELS.GIT_BRANCH_LIST, workingDir) as Promise<GitBranchListResult>,
+    switchGitBranch: (workingDir, branchName) =>
+      ipcRenderer.invoke(IPC_CHANNELS.GIT_BRANCH_SWITCH, workingDir, branchName) as Promise<GitBranchMutateResult>,
+    createGitBranch: (workingDir, branchName) =>
+      ipcRenderer.invoke(IPC_CHANNELS.GIT_BRANCH_CREATE, workingDir, branchName) as Promise<GitBranchMutateResult>,
     listChanges: (workingDir, touchedPaths) => ipcRenderer.invoke(IPC_CHANNELS.CHANGES_LIST, workingDir, touchedPaths),
     getChangeDiff: (workingDir, path, context) => ipcRenderer.invoke(IPC_CHANNELS.CHANGES_DIFF, workingDir, path, context),
     openChangeFile: (workingDir, path, mode) => ipcRenderer.invoke(IPC_CHANNELS.CHANGES_OPEN_FILE, workingDir, path, mode),
@@ -544,10 +683,10 @@ export function createApi(): ClaudeLinkAPI {
       ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET_DIAGNOSTIC, cwd) as Promise<import('../shared/types/ipc').NativeSettingsDiagnostic>,
     getCommandDiagnostics: (sessionId) =>
       ipcRenderer.invoke(IPC_CHANNELS.COMMANDS_GET_DIAGNOSTIC, sessionId) as Promise<import('../shared/types/ipc').CommandProvenance>,
-    getSkillProjectDirs: () =>
-      ipcRenderer.invoke(IPC_CHANNELS.SKILL_PROJECT_DIRS_GET) as Promise<SkillProjectDirsPayload>,
+    getSkillProjectDirs: (opts) =>
+      ipcRenderer.invoke(IPC_CHANNELS.SKILL_PROJECT_DIRS_GET, opts) as Promise<SkillProjectDirsPayload>,
     // MCP 管理（设置页 MCP Tab）四通道（P4）；OVERRIDE_SET body 为单对象 { key, enabled }。
-    getMcpSnapshot: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_SNAPSHOT_GET) as Promise<McpSnapshot>,
+    getMcpSnapshot: (opts) => ipcRenderer.invoke(IPC_CHANNELS.MCP_SNAPSHOT_GET, opts) as Promise<McpSnapshot>,
     saveMcpManaged: (servers) => ipcRenderer.invoke(IPC_CHANNELS.MCP_MANAGED_SAVE, servers) as Promise<{ ok: true }>,
     setMcpOverride: (key, enabled) =>
       ipcRenderer.invoke(IPC_CHANNELS.MCP_OVERRIDE_SET, { key, enabled }) as Promise<{ overrides: Record<string, 'off'> }>,
@@ -593,6 +732,9 @@ export function createApi(): ClaudeLinkAPI {
     fsTrash: (paths) => ipcRenderer.invoke(IPC_CHANNELS.FS_TRASH, { paths }) as Promise<FsTrashResult>,
     fsShowInExplorer: (path) => ipcRenderer.invoke(IPC_CHANNELS.FS_SHOW_IN_EXPLORER, { path }) as Promise<FsShowResult>,
     fsOpenPath: (absPath, mode) => ipcRenderer.invoke(IPC_CHANNELS.FS_OPEN_PATH, absPath, mode) as Promise<ChangesOpenResult>,
+    // 文件预览面板只读读取通道（2026-11-04）：workspace 边界校验与截断/上限逻辑全在主进程。
+    // 恒发布尔而非 undefined：Electron 结构化克隆与 web wire JSON 序列化下形状都确定（2026-11-06 点1）。
+    readFilePreview: (path, confirmOutsideRoot) => ipcRenderer.invoke(IPC_CHANNELS.FS_READ_PREVIEW, path, confirmOutsideRoot === true) as Promise<FsPreviewResult>,
     // 导出目标协商（T5）：应答主进程的保存目标请求 / 订阅请求推送（App.vue 全局单订阅者）。
     resolveExportTarget: (jobId, resp) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_RESOLVE_TARGET, jobId, resp) as Promise<boolean>,
     onExportTargetRequested: (callback) => {

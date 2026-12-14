@@ -39,6 +39,11 @@
 //   error result（is_error=true 且非 error_during_execution）同属「回合被中止后收尾」，挂账
 //   一并消费防随 deleteEntry 消亡丢弃；success result 仍不消费。
 //
+// [钉面同步 2026-11-17 eight-issues-batch]：⑬ 定位锚由首现 'interruptedQueries.has(query)'
+// 改为 catch 门唯一字面 'if (interruptedQueries.has(query))'——B1 两终态调度点升级三参形态
+// （闩字面前移至 sdk-backend :4387/:4434，tdd-rr-autoretry-interrupt-mutex-verify S2 钉）后，
+// 旧首现锚落错段致切片找不到消费门；断言语义（消费门/清账/emitExit 次序）不变。
+//
 // 运行：npx tsx scripts/tdd-watchdog-error-deferred-verify.ts
 
 import { readFileSync } from 'node:fs';
@@ -104,7 +109,8 @@ check('⑥ regression:1755-1756 killProcess user/watchdog aborted 形态不破',
 check('⑦ regression:3585-3603 finishKill 迟到守卫形态不破', () => {
   assert.ok(/if \(wasCurrent\) cleanupSessionStall\(sessionId\);/.test(backend));
   assert.ok(/wasCurrent && \(reason === 'user' \|\| reason === 'watchdog'\)/.test(backend));
-  assert.ok(/wasCurrent && \(reason === 'user' \|\| reason === 'watchdog'\)[\s\S]{0,1300}schedulePostTurnProbe\(sessionId, mainWindow, entry\.queryInstance/.test(backend), '探针调度须在同步后窗口内（regression 契约已随 A13 扩 700→1300）');
+  // 撞钉最小同步（dwfq-4b8bf5fa-4 扩圈裁定）：B3 gotResult 字段化等申报改动撑破 1300 窗口，仅放大 1300→2200、语义零变化。
+  assert.ok(/wasCurrent && \(reason === 'user' \|\| reason === 'watchdog'\)[\s\S]{0,2200}schedulePostTurnProbe\(sessionId, mainWindow, entry\.queryInstance/.test(backend), '探针调度须在同步后窗口内（regression 契约已随 A13 扩 700→1300，R1-B3 撞钉同步扩 1300→2200）');
 });
 check('⑧ 两段式优雅窗机制不动（forceKill 挂账 + race 形态在位）', () => {
   assert.match(backend, /entry\.forceKill = finishKill;/, '缺 forceKill 挂账');
@@ -130,7 +136,8 @@ check('⑨ result 分支：interrupted result（error_during_execution）在 del
   assert.ok(delIdx > errIdx, '消费须先于 deleteEntry（主路径兑现根因：微任务 finishKill 届时 wasCurrent 恒 false）');
 });
 check('⑩ 流末兜底（出口②）：挂账在 deleteEntry 前消费、error 先于 aborted 合成', () => {
-  const streamAt = backend.indexOf('isCurrentEntry(sessionId, entry) && !gotResult');
+  // 撞钉最小同步（dwfq-4b8bf5fa-4 扩圈裁定）：B3/R1-P1-03 gotResult 字段化同步定位锚字面，语义零变化。
+  const streamAt = backend.indexOf('isCurrentEntry(sessionId, entry) && entry.gotResult !== true');
   const streamEnd = backend.indexOf('emitExit(null);', streamAt);
   assert.ok(streamAt > -1 && streamEnd > streamAt, '缺流末兜底定位锚');
   const seg = backend.slice(streamAt, streamEnd);
@@ -159,7 +166,10 @@ check('⑫ watchdogInterrupted 标志：SessionEntry 字段声明 + watchdogTick
   assert.match(hardRegion, /entry\.watchdogErrorPending = reason;\s*\n\s*entry\.watchdogInterrupted = true;/, 'watchdogTick 须在挂账同时置位硬杀标记（修法① 迟到兑现的确认判据）');
 });
 check('⑬ catch 中断出口（出口③）：优雅窗在途（forceKill 非空）流抛错时在 finally deleteEntry 前消费挂账', () => {
-  const at = backend.indexOf('interruptedQueries.has(query)');
+  // [钉面同步 2026-11-17 eight-issues-batch]：B1 两终态调度点升级三参形态后，旧首现锚
+  // 'interruptedQueries.has(query)' 落在 scheduleReasoningReplayRetryForTurn 闩字面（sdk-backend
+  // :4387/:4434）而非 catch 出口门——锚改钉 catch 门唯一字面（全文件恰 1 处）。
+  const at = backend.indexOf('if (interruptedQueries.has(query))');
   const end = backend.indexOf('} else {', at);
   assert.ok(at > -1 && end > at, '缺 catch 中断分支定位锚');
   const seg = backend.slice(at, end);

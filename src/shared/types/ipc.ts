@@ -54,12 +54,19 @@ export const IPC_CHANNELS = {
   // 聊天工具行打开生成文件（p3 2026-10-27）：绝对路径直达（default=系统默认程序+win 降级 /
   // choose=win 原生打开方式对话框）。
   FS_OPEN_PATH: 'fs:openPath',
+  // 文件预览面板只读读取通道（2026-11-04）：主进程强制 workspace 边界校验（fail-closed）。
+  FS_READ_PREVIEW: 'fs:readPreview',
   // 导出目标协商（主→渲染请求 + 渲染→主应答；#3/#4 原生保存框替换）。
   EXPORT_RESOLVE_TARGET: 'export-image:resolveTarget',
   EXPORT_REQUEST_TARGET: 'export-image:requestTarget',
   // 项目级 Skill 管理左栏数据（方案 B 双栏 master-detail）：最近工作区 ∪ 默认工作区（存在性过滤）
   // + 每目录直读 .claude\skills\<子目录>\SKILL.md 的项目 Skill 全集 + 会话计数。只读、无副作用。
   SKILL_PROJECT_DIRS_GET: 'skills:projectDirsGet',
+  // UI13-P8 主→渲染推送：项目 Skill 目录清单/内容变化信号（command-source-watcher 指纹变化
+  // 即广播；空载荷 {}，渲染层 Skill tab 活跃时收到即重拉 SKILL_PROJECT_DIRS_GET）。广播不受
+  // skillAutoSync 门控（项目清单 fs 重拉 ≠ 引擎重探）；桌面/网页渲染层同代码同生效
+  //（WORKSPACES_CHANGED 同款推送形态）。
+  SKILL_PROJECT_DIRS_CHANGED: 'skills:projectDirsChanged',
   // MCP 管理（设置页 MCP Tab）四通道（docs/plans/2026-10-12-mcp-management-plan.md §2 P4）。
   // SNAPSHOT_GET：无参 invoke → McpSnapshot（{ userServers, projectDirs, userScopeError? }，
   //   用户级/项目级只读脱敏视图，env/headers 只回 key 列表）；现查无副作用（同上先例）。
@@ -94,6 +101,11 @@ export const IPC_CHANNELS = {
   // { ok: false, error }）。纯解析无副作用：不落盘、不读配置；三形态导入口径与导入弹窗一致
   //（mcp-config.ts 唯一解析源）。
   MCP_PARSE_JSON: 'mcp:parseMcpJson',
+  // E2（2026-11-15 eight-issues）主→渲染推送：MCP 配置外部变更/目录集变更快照失效信号。
+  // 空载荷 {}——渲染层 MCP tab 活跃时收到即重拉 MCP_SNAPSHOT_GET；非活跃仅标 stale，
+  // 进 tab 时既有现查兜底。发射源：mcp-source-watcher 指纹实变 / WORKSPACE_ADD_RECENT
+  // 锚点（E3）。桌面/网页渲染层同代码同生效（SKILL_PROJECT_DIRS_CHANGED 同款形态）。
+  MCP_SNAPSHOT_CHANGED: 'mcp:snapshotChanged',
   // 多供应商模型库（设置页=可选项库；密钥明文只在 save 时进主进程，test/query 由主进程自行解密，出主进程只有掩码视图）。
   PROVIDER_LIST: 'config:listProviders',
   PROVIDER_SAVE: 'config:saveProvider',
@@ -125,6 +137,22 @@ export const IPC_CHANNELS = {
   MESSAGE_GET_BY_SESSION: 'message:getBySession',
   CHAT_SEND: 'chat:send',
   CHAT_ABORT: 'chat:abort',
+  // P5（五项增强 2026-12-01）：运行中「中途引导（Steer）」——长开流 push priority:'next'
+  // 温和不中断注入（T1）；附件双轨门控（D-03：直传图片原生直通 / 未挂载非图片 fail-closed）。
+  CHAT_STEER: 'chat:steer',
+  // P5：前台工具「转后台」——显式带参 query.backgroundTasks(toolUseId)（D-04/T3：严禁无参，
+  // 未收 task_started 前无参调用会假阳返 true）。
+  CHAT_BACKGROUND_TASK: 'chat:backgroundTask',
+  // P8（五项增强 2026-12-01）：后台任务/子 Agent 独立长按 1 秒单任务停止——SDK
+  // Query.stopTask(taskId)（8s 有界超时 + 同任务在飞去重，零连坐）；桥接只读双拦截（D-10）。
+  CHAT_STOP_TASK: 'chat:stopTask',
+  // P6（五项增强 2026-12-01）：点胶囊 [×] 主动清除待桥接思考摘要（broadcast=true 推
+  // thinking_bridge_changed(bridge=null) 双端同步消失；幂等——无摘要时 no-op）。
+  CHAT_DISMISS_THINKING_BRIDGE: 'chat:dismissThinkingBridge',
+  // P7（五项增强 2026-12-01）：最后一条用户消息编辑重发与彻底撤回——原子 7 步（预检 →
+  // 停稳 → 可选 rewindFiles → CLI 截断/forkSession → 单事务清 DB+写本会话配置 → 广播
+  // session_rewound → 发新回合）；web 端超时 120s（见 web-bridge CHANNEL_TIMEOUT_MS）。
+  CHAT_EDIT_LAST_USER_MESSAGE: 'chat:editLastUserMessage',
   // 批次二 #3：运行中回合中途切权限档（streaming input 控制请求，setPermissionMode）。
   CHAT_SET_PERMISSION_MODE: 'chat:setPermissionMode',
   CHAT_EVENT: 'chat:event',
@@ -144,6 +172,14 @@ export const IPC_CHANNELS = {
   // 会话改动面板：列出 workingDir 的 git 改动 + 按需取单文件 diff（不抓快照，按需 git diff）。
   CHANGES_LIST: 'changes:list',
   CHANGES_DIFF: 'changes:diff',
+  // Git 分支切换器三通道（2026-11-27 UI plan P4b；01-实现细节.md §4.1(4)）：
+  // LIST=列本地分支（目录无效/非仓库/git 缺失均静默降级 ok:true+isRepo:false，不报错）；
+  // SWITCH=checkout 既有分支；CREATE=checkout -b 新建并切换。workingDir 白名单校验在
+  // ipc-handlers isGitBranchAllowedDir（E4 统一目录源 ∪ 默认目录 ∪ 会话库）——防 web 端
+  // 对任意宿主机路径执行 git checkout。载荷类型在 shared/git-branch.ts（三端共用纯逻辑单源）。
+  GIT_BRANCH_LIST: 'git:listBranches',
+  GIT_BRANCH_SWITCH: 'git:switchBranch',
+  GIT_BRANCH_CREATE: 'git:createBranch',
   // 点文件「打开」：shell.openPath 用系统默认程序打开，失败时 Windows 降级弹「打开方式」对话框（仓库根解析 + 越界守卫，绝不 resolve(workingDir, rel)）。
   CHANGES_OPEN_FILE: 'changes:openFile',
   // 轮末文件改动（turn-diff，docs/plans/2026-10-26-turn-file-changes-diff-and-web-changes-fix-plan §3.4）：
@@ -229,7 +265,46 @@ export const IPC_CHANNELS = {
   WEB_ACCESS_GET_INFO: 'webAccess:getInfo',
   WEB_ACCESS_REGENERATE_TOKEN: 'webAccess:regenerateToken',
   WEB_ACCESS_COPY_LINK: 'webAccess:copyLink',
+  // ── AI 回复翻译（2026-11-19 UI 五点批次 P5；2026-11-20 修订：+思考块对象、变体三呈现）──
+  // START：body = (sessionId, target, sourceText) → TranslationStartResult（立即返回，
+  //   译文增量走 TRANSLATION_EVENT 推送——invoke 不携带长任务，规避 web 桥 60s 超时）。
+  //   target = { kind:'message'; messageId } | { kind:'thinking'; messageId } |
+  //            { kind:'stream' } | { kind:'thinking-stream' }
+  //   （流式中正文=stream、流式中思考=thinking-stream；回合落库后由渲染层以
+  //   message/thinking + messageId 重建——同文段命中缓存零重译零重复计费）。
+  //   幂等扩展语义：同 target 重复 START = 更新源文本续译（流式增长）/缓存全命中即完成（重开）。
+  // STOP：body = (translationId) → boolean。收起译文 + abort 在飞段请求（缓存保留）。
+  // RETRY：body = (translationId) → boolean。仅重译失败段（已完成段走缓存不重复计费）。
+  // GET_STATE：body = (sessionId) → TranslationStateView[]。刷新/重连后重挂载（状态源在主进程）。
+  TRANSLATE_START: 'translate:start',
+  TRANSLATE_STOP: 'translate:stop',
+  TRANSLATE_RETRY: 'translate:retry',
+  TRANSLATE_GET_STATE: 'translate:getState',
+  // PROBE（2026-11-20 第三轮 R6）：body = (apply?: boolean) → TranslationProbeResult。
+  //   一键探测：对启用引擎逐个（串行）发固定短测试文本，返回每引擎 {ok, latencyMs, error}；
+  //   apply=true 时把 ok 引擎按 latencyMs 升序重排 order 落盘（失败引擎保序殿后、不自动禁用），
+  //   返回携带 appliedOrder 供 UI 显示新序（类型在 shared/translation-core.ts）。
+  //   web 桥 120s 超时覆盖（CHANNEL_TIMEOUT_MS，web-bridge.ts）——串行探测 4~6 引擎最坏 ~50s
+  //   超 60s 默认；探测可被测试 stub 拦截（__setTranslationTransportForTest，引擎尝试契约）。
+  TRANSLATE_PROBE: 'translate:probe',
+  // 主→渲染推送：翻译增量/进度/终态（载荷 TranslationEventPayload，携 sessionId 供渲染层过滤；
+  //   经 push-bus 桌面 IPC + 网页 WS 同点广播；delta 类在主进程 80ms 节流合帧）。
+  TRANSLATION_EVENT: 'translation:event',
 } as const;
+
+// ── 文件预览（fs:readPreview）载荷类型：主进程 modules/fs-preview.ts 为实现真相源，桌面/网页渲染层共用。 ──
+// （请求载荷为 invoke 直传 [path, confirmOutsideRoot?]：path 字符串 + 可选布尔（用户已在抽屉确认工作区外预览，默认缺省=false 走 fail-closed）；无接口形。）
+
+/** blob 类预览的分类（决定展示组件与上限档）。 */
+export type FsPreviewBlobCategory = 'image' | 'media' | 'pdf' | 'docx' | 'xlsx' | 'pptx';
+
+/** 文件预览结果（判别联合）：文本（≤256KB，可截断）/ blob（base64，分类上限截停）/ missing / 失败。
+ * 失败形态仅 containment 拒绝携带 code:'outside-root'（2026-11-06 点1：抽屉据此渲染「仍然预览」行动项）；其余失败恒无 code，按 message 消费的既有调用方零影响。 */
+export type FsPreviewResult =
+  | { ok: true; kind: 'text'; content: string; size: number; truncated: boolean }
+  | { ok: true; kind: 'blob'; category: FsPreviewBlobCategory; base64: string; mime: string; size: number }
+  | { ok: true; kind: 'missing' }
+  | { ok: false; message: string; code?: 'outside-root' };
 
 /** 无引用残留（且类型文件不应有运行时常量）：流式上屏节流间隔真相源在 use-stream.ts 硬编码 50ms（hb12-CHR-01 节流，非防抖），改本值无效。 */
 export const STREAM_DEBOUNCE_MS = 50;
@@ -248,6 +323,9 @@ export interface SessionCreateSpec {
   thinkingLevel?: ThinkingLevel | null;
   /** 暂态期间无行暂存的附件 id：物化建行后绑定为 draft 记录。 */
   bindTransientAttachmentIds?: string[];
+  /** P3（2026-12-01）：暂态会话物化标记——为 true 时建行登记 newlyMaterializedTransientSessions，
+   *  CHAT_SEND 首次成功受理后消费该登记更新全局「最近使用」默认模型（唯一写入点）；缺省 false。 */
+  fromTransient?: boolean;
 }
 
 /** 粘贴/拖放入参：把 renderer 的 Blob bytes 交给主进程暂存（不传文件路径）。 */
@@ -464,6 +542,8 @@ export interface NativeSettingsDiagnostic {
 // task_settled 是中断路径（无 result）渲染层更新历史/收口 sending 的唯一信号。
 // queue_auto_resumed（X10 followup）：自愈恢复（主进程内部 resumeAllPending，不经 IPC 返回值）
 // 后的渲染层 paused 翻转信号——与 queue_halted 的置 true 完全对称。
+// tasks_changed（UI13-P1）：任务列表跨端同步——任一端 CRUD 成功后广播该会话最新全量 pending
+// 列表（data.tasks），渲染层整体替换 tasks（含顺序与暂停态）。
 export type QueueEventType =
   | 'countdown_started'
   | 'countdown_tick'
@@ -472,7 +552,8 @@ export type QueueEventType =
   | 'task_settled'
   | 'queue_halted'
   | 'queue_auto_resumed'
-  | 'user_message_created';
+  | 'user_message_created'
+  | 'tasks_changed';
 
 export interface QueueEventPayload {
   sessionId: string;
@@ -505,3 +586,49 @@ export interface WebAccessInfoView {
   /** 首 URL 二维码 data URL（qrcode toDataURL；生成失败为 null，urls 仍可复制）。 */
   qrDataUrl: string | null;
 }
+
+// ── P7（五项增强 2026-12-01）：最后一条用户消息编辑重发与彻底撤回载荷（02-impl-design §3-P7-B）──
+
+/** CHAT_EDIT_LAST_USER_MESSAGE 载荷：编辑态提交的完整有序附件集与新配置。 */
+export interface EditLastUserMessagePayload {
+  /** 编辑目标 = 该会话最后一条真实用户消息 id（预检不符即 TARGET_STALE）。 */
+  targetMessageId: string;
+  /** 编辑后的新文本（trim 后与附件集并集不得全空）。 */
+  text: string;
+  /** 保留的原消息附件 ID（有序，与 newDraftAttachmentIds 按 orderedAttachmentIds 合并）。 */
+  keptOriginalAttachmentIds: string[];
+  /** 编辑态新上传的草稿附件 ID。 */
+  newDraftAttachmentIds: string[];
+  /** 最终提交的完整有序附件 ID 列表（元素集 === kept ∪ newDraft，允许混合穿插顺序）。 */
+  orderedAttachmentIds: string[];
+  /** 'rewind' = 对话 + 文件重置（先 rewindFiles 再截断）；'chat_only' = 仅重置对话。 */
+  workspaceMode: 'chat_only' | 'rewind';
+  providerOverride: string | null;
+  modelOverride: string | null;
+  thinkingLevel: ThinkingLevel | null;
+  permissionMode: PermissionMode | null;
+  /** 新消息的受校验 id（渲染层乐观消息与 DB 行共用同一 ID，重发载荷复用 CHAT_SEND 惯例）。 */
+  clientMessageId: string;
+}
+
+/** CHAT_EDIT_LAST_USER_MESSAGE 返回：ok 携新消息 id 与升格后附件摘要；失败码五类
+ *  （TARGET_STALE 目标已非最后一条 / VALIDATION_FAILED 预检不通过 / REWIND_FAILED 文件回滚
+ *  失败——DB 分毫未动 / FORK_FAILED CLI 截断失败 / SEND_FAILED 新回合发起失败）。 */
+export type EditLastUserMessageResult =
+  | { ok: true; messageId: string; attachments: AttachmentSummary[] }
+  | { ok: false; code: 'TARGET_STALE' | 'VALIDATION_FAILED' | 'REWIND_FAILED' | 'FORK_FAILED' | 'SEND_FAILED'; message: string };
+
+// ── P8（五项增强 2026-12-01）：后台任务/子 Agent 独立单任务停止（02-impl-design-p8 + 裁决 D-10/D-12）──
+
+/** stopRunningTask 结构化失败码（小写蛇形，D-10 统一收口；严禁大写蛇形）。 */
+export type StopRunningTaskErrorCode =
+  | 'invalid_task_id'
+  | 'bridge_readonly'
+  | 'no_active_session'
+  | 'stop_failed'
+  | 'timeout';
+
+/** CHAT_STOP_TASK 返回：ok=true（alreadyEnded=true 幂等已结束）/ ok=false（结构化失败，零未捕获异常）。 */
+export type StopRunningTaskResult =
+  | { ok: true; alreadyEnded?: boolean }
+  | { ok: false; code: StopRunningTaskErrorCode; message: string };

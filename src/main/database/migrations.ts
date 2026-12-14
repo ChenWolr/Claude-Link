@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 
-const CURRENT_SCHEMA_VERSION = 15;
+const CURRENT_SCHEMA_VERSION = 17;
 
 /** P1-10：表列集合查询（版本块守卫与自愈块共用同一谓词，防「列已存在」中间态复现抛错）。 */
 function tableColumns(db: Database.Database, table: string): Set<string> {
@@ -60,6 +60,15 @@ function runMigrationStatements(db: Database.Database): void {
         parent_agent_id TEXT,
         tool_use_id TEXT,
         title TEXT,
+        -- P7（五项增强 2026-12-01，V17）：SDK 消息唯一 UUID。user 存宿主传入的 SDKUserMessage.uuid
+        --（T5 rewindFiles 检查点锚点）；assistant 存每条 SDKAssistantMessage.uuid（T4 forkSession
+        -- 按该回合最后一条截断——多块回复拆多条独立 uuid，必须查末条）。
+        sdk_message_uuid TEXT DEFAULT NULL,
+        -- P7 提交配置快照（仅 role='user' 写入；编辑态回填工具栏三项配置；NULL=无快照/跟随默认）。
+        submitted_provider_id TEXT DEFAULT NULL,
+        submitted_model_id TEXT DEFAULT NULL,
+        submitted_thinking_level TEXT DEFAULT NULL,
+        submitted_permission_mode TEXT DEFAULT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
       CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
@@ -240,6 +249,23 @@ function runMigrationStatements(db: Database.Database): void {
     if (!hasMsgCol('ended_at')) {
       db.exec('ALTER TABLE messages ADD COLUMN ended_at INTEGER');
     }
+    // V17（P7）幂等自愈补列：sdk_message_uuid + 4 个提交配置快照列（版本块守卫式 ALTER 的
+    // 双保险——半应用/手工库按列存在性补加，任何状态的 DB 都能修好）。
+    if (!hasMsgCol('sdk_message_uuid')) {
+      db.exec('ALTER TABLE messages ADD COLUMN sdk_message_uuid TEXT DEFAULT NULL');
+    }
+    if (!hasMsgCol('submitted_provider_id')) {
+      db.exec('ALTER TABLE messages ADD COLUMN submitted_provider_id TEXT DEFAULT NULL');
+    }
+    if (!hasMsgCol('submitted_model_id')) {
+      db.exec('ALTER TABLE messages ADD COLUMN submitted_model_id TEXT DEFAULT NULL');
+    }
+    if (!hasMsgCol('submitted_thinking_level')) {
+      db.exec('ALTER TABLE messages ADD COLUMN submitted_thinking_level TEXT DEFAULT NULL');
+    }
+    if (!hasMsgCol('submitted_permission_mode')) {
+      db.exec('ALTER TABLE messages ADD COLUMN submitted_permission_mode TEXT DEFAULT NULL');
+    }
   }
 
   // V5：任务稳定消息身份 client_message_id。入队时写入，执行/失败重试/应用重启都复用同一 ID
@@ -341,6 +367,36 @@ function runMigrationStatements(db: Database.Database): void {
       CREATE INDEX IF NOT EXISTS idx_tfc_session ON turn_file_checkpoints(session_id, id);
       CREATE INDEX IF NOT EXISTS idx_tfc_session_path ON turn_file_checkpoints(session_id, path, id);
     `);
+  }
+
+  // V16（首改 git 基线，计划 docs/plans/2026-11-02-turn-diff-first-turn-git-baseline-plan.md §3/§4-P1）：
+  // turn_file_git_baselines——首改文件 git HEAD 基线内容的首次解析时点冻结表。INSERT OR IGNORE
+  // 一次性写入：正基线 = 首次解析时点 HEAD 内容；负结果（非 git/未跟踪/含 \0/超时等）落
+  // content IS NULL 行永久免重试。此后 commit 前移 HEAD、重启、隔天再看，历史首改 diff 恒不漂移。
+  // session_id 级联：删会话 → 基线行随之消失。列集/复合主键/外键形态由
+  // scripts/tdd-turn-file-diff-verify.ts F-mig⑦a 钉板（声明顺序不可变）。
+  if (currentVersion < 16) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS turn_file_git_baselines (
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        path_key TEXT NOT NULL,
+        content TEXT,
+        PRIMARY KEY(session_id, path_key)
+      );
+    `);
+  }
+
+  // V17（P7 最后一条用户消息编辑重发与彻底撤回，计划 2026-12-01-five-items §4-P7）：
+  // messages 加 5 列——sdk_message_uuid（T5 rewindFiles 锚点 / T4 forkSession 截断锚点）+
+  // 4 个提交配置快照列（仅 user 写入，编辑态回填工具栏三项配置）。列存在守卫（V14 同款）：
+  // 版本号已推进但列缺失的半应用库不阻塞启动。
+  if (currentVersion < 17) {
+    const v17MsgCols = tableColumns(db, 'messages');
+    for (const col of ['sdk_message_uuid', 'submitted_provider_id', 'submitted_model_id', 'submitted_thinking_level', 'submitted_permission_mode']) {
+      if (!v17MsgCols.has(col)) {
+        db.exec(`ALTER TABLE messages ADD COLUMN ${col} TEXT DEFAULT NULL`);
+      }
+    }
   }
 
   // V3-3：交互历史持久化表。每次用户提交/取消交互弹窗落库一条，

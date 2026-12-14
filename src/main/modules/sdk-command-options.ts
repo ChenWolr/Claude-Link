@@ -159,3 +159,33 @@ export function buildNativeSdkOptionsCore(input: NativeSdkOptionsCoreInput): Pic
   options.strictMcpConfig = options.mcpServers !== undefined || input.mcpOverridesActive === true;
   return options;
 }
+
+/**
+ * 文件引用输出引导文案（file-linkify 计划 §4-A1）单一事实源：生产回合由 sdk-backend 的
+ * buildSdkOptions 以 preset 追加语义注入（默认基线不动、仅 append 本块）；probe 路径
+ * （buildProbeSdkOptions / post-turn /context 探针）不引用本常量，天然不注入。
+ * 纯字符串零依赖（可直接函数级测试）；示例统一正斜杠——Markdown 链接目的串中反斜杠是
+ * 转义符，正斜杠由渲染层 file-link.ts 归一为零损失。
+ */
+export const FILE_REF_SYSTEM_PROMPT_APPEND: string = [
+  '### File references (claude-link)',
+  '- Unless otherwise specified, always return references to local files you created or edited as Markdown links instead of bare paths wrapped in backticks, e.g. [name.ext](C:/absolute/path/name.ext) on Windows or [name.ext](/absolute/path/name.ext) elsewhere.',
+  '- The link target must be an absolute path, or a workspace-relative path that includes the directory segment, e.g. [main.ts](src/main.ts).',
+  '- Return local web URLs (dev servers, etc.) as Markdown links too, e.g. [label](http://127.0.0.1:8080).',
+].join('\n');
+
+/**
+ * A3（2026-12-05 七项修复）后台子 Agent 行为引导单一事实源：生产回合由 sdk-backend 的
+ * buildSdkOptions 在 includePartialMessages 之后以拼接形态追加（仅 subagentAlwaysBackground
+ * 开启态）；probe 路径（buildProbeSdkOptions / post-turn /context 探针）不引用本常量，天然不注入。
+ * 纯字符串零依赖（可直接函数级测试）。三条规则 = 行为规范 §A3.5：
+ *  ① 后台异步启动 + 完成自动推送（防阻塞）；
+ *  ② 禁 TaskOutput(block=true)/sleep/轮询/读输出文件，简报即结束本轮（防轮询卡死主回合）；
+ *  ③ 收到「被用户手动停止」通知禁止重派/代查，简报现状（含其余运行中）并询问用户。
+ */
+export const SUBAGENT_BG_SYSTEM_PROMPT_APPEND: string = [
+  '### Background subagents (claude-link)',
+  '- Subagent calls (Agent/Task) run asynchronously in the background by default; results will be delivered automatically via task-notification once finished.',
+  '- Do NOT call TaskOutput with block=true, do NOT sleep/poll, and do NOT read subagent output files to wait for completion. Briefly inform the user what was launched and end the current turn.',
+  '- When a task-notification reports that a subagent was stopped by the user, NEVER relaunch that subagent and NEVER perform the stopped task yourself. Concisely report the current status (including any remaining running subagents, if any) and ask the user whether to cancel, adjust, or continue.',
+].join('\n');

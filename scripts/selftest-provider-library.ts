@@ -166,10 +166,12 @@ console.log('\n=== 7) 渲染层：provider-store + 四组件（r9 视觉契约�
 
   check('provider-store：加载 + 订阅变更 + 与主进程同源解析', store.includes('listProviders') && store.includes('onProvidersChanged') && store.includes('resolveSessionModel'));
   check('四组件齐备', pm.length > 0 && pe.length > 0 && pml.length > 0 && pmp.length > 0);
-  check('左栏 230px（14.375rem）+ 新建按钮', pm.includes('width: 14.375rem') && pm.includes('新建供应商'));
+  check('左栏独立卡（P5：grid clamp 列 188~248px）+ 新建按钮', /grid-template-columns:\s*clamp\(188px,\s*26%,\s*248px\)/.test(pm) && pm.includes('新建供应商'));
   check('供应商档案支持编辑入口与带 id 保存', pmTemplate.includes('编辑') && pm.includes('startEditing') && /:id="editing \? current\?\.id/.test(pm) && pe.includes('defineProps') && pe.includes('id?: string'));
   check('详情中不回显 API Key 掩码', !pmTemplate.includes('Key <code>') && !pm.includes('current.apiKeyMasked'));
-  check('详情框与左栏紧挨（gap 0 + 共享圆角）', pm.includes('gap: 0') && pm.includes('border-radius: 0 var(--radius-md) var(--radius-md) 0'));
+  // D21 原型 1:1 对齐：.plist 圆角 16px(--radius-lg) → 12px(--radius-md)、底色 panel-soft → panel；
+  // ^\.plist 行首锚定只钉基础块（@container 内 .pm .plist 覆盖块不参与匹配）。
+  check('左右独立双卡（P5：clamp 间距 + 各自整卡圆角；.plist 12px=--radius-md 对齐原型 conn-list-card）', /gap:\s*clamp\(12px,\s*1\.6vw,\s*16px\)/.test(pm) && /^\.plist\s*\{[^}]*border-radius:\s*var\(--radius-md\)/m.test(pm) && pm.includes('border-radius: var(--radius-md)'));
   const providerStore = readRel('src/renderer/stores/provider-store.ts');
   check('供应商保存先转为纯对象，避免响应式代理无法结构化克隆', providerStore.includes('JSON.parse(JSON.stringify(input))') && providerStore.includes('saveProvider(plainInput)'));
   check('模型 ID 与名称相同时不重复显示名称', pml.includes('m.name !== m.id') && /v-if="m\.name !== m\.id"/.test(pml));

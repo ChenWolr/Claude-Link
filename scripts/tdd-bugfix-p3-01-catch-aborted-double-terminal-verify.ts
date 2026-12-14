@@ -22,14 +22,18 @@ function check(name: string, fn: () => void): void {
   catch (e) { fail += 1; console.log(`  ❌ ${name} — ${(e as Error).message.slice(0, 200)}`); }
 }
 
+// 撞钉最小同步（dwfq-4b8bf5fa-4 扩圈裁定）：B4/R1-P2-01 在 sdk-backend.ts interruptedQueries.has(query)
+// catch 出口插入 if (entry.userInterrupted) captureInterruptedThinkingIfAny(...) 撑破原 600/700 切片窗口
+//（实测偏移 guardAt=837 / abortedAt=911 / emitExitAt=963），
+// 仅放大至 1200/1300（实测新窗口过、旧窗口 -1 不含补发块），断言语义零变化。
 check('① catch 的 aborted 补发带 entry.forceKill == null 条件（优雅窗接管不双发）', () => {
   const at = backend.indexOf('if (interruptedQueries.has(query)) {');
-  const seg = backend.slice(at, at + 600);
+  const seg = backend.slice(at, at + 1200);
   assert.match(seg, /if \(entry\.forceKill == null\) \{[\s\S]*?type: 'aborted'/);
 });
 check('② emitExit(null) 仍无条件执行（收口不丢）', () => {
   const at = backend.indexOf('if (interruptedQueries.has(query)) {');
-  const seg = backend.slice(at, at + 700);
+  const seg = backend.slice(at, at + 1300);
   const guardAt = seg.indexOf('entry.forceKill == null');
   const emitAt = seg.indexOf('emitExit(null)');
   assert.ok(emitAt > guardAt, 'emitExit 在补发块之后');

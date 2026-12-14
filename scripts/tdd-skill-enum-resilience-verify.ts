@@ -92,7 +92,11 @@ async function main(): Promise<void> {
     const ipc = readRel('src/main/ipc-handlers.ts');
     const sub: string[] = [];
     if (!/let collectInFlight:\s*Promise<ProjectDirEntry\[\]>\s*\|\s*null\s*=\s*null/.test(src)) sub.push('缺 collectInFlight 模块级在飞槽');
-    if (!/if \(collectInFlight\) return collectInFlight;/.test(src)) sub.push('缺并发早退共享形态');
+    // P2-4（fix-r1 round-001）源形升级：在飞共享早退改为 bypassInFlight 门控——普通调用共享
+    // 在飞 Promise，bypassCache 手动刷新穿透旧在飞槽真实重扫；bypass 跑不占槽（条件赋值）。
+    // 旧字面 `if (collectInFlight) return collectInFlight;` 已被该修复合法取代，钉新形态。
+    if (!/if \(!input\.bypassInFlight && collectInFlight\) return collectInFlight;/.test(src)) sub.push('缺 bypassInFlight 门控并发早退共享形态');
+    if (!/if \(input\.bypassInFlight !== true\) collectInFlight = promise;/.test(src)) sub.push('缺 bypass 不占在飞槽形态');
     if (!/\.finally\(\(\) => \{\s*(if \(collectInFlight === promise\)\s*)?collectInFlight = null;/.test(src)) sub.push('缺 finally 清空在飞槽');
     if (!/badDirCacheHas\(d\.path\)/.test(src)) sub.push('缺循环头负缓存跳过接线');
     if (!/badDirCacheMark\(d\.path\)/.test(src)) sub.push('缺 stat 超时标记接线');
@@ -103,8 +107,13 @@ async function main(): Promise<void> {
 
     const at = ipc.indexOf('IPC_CHANNELS.SKILL_PROJECT_DIRS_GET');
     // 窗口 700→800：A10（D07-F2）homedir→effectiveUserHome 修复带 3 行机理注释（5db45f7 最小同步，断言语义不变）。
-    const region = at >= 0 ? ipc.slice(at, at + 800) : '';
-    check('⑤', 'SKILL_PROJECT_DIRS_GET handler 形态不变（await collectSkillProjectDirs 三源）', /dirs:\s*await\s+collectSkillProjectDirs/.test(region) && region.includes('listRecentWorkspaces()') && region.includes('listWorkingDirCounts()'), at < 0 ? '缺 handler' : '');
+    // 窗口 800→1400：UI13-P8 handler 内联 recent ∪ sessionDirs 并集块（~430 字符，listWorkingDirCounts
+    // 后移至 ~1208），断言语义不变（仍钉 await collectSkillProjectDirs 三源在位）。
+    // E4（2026-11-15 eight-issues）最小同步：recent 源字面由内联 listRecentWorkspaces() 改指统一
+    // 目录源 listRecentAndSessionProjectDirs(20)（装配收口 project-dir-set.ts），断言语义不变
+    //（三源在位）；统一函数内部行为由 scripts/tdd-mcp-skill-dirset-unify-verify.ts 承担。
+    const region = at >= 0 ? ipc.slice(at, at + 1400) : '';
+    check('⑤', 'SKILL_PROJECT_DIRS_GET handler 形态不变（await collectSkillProjectDirs 三源）', /dirs:\s*await\s+collectSkillProjectDirs/.test(region) && region.includes('listRecentAndSessionProjectDirs(20)') && region.includes('listWorkingDirCounts()'), at < 0 ? '缺 handler' : '');
   }
 
   console.log(`\n===== tdd-skill-enum-resilience-verify: ${pass} pass / ${fail} fail =====`);

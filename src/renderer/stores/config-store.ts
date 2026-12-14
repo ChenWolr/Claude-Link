@@ -17,6 +17,7 @@ export type { ModelAlias };
 import type { AppConfig } from '../../shared/types/config';
 import type { CliDetectionResult } from '../../shared/types/cli';
 import { DEFAULT_THEME_PALETTE_ID, DEFAULT_FONT_SCALE } from '../../shared/constants';
+import { mergePreservedEdits } from '../../shared/config-editable-fields';
 import { DEFAULT_TASK_DELAY_MINUTES } from '../../shared/queue-config';
 import { WEB_ACCESS_DEFAULT_PORT } from '../../shared/web-access-protocol';
 
@@ -29,6 +30,11 @@ export const lastSaveFailed = ref(false);
 // P2-2 漂移补偿定时器（模块级，与组件生命周期解耦）：保存响应落地时内存已被在飞编辑，
 // 则不覆写并排一次 700ms 防抖补偿重存；多条防抖合一，持续编辑期间不产生保存风暴。
 let driftResaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+// IR1-P3-01（Round 1 P3）：loadConfig 单调请求序号代际守卫。并发/慢回包下早发晚回的过期
+// 响应必须整体丢弃——不覆盖 config、不参与 preserved 合并、不触发快照联动。模块级计数，
+// 每次请求前 ++ 取号，回包处理前校验「本回包取号 === 当前最新号」。
+let loadConfigSeq = 0;
 
 const defaultConfig: AppConfig = {
   provider: 'anthropic',
@@ -55,6 +61,8 @@ const defaultConfig: AppConfig = {
   disableFeedbackSurvey: true,
   disableTelemetry: true,
   disableNonessentialTraffic: true,
+  // 子 Agent 默认后台运行（A3）：默认开，与主进程 config-manager 默认保持同值。
+  subagentAlwaysBackground: true,
   lastUsedProviderId: null,
   lastUsedModelId: null,
   notifyOnLeave: true,
@@ -70,8 +78,9 @@ const defaultConfig: AppConfig = {
   // 网页访问（局域网）默认关（形状与主进程 config-manager 默认一致；令牌 token 刻意不在此
   // 形状内，存主进程 electron-store 独立键 webAccessToken，config:get 永不携带）。
   webAccess: { enabled: false, port: WEB_ACCESS_DEFAULT_PORT, allowedHosts: [] },
-  // S5：Skill 自动同步默认开（与主进程 config-manager 默认保持同值）。
-  skillAutoSync: true,
+  // P6（2026-11-29 ui-v2）：Skill 自动同步已彻底停用，默认 false（与主进程 config-manager 默认
+  // 保持同值；字段仅为兼容存量保留——watcher 侧无条件跳过，设置页不再渲染该开关）。
+  skillAutoSync: false,
 };
 
 export const useConfigStore = defineStore('config', {
@@ -91,15 +100,29 @@ export const useConfigStore = defineStore('config', {
   }),
   getters: {},
   actions: {
-    async loadConfig() {
+    // 返回 preservedFields：装载在飞期间被编辑、合并时被保留的可编辑字段名（round-004 G1
+    // R3-P2-01）；既有调用方（App.vue / ConfigPage）按需消费，忽略返回值不受影响。
+    async loadConfig(): Promise<string[]> {
+      // IR1-P3-01（Round 1 P3）：每次请求前 ++ 取号；早发晚回的过期响应整体丢弃，不碰
+      // config/error/loadingConfig 等任何状态。仅最新代际走既有合并与收口路径。
+      const req = ++loadConfigSeq;
       this.loadingConfig = true;
       this.error = null;
+      // R3-P2-01：发起请求前对当前 config 做序列化留底——回包（可能慢于 2.5s+，见探针 A）
+      // 无条件整对象赋值会覆写用户在飞编辑；合并时按字段级序列化比对保留。
+      const before = JSON.parse(JSON.stringify(this.config)) as AppConfig;
       try {
-        this.config = await window.claudeLink.getConfig();
+        const loaded = await window.claudeLink.getConfig();
+        if (req !== loadConfigSeq) return []; // 过期回包：整体丢弃（早发晚回）
+        const merged = mergePreservedEdits(before, this.config, loaded);
+        this.config = merged.config as AppConfig;
+        return merged.preservedFields;
       } catch (error) {
+        if (req !== loadConfigSeq) return []; // 过期抛错同样不污染最新代际的 error
         this.error = error instanceof Error ? error.message : '加载配置失败';
+        return [];
       } finally {
-        this.loadingConfig = false;
+        if (req === loadConfigSeq) this.loadingConfig = false;
       }
     },
     async loadStorageInfo() {

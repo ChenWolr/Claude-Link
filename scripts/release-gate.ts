@@ -158,13 +158,29 @@ function gateG2(): void {
   }
 }
 
-function gateG3(asarBuf: string): void {
+// asar 已超 Node 单串 512MB 上限（v0.4.18 实测 522.9MB），整读 toString('latin1') 抛
+// ERR_STRING_TOO_LONG → 被上层 catch 误报「缺 app.asar」。改为一次读入 Buffer、
+// 分块重叠扫描（Buffer 无字符串长度上限；重叠 = 块尾保留 needle-1 字节防跨块截断）。
+function asarContains(asarBuf: Buffer, needle: string): boolean {
+  const n = Buffer.from(needle, 'latin1');
+  const CHUNK = 1 << 24; // 16 MiB
+  let prev: Buffer = Buffer.alloc(0);
+  for (let off = 0; off < asarBuf.length; off += CHUNK) {
+    const end = Math.min(off + CHUNK, asarBuf.length);
+    const chunk = Buffer.concat([prev, asarBuf.subarray(off, end)]);
+    if (chunk.includes(n)) return true;
+    prev = asarBuf.subarray(Math.max(0, end - (n.length - 1)), end);
+  }
+  return false;
+}
+
+function gateG3(asarBuf: Buffer): void {
   const rev = sh('git rev-parse --short HEAD');
   const dirtyMark = `${rev}-dirty`;
-  if (!asarBuf.includes(rev)) {
+  if (!asarContains(asarBuf, rev)) {
     // selftest 下仍要求含 rev（否则检不出任何构建指纹）
     report('G3', 'FAIL', `app.asar 不含当前 HEAD 构建指纹 ${rev}——产物不是本 HEAD 构建，先 npm run package:win`);
-  } else if (asarBuf.includes(dirtyMark)) {
+  } else if (asarContains(asarBuf, dirtyMark)) {
     if (selftest) {
       report('G3', 'WARN', `app.asar 构建指纹为 ${dirtyMark}（开发期自检放宽；正式发版须干净树重打包）`);
     } else {
@@ -175,8 +191,8 @@ function gateG3(asarBuf: string): void {
   }
 }
 
-function gateG4(asarBuf: string): void {
-  if (asarBuf.includes('normalizeReleaseNotes')) {
+function gateG4(asarBuf: Buffer): void {
+  if (asarContains(asarBuf, 'normalizeReleaseNotes')) {
     report('G4', 'PASS', 'asar 已含 normalizeReleaseNotes 归一链');
   } else {
     report('G4', 'FAIL', 'asar 未含 shared 归一链（normalizeReleaseNotes 字符串缺失），检查构建是否带上最新源码');
@@ -245,9 +261,9 @@ function preMain(): void {
   gate('G1', gateG1);
   gate('G2', gateG2);
   const asarPath = join(DIST, 'win-unpacked', 'resources', 'app.asar');
-  let asarBuf: string | null = null;
+  let asarBuf: Buffer | null = null;
   try {
-    asarBuf = readFileSync(asarPath).toString('latin1');
+    asarBuf = readFileSync(asarPath);
   } catch {
     asarBuf = null;
   }

@@ -6,6 +6,7 @@
 // preload 三参签名（静态源钉）。
 // 运行：npx tsx scripts/tdd-open-with-fallback-verify.ts
 import * as path from 'path';
+import { tmpdir } from 'node:os';
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { openWithCommand, isPathInsideRoot } from '../src/main/modules/changes-panel';
@@ -49,20 +50,25 @@ check('不传 platform 时默认用 process.platform', () => {
   }
 });
 
+// isPathInsideRoot 夹具去盘符字面（fix-r3 round-003 C-备-2，原为实仓绝对路径字面量）：
+// os.tmpdir() 推导正斜杠形态 root（保持「正斜杠 root + 规范化 abs」场景语义）；该函数为纯字符串
+// 比较（changes-panel.ts normalize+startsWith），不触 fs，无须真实存在的目录。
+const tmpRootFwd = path.join(tmpdir(), 'claude-link-tdd-open-fixture').split(path.sep).join('/');
+
 check('isPathInsideRoot: 正斜杠 root + 规范化 abs 在内 → true（Windows git root 场景）', () => {
-  const root = 'D:/software/code/claude-link';
+  const root = tmpRootFwd;
   const abs = path.resolve(root, 'src/main/modules/changes-panel.ts');
   assert.equal(isPathInsideRoot(abs, root), true, 'abs 在 root 内须返回 true');
 });
 
 check('isPathInsideRoot: 越界路径 → false', () => {
-  const root = 'D:/software/code/claude-link';
-  const outside = path.resolve('D:/other/place', 'file.txt');
+  const root = tmpRootFwd;
+  const outside = path.resolve(tmpdir(), 'outside-place', 'file.txt');
   assert.equal(isPathInsideRoot(outside, root), false, '越界路径须返回 false');
 });
 
 check('isPathInsideRoot: abs === root → true（边界）', () => {
-  const root = 'D:/software/code/claude-link';
+  const root = tmpRootFwd;
   assert.equal(isPathInsideRoot(root, root), true, 'abs 等于 root 须返回 true');
 });
 

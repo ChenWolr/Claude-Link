@@ -111,7 +111,14 @@ export function buildSpawnEnv(override?: SessionModelOverride | null): Record<st
 
   // 引擎后台请求六开关（OPT-10：键列表收口到 shared/constants 单一常量，settings.env 通道同源）：
   // 勾选时注入 '1'，未勾选完全不注入（引擎默认）。
+  // A3（2026-12-05 七项修复，D8）：subagentAlwaysBackground 开启时跳过注入
+  // CLAUDE_CODE_DISABLE_BACKGROUND_TASKS——探针 D 铁证：该键注入会让 CLI 从 Agent schema
+  // 剥离 run_in_background 且 PreToolUse 注入失效。启用=不注入该禁用键，严禁赋 '0'
+  //（引擎按 env 存在/非空直判 truthy）。关闭态恢复尊重 disableBackgroundTasks 既有语义。
   for (const [envKey, configKey] of ENGINE_BACKGROUND_TOGGLE_ENV) {
+    if (envKey === 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS' && config.subagentAlwaysBackground === true) {
+      continue;
+    }
     if ((config as unknown as Record<string, unknown>)[configKey] === true) {
       env[envKey] = '1';
     }
@@ -182,6 +189,9 @@ export function persistCliEvent(sessionId: string, event: CliEvent): void {
         msgEvent.content,
         msgEvent.role,
         msgEvent.parentToolUseId ?? null,
+        // P7：主流程 SDK uuid 透传落库（子 agent 形态 parentToolUseId 非空时 uuid 无截断语义，
+        // 原样随行不落锚点面——persistMessageParts 仅对 assistant 块写列，tool/user 行不落）。
+        msgEvent.sdkMessageUuid ?? null,
       );
       break;
     }
@@ -323,6 +333,7 @@ export function persistMessageParts(
   parts: CliMessageContentPart[],
   role: 'user' | 'assistant',
   parentAgentId: string | null = null,
+  sdkMessageUuid: string | null = null,
 ): void {
   for (const part of parts) {
     const processKind = processKindFromPart(part);
@@ -336,6 +347,8 @@ export function persistMessageParts(
       messageRepo.createMessage({
         sessionId, role, content: part.text, eventType: 'message',
         processKind, parentAgentId,
+        // P7：每条主流程 assistant 块落库自身 SDKAssistantMessage.uuid（T4 forkSession 截断锚点）。
+        sdkMessageUuid,
         isError: isAssistantApiError,
         apiErrorKind: isReasoningReplay ? 'reasoning_replay' : null,
       });
@@ -350,6 +363,9 @@ export function persistMessageParts(
         // 问题 6：Anthropic ToolUseBlock 主键是 id（非 tool_use_id）；优先取 id，否则 tool_use_id 兜底。
         toolUseId: part.id ?? part.tool_use_id ?? null,
         title: extractSubAgentTitle(part),
+        // P7：tool_use 块同属该 SDKAssistantMessage——同块 uuid（T4「最后一条 assistant uuid」
+        // 口径要求 tool 块也带锚点，否则以 tool_use 收尾的回合查不到锚点）。
+        sdkMessageUuid,
       });
     } else if (part.type === 'server_tool_use') {
       messageRepo.createMessage({
@@ -361,6 +377,7 @@ export function persistMessageParts(
         parentAgentId,
         // 问题 6：标准 server_tool_use 主键是 id；兼容少数代理端点用 tool_use_id。
         toolUseId: part.id ?? part.tool_use_id ?? null,
+        sdkMessageUuid,
       });
     } else if (part.type === 'tool_result') {
       const resultText = normalizeToolResultContent((part as { content?: unknown }).content);
@@ -391,6 +408,7 @@ export function persistMessageParts(
         // 问题 6：与 tool_use 同理，主键取 id（兼容 tool_use_id）。
         toolUseId: part.id ?? part.tool_use_id ?? null,
         title: extractSubAgentTitle(part),
+        sdkMessageUuid,
       });
     } else if (part.type === 'mcp_tool_result') {
       // L6：MCP 工具结果。与 tool_result 同形落库（含 is_error）。
@@ -404,11 +422,13 @@ export function persistMessageParts(
       messageRepo.createMessage({
         sessionId, role: 'assistant', content: part.thinking, eventType: 'thinking',
         processKind, parentAgentId,
+        sdkMessageUuid,
       });
     } else if (part.type === 'redacted_thinking') {
       messageRepo.createMessage({
         sessionId, role: 'assistant', content: '（此段思考已被安全策略隐藏）',
         eventType: 'thinking', processKind, parentAgentId,
+        sdkMessageUuid,
       });
     } else {
       // 兜底：未识别的 content block 类型不静默丢弃，记日志便于发现协议新形态

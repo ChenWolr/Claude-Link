@@ -1,5 +1,6 @@
 import { app, BrowserWindow, Menu, Tray, nativeImage } from 'electron';
 import { join } from 'path';
+import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { electronApp, is, optimizer } from '@electron-toolkit/utils';
 import { closeConnection, getConnection } from './database/connection';
@@ -10,10 +11,18 @@ import { syncWebAccessServer, stopWebAccessServer } from './modules/web-access/w
 import { initAppUpdater, scheduleStartupUpdateCheck } from './modules/app-updater';
 import { initBridge, stopBridge } from './modules/bridge/init';
 import { detectCli } from './modules/cli-detector';
-import { ensureProviderMigration, migrateLegacyContextWindowOverridesToProfiles, getConfig, onConfigSaved } from './modules/config-manager';
+import { ensureProviderMigration, migrateLegacyContextWindowOverridesToProfiles, getConfig, getProviderModelSources, onConfigSaved } from './modules/config-manager';
+import { resolveSessionModel } from '../shared/session-model';
 import { killAllProcesses, runGlobalCommandProbe, cancelGlobalCommandProbe, cancelAllCommandProbes, cancelAllPostTurnProbes, effectiveUserHome } from './modules/sdk-backend';
 import { startCommandSourceWatcher, stopCommandSourceWatcher } from './modules/command-source-watcher';
+// E2（2026-11-15 eight-issues）：MCP 配置外部变更 watcher + 快照预热 + 失效信号广播。
+import { startMcpSourceWatcher, stopMcpSourceWatcher } from './modules/mcp/mcp-source-watcher';
+import { broadcastMcpSnapshotInvalidated, warmMcpSnapshot } from './modules/mcp/mcp-snapshot-service';
+// E4（2026-11-15 eight-issues）：MCP/Skill 项目目录集单一真相源（最近工作区 ∪ 会话 distinct 工作目录，封顶 dirCap）。
+import { listRecentAndSessionProjectDirs } from './modules/project-dir-set';
+import { normalizeDirKey } from '../shared/project-skills';
 import * as taskRepo from './database/repositories/task-repo';
+import * as sessionRepo from './database/repositories/session-repo';
 import { logger } from './utils/logger';
 import {
   WINDOW_DEFAULT_WIDTH,
@@ -32,8 +41,8 @@ import { setNotificationFocusHook } from './modules/session-completion-notifier'
 import { cancelAllPendingInteractions, pendingInteractionCount, setInteractionCountChangedHook } from './modules/interaction-prompts';
 
 if (process.env.CLAUDE_LINK_EXPORT_SMOKE) {
-  // hb10-SHL-10：smoke userData 根可配置（CLAUDE_LINK_SMOKE_ROOT），换机可跑；缺省保留原根。
-  const smokeRoot = process.env.CLAUDE_LINK_SMOKE_ROOT || 'D:\\software\\Cache';
+  // hb10-SHL-10：smoke userData 根可配置（CLAUDE_LINK_SMOKE_ROOT），换机可跑；缺省=标准临时目录（CLAUDE_LINK_CACHE_ROOT ?? 系统临时目录）。
+  const smokeRoot = process.env.CLAUDE_LINK_SMOKE_ROOT || process.env.CLAUDE_LINK_CACHE_ROOT || join(tmpdir(), 'claude-link-cache');
   const smokeUserDataDir = join(smokeRoot, `claude-link-smoke-${process.pid}-${randomUUID()}`);
   app.setPath('userData', smokeUserDataDir);
 }
@@ -255,6 +264,10 @@ function startGlobalCommandPipeline(): void {
   // 启动全局兜底命令探测（无会话绑定）：结果写入 registry.globalFallback，作为重启后旧会话的命令兜底。
   // fire-and-forget；完成时对已打开且命令仍为空的会话回填（含已有 loading/degraded 快照但命令
   // 为空者，见 sdk-backend 回填（N7）注释——不按 has(sid) 判断）。CLI 缺失/失败均不阻塞启动。
+  // 透传幂等结果口径（review-v1 发现1）：mainWindow ? runGlobalCommandProbe(mainWindow) : false
+  // ——false=被幂等锁吞，仅 activate 重入在飞窗口可达，在飞探测完成即自动回填广播、无需重试。
+  // P6 零自动同步后此处保持直调形态（tdd-skill-refresh-verify 钉直调在跳过回调外；
+  // tdd-native-command-verify 吞信号透传契约锚见上一行三元语义）。
   runGlobalCommandProbe(mainWindow);
 
   // D3：命令来源目录监视——用户级 ~/.claude/{commands,skills} 与项目级 .claude/{commands,skills}
@@ -265,18 +278,50 @@ function startGlobalCommandPipeline(): void {
     getWorkingDirectory: () => getConfig().workingDirectory,
     // 透传幂等结果（true=已启动或已处置 / false=被幂等锁吞掉）：watcher 据此在被吞时延迟重试
     //（review-v1 发现1）。
-    // S5（2026-10-22 six-issues §7.1）：自动同步门——config.skillAutoSync 关闭后目录变化不触发重探
-    //（手动「立即刷新」COMMANDS_REFRESH_GLOBAL 通道独立可用）。每次触发现读配置，开关拨动即刻生效、
-    // 无需重启。F2（2026-10-24 review）：关闭时返回 true（=本次触发已处置、无需重试）——若返回 false
-    // 会触发 watcher swallowedRetryTimer 每 10s 永续空转重试；关闭期间磁盘变更不自动重探，拨回开后由
-    // 下一次变更事件触发（首拍有启动初始探测与 ensureGlobalCommandProbeFresh 空快照兜底，保底能力不变）。
-    // 启动时初始探测（上方 runGlobalCommandProbe 直调）与 ensureGlobalCommandProbeFresh 兜底不经此
-    // 回调，不受该门控制。
-    triggerGlobalProbe: () => {
-      if (!getConfig().skillAutoSync) return true;
-      return mainWindow ? runGlobalCommandProbe(mainWindow) : false;
+    // P6（2026-11-29 ui-v2）：已取消 Skill 自动同步——目录磁盘文件变更不再自动触发后台 CLI 引擎
+    // 重探：本回调无条件跳过（恒返回 true），不再读 config.skillAutoSync（该开关默认值已改 false，
+    // 旧 config.json 残留 true 亦不触发）。重探仅通过设置页手动单作用域刷新（COMMANDS_REFRESH_GLOBAL
+    // → refreshGlobalCommands）或会话开启时探测（启动初始探测 runGlobalCommandProbe 直调与
+    // ensureGlobalCommandProbeFresh 空快照兜底，均不经本回调、不受此限）。恒返回 true = 本次触发
+    // 已处置、无需重试（F2：返回 false 会触发 watcher swallowedRetryTimer 每 10s 永续空转重试）。
+    // 项目清单广播 onProjectSkillsChanged 不受影响（fs 重拉 ≠ 引擎重探，R7 裁决保留）。
+    triggerGlobalProbe: () => true,
+    // UI13-P8：项目 skill 目录清单（与 SKILL_PROJECT_DIRS_GET 同源口径：最近工作区 ∪ 会话
+    // distinct 工作目录去重封顶 20 ∪ 默认目录）——watcher 据此对每目录 .claude/skills 建监听。
+    // E4（2026-11-15 eight-issues）：装配收口单一真相源 listRecentAndSessionProjectDirs(20)，
+    // 默认目录保留 concat 尾巴并入（判重按 normalizeDirKey 全集比对，§E4-2 形态）。
+    getProjectSkillDirs: () => {
+      const dirs = listRecentAndSessionProjectDirs(20);
+      const def = getConfig().workingDirectory;
+      return def && !dirs.some((d) => normalizeDirKey(d) === normalizeDirKey(def)) ? dirs.concat(def) : dirs;
+    },
+    // UI13-P8（R7 裁决）：项目清单变更广播不受 skillAutoSync 门控（项目清单 fs 重拉 ≠ 引擎
+    // 重探）——渲染层 Skill tab 活跃时收到即重拉；重探门控在上方 triggerGlobalProbe 既有早退。
+    onProjectSkillsChanged: () => {
+      if (mainWindow) pushToMainWindow(IPC_CHANNELS.SKILL_PROJECT_DIRS_CHANGED, {});
     },
     onConfigSaved,
+    logger,
+  });
+}
+
+// E2（2026-11-15 eight-issues）：MCP 配置外部变更 watcher 的统一启动点（startGlobalCommandPipeline
+// 同款「whenReady 首启 + mac activate 复用」形态——window-all-closed 停 watcher 后 darwin 重开
+// 路径必须在此恢复，否则外部变更感知在本进程剩余生命周期内永久失效）。
+function startMcpSourceWatcherPipeline(): void {
+  startMcpSourceWatcher({
+    // effectiveUserHome 取现值注入（advancedJson.env 覆盖 USERPROFILE/HOME 时用户级根随 refresh
+    // 重解析生效；禁裸 homedir()）。
+    getUserHome: effectiveUserHome,
+    // E4 统一目录集 ∪ 默认目录（去重 concat 尾巴；getProjectSkillDirs 同款形态 §E4-2）——watcher
+    // 据此对用户级 ~/.claude.json + 每目录 .mcp.json 建监听（mcp-source-watcher 内部再按小写键去重）。
+    getProjectDirs: () => {
+      const dirs = listRecentAndSessionProjectDirs(20);
+      const def = getConfig().workingDirectory;
+      return def && !dirs.some((d) => normalizeDirKey(d) === normalizeDirKey(def)) ? dirs.concat(def) : dirs;
+    },
+    // 指纹实变 → mcp:snapshotChanged 空载荷广播（E2 失效信号；E3 WORKSPACE_ADD_RECENT 锚点复用）。
+    onMcpSnapshotInvalidated: broadcastMcpSnapshotInvalidated,
     logger,
   });
 }
@@ -300,6 +345,24 @@ app.whenReady().then(async () => {
     // legacy 按别名上下文窗口覆盖 → 供应商库模型条目（必须在 ensureProviderMigration 之后：
     // 供应商档案迁移先建好 defaultModel 档案，窗口迁移才能移植值进去）。
     migrateLegacyContextWindowOverridesToProfiles();
+
+    // P3（五项增强 2026-12-01）存量老会话模型存档一次性幂等补钉：紧随两迁移之后——
+    // 必须在 ensureProviderMigration 后（单供应商老配置已迁入 providerProfiles 才解析得出
+    // 有效 providerId）。查 provider_override/model_override 任一 NULL 的行，按
+    // resolveSessionModel（会话存档半边保留 > 全局默认 > 库首）解析非空双值即补钉，
+    // 不改 updated_at；已有完整存档与重复启动零命中（幂等）。供应商库为空时解析 null 跳过。
+    {
+      const config = getConfig();
+      const backfilled = sessionRepo.backfillLegacySessionModelOverrides((row) => {
+        const resolved = resolveSessionModel(
+          { providerOverride: row.providerOverride, modelOverride: row.modelOverride },
+          { providerId: config.lastUsedProviderId, modelId: config.lastUsedModelId },
+          getProviderModelSources(),
+        );
+        return { providerId: resolved.provider?.id ?? null, modelId: resolved.modelId };
+      });
+      logger.info(`[startup] backfillLegacySessionModelOverrides: ${backfilled} 行存量 NULL 存档已补钉`);
+    }
 
     // Reset any tasks that were running when app was closed
     // (since their processes died with the app)
@@ -349,6 +412,12 @@ app.whenReady().then(async () => {
   onConfigSaved(syncTrayWithConfig);
 
   startGlobalCommandPipeline();
+  startMcpSourceWatcherPipeline();
+  // E2（2026-11-15 eight-issues）契约 #1：启动预热（默认工作目录+最近工作区集后台快照，静默失败）
+  // —— fire-and-forget 不 await，不阻塞启动窗口（whenReady 链内同类 fire-and-forget 先例）。
+  // 备忘(b)（round-005，01 §E2-5 括注「try/catch 静默 logger.debug」）：warmMcpSnapshot 失败吞错
+  // 返 null（服务侧无 logger 参数），本侧以 debug 旁路留痕——启动链不打扰、渲染层现查兜底不变。
+  void warmMcpSnapshot().then((snap) => { if (snap === null) logger.debug('[mcp] 快照预热失败（渲染层现查兜底）'); });
 
   // hb10-PERM-05：订阅 pending 弹窗数量变化（requestInteraction/cleanup 触发）。
   setInteractionCountChangedHook(() => updateTrayPendingHint());
@@ -371,6 +440,8 @@ app.whenReady().then(async () => {
       // 监视（darwin 不退出进程），重开走 activate——createWindow 后必须恢复命令管线，
       // 否则 watcher 与全局兜底永久失效。IPC 注册经 registerIpcHandlers 幂等守卫安全重入。
       startGlobalCommandPipeline();
+      // E2：MCP 配置变更 watcher 同理恢复（window-all-closed 已停，darwin 重开路径必须重挂）。
+      startMcpSourceWatcherPipeline();
     }
   });
 });
@@ -379,6 +450,7 @@ app.on('window-all-closed', () => {
   killAllProcesses();
   void cancelGlobalCommandProbe(); // 取消全局兜底探测，避免孤儿 claude 子进程（killAllProcesses 不扫 probe）
   stopCommandSourceWatcher(); // D3：停命令来源监视，释放 fs.watch 句柄
+  stopMcpSourceWatcher(); // E2：停 MCP 配置变更监视，释放 fs.watch 句柄
   closeConnection();
 
   if (process.platform !== 'darwin') {
@@ -398,6 +470,7 @@ app.on('before-quit', () => {
   void cancelAllCommandProbes();
   cancelAllPostTurnProbes();
   stopCommandSourceWatcher(); // D3：停命令来源监视，释放 fs.watch 句柄
+  stopMcpSourceWatcher(); // E2：停 MCP 配置变更监视（幂等；与 command watcher 同款退出卫生）
   // OPT-9：退出前同步 best-effort 清导出临时目录（原 void 异步调用退出前可能跑不完）。
   disposeExportTempDirsSync();
   closeConnection();

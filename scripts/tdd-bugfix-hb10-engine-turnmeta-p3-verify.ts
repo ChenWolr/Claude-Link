@@ -116,16 +116,20 @@ check('⑧ TM-01：前后台 meta 写均有 turnStartedAt 守卫；repo fallback
 });
 
 // ⑨ TM-03：空回合也写会话级 meta。
+// A4（2026-12-05）同步：attachResultMetadata 内新增 A4 边界注释与 R3 等改动使函数体长于旧
+// 3600 字符窗口（messageId:null 回退块被推出窗口）——窗口放宽至 5600，断言本体零弱化。
 check('⑨ TM-03：walk 未命中主流程 assistant 行时仍 recordTurnMeta(messageId:null)', () => {
   const attIdx = chat.indexOf('function attachResultMetadata');
-  const attBody = chat.slice(attIdx, attIdx + 3600);
+  const attBody = chat.slice(attIdx, attIdx + 5600);
   assert.match(attBody, /!hitAssistant && isSuccessfulCliResult\(event\)/, '缺空回合回退写');
   assert.match(attBody, /messageId: null,\s*\r?\n\s*costUsd: typeof cost/, '空回合回退缺 null messageId payload');
 });
 
 // ⑩ TM-04/05/06。
 check('⑩ TM-04/05/06：脚注门控 durationMs||endedAt；formatEndedAt 单源；小时档', () => {
-  assert.match(bubble, /v-if="message\.durationMs \|\| message\.endedAt" class="bubble__meta"/, 'TM-04 门控不符');
+  // C6 同步（slate-ui-completion-1108-1428，与 b3 ⑦ 同款单行同步）：中断脚注分支在前后，
+  // 正常脚注门控改 v-else-if（durationMs||endedAt 表达式字面不变，费用仍不参与门控——语义不变）。
+  assert.match(bubble, /v-else-if="message\.durationMs \|\| message\.endedAt" class="bubble__meta"/, 'TM-04 门控不符');
   assert.match(bubble, /formatEndedAt\(props\.message\.endedAt\)/, 'MessageBubble 缺 formatEndedAt 单源');
   assert.match(turnTimer, /formatEndedAt\(lastMeta\.value\?\.endedAt\)/, 'TurnTimer 缺 formatEndedAt 单源');
   assert.match(fmt, /if \(s >= 3600\)/, '缺小时档');

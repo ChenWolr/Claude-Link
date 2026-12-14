@@ -83,4 +83,7 @@ export interface Message extends RenderableMessage {
   rawEvent: string | null;
   // 任务队列发起的消息所属 taskId（任务执行链路用）。
   parentTaskId: string | null;
+  // P7（五项增强 2026-12-01）：sdkMessageUuid / submittedProviderId / submittedModelId /
+  // submittedThinkingLevel / submittedPermissionMode 五字段由 RenderableMessage 继承（可选），
+  // message-repo 全量读写；编辑态（composer-edit-store）据此回填工具栏提交配置快照。
 }

@@ -23,19 +23,22 @@ export interface SessionStatusMeta {
 }
 
 // 解析优先级固定：
-//   1. completed            ：绿灯常亮（终态最高）；
-//   2. network_interrupted  ：红灯常亮（终态第二）；
-//   3. hasApiRetry          ：红灯闪烁（retry 瞬态覆盖 running 黄灯）；
-//   4. running              ：黄灯闪烁；
+//   1. completed            ：绿灯常亮（终态最高）——A7 起 hasBackgroundRunning=true 时被压过为
+//                             running（主回合已结束但后台子 Agent 驻留运行中，呼吸黄灯持续到收口）；
+//   2. network_interrupted  ：红灯常亮（终态第二，后台驻留不得覆盖常红）；
+//   3. hasApiRetry          ：红灯闪烁（retry 瞬态覆盖 running 黄灯与后台驻留）；
+//   4. running / hasBackgroundRunning ：黄灯闪烁（后台子 Agent 驻留运行视同运行态）；
 //   5. 其它                 ：idle，无灯。
+// A7（2026-12-05）：第三可选参 hasBackgroundRunning 缺省 false——2 参调用行为与历史版本逐字一致。
 export function resolveSessionDisplayStatus(
   status: SessionStatus | undefined,
   hasApiRetry: boolean,
+  hasBackgroundRunning = false,
 ): SessionDisplayStatus {
-  if (status === 'completed') return 'completed';
+  if (status === 'completed') return hasBackgroundRunning ? 'running' : 'completed';
   if (status === 'network_interrupted') return 'network_interrupted';
   if (hasApiRetry) return 'retrying';
-  if (status === 'running') return 'running';
+  if (status === 'running' || hasBackgroundRunning) return 'running';
   return 'idle';
 }
 

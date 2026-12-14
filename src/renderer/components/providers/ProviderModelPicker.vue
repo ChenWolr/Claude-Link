@@ -272,12 +272,15 @@ function formatTokens(maxTokens: number): string {
   right: 0;
   width: 28.75rem;
   max-width: min(28.75rem, calc(100vw - 6rem));
-  z-index: 60;
+  /* P5-T10：下拉不被卡片裁剪层硬切——z-index 40 压过模型区；max-height 视口钳制 +
+     内部滚动，矮视口/底行不撑出外层滚动条（右卡 overflow:visible 放行溢出）。 */
+  z-index: 40;
+  max-height: min(260px, 45vh);
+  overflow-y: auto;
   background: var(--color-panel-soft);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   box-shadow: var(--elevation-2);
-  overflow: hidden;
 }
 
 .cbx-head {

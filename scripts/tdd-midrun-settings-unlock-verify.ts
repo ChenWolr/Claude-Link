@@ -27,10 +27,17 @@ function readRel(p: string): string {
 console.log('\n=== 1) 生成中解锁：模型与思考强度选择器不再随 sending 禁用 ===');
 {
   const st = readRel('src/renderer/components/chat/SessionToolbar.vue');
-  check('模型选择器不再绑定 :disabled="sending"', st.includes('<ProviderModelSelector />') && !st.includes('ProviderModelSelector :disabled'));
+  // W6 收口最小同步（U3b 2026-11-30）：使用点接线升级为 @model-switched 透传，旧字面
+  // '<ProviderModelSelector />' 不再存在——改按开标签自闭合存在 + 零 :disabled 双断言。
+  check('模型选择器不再绑定 :disabled="sending"',
+    /<ProviderModelSelector\b[^>]*\/>/.test(st) && !/<ProviderModelSelector\b[^>]*:disabled/.test(st));
   check('思考强度选择器不再绑定 :disabled="sending"', st.includes('<ThinkingLevelSelector />') && !st.includes('ThinkingLevelSelector :disabled'));
-  // sending 禁用恰余 3 处：ContextButton / 工作空间按钮 / 添加文件（最小影响面：其余不动）。
-  check('sending 禁用恰余 3 处（上下文/工作空间/添加文件）', (st.match(/:disabled="sending"/g) ?? []).length === 3);
+  // sending 禁用恰余 2 处：ContextButton / 添加文件（P4b 2026-11-27 UI plan 迁移裁决：工作空间
+  // 按钮上移 ComposerWorkspaceBar 顶栏，SessionToolbar 双挂载收口——按迁移后实况计数 3 -> 2，
+  // 断言口径（恰数锁定）零放松）。
+  // P4（2026-12-01 五项增强）：添加文件钮解锁 sending 锁（运行中带附件引导/入队，改锁
+  // toolbarBridgeLocked）——sending 禁用恰余 1 处（ContextButton）。
+  check('sending 禁用恰余 1 处（上下文；添加文件改锁 toolbarBridgeLocked）', (st.match(/:disabled="sending"/g) ?? []).length === 1);
   // 权限按钮现状锁定：生成中本来就可点（bd26a9a streaming 控制请求链路）。
   const permBlock = st.slice(st.indexOf('ref="permissionRef"'), st.indexOf('perm-menu'));
   check('权限触发按钮保持无 disabled 绑定（运行中即时切换现状锁定）', permBlock.includes('ctl__btn') && !permBlock.includes(':disabled'));

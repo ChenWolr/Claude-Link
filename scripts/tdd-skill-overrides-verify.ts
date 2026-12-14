@@ -16,19 +16,20 @@
 // 运行：npx tsx scripts/tdd-skill-overrides-verify.ts（不启动 Electron；better-sqlite3 为
 // Electron ABI、当前 node 不匹配时自动以 ELECTRON_RUN_AS_NODE 重spawn 本脚本——n2 先例）。
 // ⑦ session-repo 往返用 electron-stub（house pattern：Module._load 把 'electron' 解析到
-// scripts/electron-stub.cjs，app.getPath 由 CLAUDE_LINK_TEST_USERDATA 指向 Cache 临时目录），
+// scripts/electron-stub.cjs，app.getPath 由 CLAUDE_LINK_TEST_USERDATA 指向系统临时目录），
 // 真实 connection/session-repo 在临时库上跑，绝不触碰真实用户库。
 // 版本检查用 schema_version 表（项目真实版本机制；migrations.ts 不使用 PRAGMA user_version，
 // n2 的 versionOf 手法即读该表）。
 
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 const repoRoot = path.resolve(__dirname, '..');
 
 // —— electron-stub 安装（tdd-bugfix-p1-01/n4 先例）：必须在 require 任何主进程模块之前 ——
-const stubUserDataDir = path.join('D:\\software\\Cache', 'claude-link', 'skill-verify', `tmp-userdata-${process.pid}-${Date.now()}`);
+const stubUserDataDir = path.join(os.tmpdir(), 'claude-link', 'skill-verify', `tmp-userdata-${process.pid}-${Date.now()}`);
 fs.mkdirSync(stubUserDataDir, { recursive: true });
 process.env.CLAUDE_LINK_TEST_USERDATA = stubUserDataDir;
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -221,9 +222,9 @@ const versionOf = (d: { prepare: (sql: string) => { get: () => unknown } }): num
   try { runMigrations(d); runMigrations(d); } catch (e) { threw = errMsg(e); }
   const hasCol = cols(d, 'sessions').includes('skill_overrides');
   const ver = versionOf(d);
-  check('⑤', '全新临时库 runMigrations×2：不抛错；sessions 含 skill_overrides；版本=当前 15（V15 落地后同步）',
-    threw === '' && hasCol && ver === 15,
-    [threw ? `抛错：${threw.slice(0, 120)}` : '', hasCol ? '' : '缺 skill_overrides 列', ver !== 15 ? `版本=${ver}` : ''].filter(Boolean).join('; '));
+  check('⑤', '全新临时库 runMigrations×2：不抛错；sessions 含 skill_overrides；版本=当前 17（P7 2026-12-01 V17 落地同步）',
+    threw === '' && hasCol && ver === 17,
+    [threw ? `抛错：${threw.slice(0, 120)}` : '', hasCol ? '' : '缺 skill_overrides 列', ver !== 17 ? `版本=${ver}` : ''].filter(Boolean).join('; '));
   d.close();
 }
 
@@ -272,9 +273,9 @@ function seedLegacySchema12Db(): ReturnType<typeof openMemoryDb> {
   try { runMigrations(d); } catch (e) { threw = errMsg(e); }
   const hasCol = cols(d, 'sessions').includes('skill_overrides');
   const ver = versionOf(d);
-  check('⑥', '老 schema-12 库跑迁移：skill_overrides 列补上；版本升到 15（V15 生效）',
-    threw === '' && hasCol && ver === 15,
-    [threw ? `抛错：${threw.slice(0, 120)}` : '', hasCol ? '' : '缺 skill_overrides 列（自愈块未覆盖）', ver !== 15 ? `版本=${ver}` : ''].filter(Boolean).join('; '));
+  check('⑥', '老 schema-12 库跑迁移：skill_overrides 列补上；版本升到 17（当前生效版本）',
+    threw === '' && hasCol && ver === 17,
+    [threw ? `抛错：${threw.slice(0, 120)}` : '', hasCol ? '' : '缺 skill_overrides 列（自愈块未覆盖）', ver !== 17 ? `版本=${ver}` : ''].filter(Boolean).join('; '));
   d.close();
 }
 
@@ -378,12 +379,13 @@ console.log('\n=== 组3 源形契约（regex 源码检查） ===');
     [verOk ? '' : 'CURRENT_SCHEMA_VERSION < 12（版本回退）', colOk ? '' : '缺 skill_overrides 补列语句（RED 预期）'].filter(Boolean).join('; '));
 }
 
-// ⑬ App.vue：globalSnapshot = payload.snapshot（或等价赋值）
+// ⑬ App.vue：广播快照写入 globalSnapshot（P2a 2026-11-27 §2.3 改经 applyGlobalBroadcast 统一消费——
+// 保护分支保留已有 ready 列表，仅 ready|empty 才回填活跃会话；写入语义由此路径承载）。
 {
   const src = readRel('src/renderer/App.vue');
-  check('⑬', 'App.vue 含 globalSnapshot = payload.snapshot（或等价赋值）',
-    /globalSnapshot\s*=\s*payload\.snapshot/.test(src),
-    '未找到 globalSnapshot 赋值（RED 预期）');
+  check('⑬', 'App.vue 广播消费写入 globalSnapshot（applyGlobalBroadcast(payload.snapshot, …) 统一入口）',
+    /commandStore\.applyGlobalBroadcast\(payload\.snapshot/.test(src),
+    '未找到广播快照消费入口（RED 预期）');
 }
 
 // ⑭ command-store.ts：暂态分支含 filterCommandsBySkillOverrides；回填分支不含
@@ -402,15 +404,22 @@ console.log('\n=== 组3 源形契约（regex 源码检查） ===');
     [transientOk ? '' : '暂态分支缺过滤调用（RED 预期）', backfillOk ? '' : '回填分支不应含过滤调用'].filter(Boolean).join('; '));
 }
 
-// ⑮【B2* 改写】ConfigPage.vue：TabId 含 'skill' / data-testid / PERSISTED_FIELDS / !== 'off' 绑定
+// ⑮【B2* 改写 → P6 ui-v2 2026-11-29 同步】ConfigPage.vue：TabId 单源含 'skill'（P4 起白名单
+// 收敛 use-settings-nav-bridge.SETTINGS_TAB_IDS）/ data-testid / PERSISTED_FIELDS / !== 'off' 绑定
 {
   const src = readRel('src/renderer/pages/ConfigPage.vue');
+  const bridgeSrc = readRel('src/renderer/composables/use-settings-nav-bridge.ts');
   const sub: string[] = [];
-  if (!/type TabId\s*=\s*[^;\n]*'skill'/.test(src)) sub.push("TabId 联合类型缺 'skill'");
+  if (!/type TabId\s*=\s*SettingsTabId;/.test(src)) sub.push('TabId 未单源化 SettingsTabId（P4 形态）');
+  if (!bridgeSrc.includes("'skill'")) sub.push("SETTINGS_TAB_IDS 白名单缺 'skill'（use-settings-nav-bridge 单源）");
   if (!src.includes('data-testid="skill-manage-section"')) sub.push('缺 data-testid="skill-manage-section"');
-  if (!/PERSISTED_FIELDS\s*=\s*\[[\s\S]{0,800}?'skillOverrides'/.test(src)) sub.push("PERSISTED_FIELDS 数组缺 'skillOverrides'");
+  // round-004 G1 单源上移（J4 最小同步）：页面挂单源 CONFIG_PERSISTED_FIELDS——等强度改钉
+  // 「页面挂单源 + shared 清单含 skillOverrides」。
+  const sharedEditableFields = (readRel('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  if (!src.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;') || !sharedEditableFields.includes("'skillOverrides',")) sub.push("PERSISTED_FIELDS 数组缺 'skillOverrides'");
   if (!src.includes("!== 'off'")) sub.push("缺开关绑定形态 !== 'off'（启用语义 checked = 未禁用）");
-  check('⑮', "ConfigPage.vue：TabId 含 'skill'；skill-manage-section testid；PERSISTED_FIELDS 含 skillOverrides；开关绑定 !== 'off'",
+  check('⑮', "ConfigPage.vue：TabId=SettingsTabId（含 'skill' 白名单单源）；skill-manage-section testid；PERSISTED_FIELDS 含 skillOverrides；开关绑定 !== 'off'",
     sub.length === 0, sub.join('; ') + (sub.length ? '（RED 预期）' : ''));
 }
 
@@ -419,8 +428,9 @@ console.log('\n=== 组3 源形契约（regex 源码检查） ===');
 console.log('\n=== 组4 契约同步检查（运行验证而非源形） ===');
 
 // ⑯ regression-tests.ts 全量契约回归 exit 0。
-// 选择：实测 spawn 耗时 ~2s（远低于 60s 豁免线），无跨工作流硬依赖 → 按计划原文真实运行，
-// 不使用 SKIP 豁免。
+// 选择：实测 spawn 耗时 ~2s（远低于 60s 豁免线），无跨工作流硬依赖 → 按计划原文真实运行。
+// 2026-11-28（fix-r2-transui T1）：回收隔离态 SKIP 门控——恢复无条件实测（文件缺席=子链
+// MODULE_NOT_FOUND 应记 FAIL 而非 SKIP，杜绝契约盲洞）。
 {
   const r = spawnSync('npx', ['tsx', 'scripts/regression-tests.ts'], {
     cwd: repoRoot, encoding: 'utf8', shell: process.platform === 'win32',
@@ -508,26 +518,33 @@ console.log('\n=== S2 review P2 修复源形契约（load() 现值过滤 / 回�
      afterTransientElse ? '' : '回填语句不在暂态 if/else 收口之后（仍在暂态分支内）'].filter(Boolean).join('; '));
 }
 
-// ㉑【S2-P2-2】ConfigPage.vue：状态链补 loading 分支（null 与 loading 同占位「正在探测」），
-// 统计三卡与空态网格在「探测中」不渲染（0/0/0 + 「当前筛选下无匹配的 Skill」误导空态修复）。
+// ㉑【S2-P2-2 → P6 ui-v2 2026-11-29 同步】ConfigPage.vue：状态链 loading 分支（null 与 loading
+// 同占位「正在探测」）；加载占位臂与空态臂 v-if/v-else-if 互斥链（加载/刷新进行中绝不闪空态；
+// 统计三卡随 P6 ZCode 单栏重构移除——误导空态防护由互斥链承担，门控语义不放松）。
 {
   const src = readRel('src/renderer/pages/ConfigPage.vue');
   const pendingComputedOk = src.includes('const skillProbePending = computed')
     && /const skillProbePending = computed[\s\S]{0,200}?status === 'loading'/.test(src);
   const armOk = src.includes('v-if="skillProbePending"');
-  const statOk = src.includes('<div v-if="!skillProbePending" class="stat-grid">');
-  const emptyOk = src.includes('v-if="!skillProbePending && visibleSkills.length === 0"');
-  check('㉑', "ConfigPage 状态链含 loading（skillProbePending：null||loading 同占位）；统计三卡与空态网格排除「探测中」",
-    pendingComputedOk && armOk && statOk && emptyOk,
+  const loadOk = src.includes('v-if="isActiveScopePending"');
+  const emptyOk = src.includes('v-else-if="visibleSkills.length === 0"');
+  const listOk = src.includes('class="z-resource-list"');
+  const loadAt = src.indexOf('v-if="isActiveScopePending"');
+  const emptyAt = src.indexOf('v-else-if="visibleSkills.length === 0"');
+  const orderOk = loadAt > -1 && emptyAt > loadAt;
+  check('㉑', "ConfigPage 状态链含 loading（skillProbePending：null||loading 同占位）；加载占位臂（isActiveScopePending）与空态臂 v-else-if 互斥、空态在列表前（统计三卡已随 P6 移除）",
+    pendingComputedOk && armOk && loadOk && emptyOk && listOk && orderOk,
     [pendingComputedOk ? '' : "缺 skillProbePending computed（含 status === 'loading' 判定）",
      armOk ? '' : '状态条占位臂未改用 skillProbePending',
-     statOk ? '' : '统计三卡未排除「探测中」',
-     emptyOk ? '' : '空态网格未排除「探测中」'].filter(Boolean).join('; '));
+     loadOk ? '' : '缺加载占位臂（isActiveScopePending）',
+     emptyOk ? '' : '空态臂未以 v-else-if 挂在加载臂后（加载中闪空态）',
+     listOk ? '' : '缺统一列表容器 z-resource-list',
+     orderOk ? '' : '空态臂未在加载臂之后（链序漂移）'].filter(Boolean).join('; '));
 }
 
 // ── 冷启动自愈正式化源形契约（组3 风格，㉒㉓㉔）─────────────────────────────
 // 2026-09-15 生产缺陷「冷启动零交互直进 Skill 管理页永不加载」（根因报告：
-// D:\software\Cache\claude-link\skill-verify\rootcause-coldstart\rootcause-report.md）：
+// <系统临时目录>/claude-link/skill-verify/rootcause-coldstart/rootcause-report.md）：
 // COMMANDS_GLOBAL_CHANGED 一次性推送早于 App.vue 订阅注册即永久丢失，而 load() 全部调用点
 // 交互驱动、Skill 页纯被动——修复 = ensureGlobalSnapshot 幂等按需拉取（复用 COMMANDS_GET
 // 哨兵只读分流，零新增 IPC）+ Skill tab 激活接线 + App.vue 订阅就绪后补拉。

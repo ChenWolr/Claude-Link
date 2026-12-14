@@ -89,7 +89,7 @@ function makeRunnable(
 }
 
 const DISPATCH_DEPS = [
-  'isQueueGenerationActive', 'isChatSendLocked', 'hasPendingFirstPrompt', 'getActiveProcess',
+  'isQueueGenerationActive', 'isChatSendLocked', 'hasPendingFirstPrompt', 'getActiveProcess', 'isAnyTurnInFlight',
   'taskRepo', 'popExecute', 'logger', 'emitStateChanged', 'mainTimers',
   'sessionId', 'generation', 'state', 'mainWindow',
 ];
@@ -134,6 +134,8 @@ function makeDispatchEnv(): DispatchEnv {
     isChatSendLocked: () => env.locked,
     hasPendingFirstPrompt: () => env.pendingPrompt > 0,
     getActiveProcess: () => (env.activeProc > 0 ? ({} as unknown) : null),
+    // P4：后台守卫桩——默认无后台任务（false）；命中时收口 standby 不重试（引擎语义）。
+    isAnyTurnInFlight: () => env.activeProc > 0,
     taskRepo: { getPendingTasks: () => (env.pending > 0 ? [{ id: 'taskA' }] : []) },
     popExecute: (sid: string, _win: unknown, task: unknown) => { env.dispatched.push({ sid, task }); return { catch: () => {} }; },
     logger: { error: (...a: unknown[]) => { env.logs.push(a.join(' ')); }, info: () => {} },

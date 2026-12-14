@@ -160,6 +160,13 @@ export interface SkillProjectDirsPayload {
    * userSkillDirNames 恒为对象（超时态由本标记表达，槽/seam/attach 消费链零触碰）。
    */
   userSkillDirNamesTimedOut?: boolean;
+  /**
+   * P2a（2026-11-27 计划 §2.2.1）：本地 ~/.claude/skills 磁盘直读出的完整 Skill 条目（与
+   * userSkillDirNames 同一轮枚举产出，仅本地目录毫秒级 IO），用于引擎未就绪（探测中/超时失败/
+   * CLI 缺失）时设置 → SKILL 秒开展示与降级兜底（渲染层 mergeGlobalUserSkills 合并消费）；
+   * 超时（userSkillDirNamesTimedOut=true）时为 []。
+   */
+  userSkillsDisk?: ProjectDirSkill[];
 }
 
 /**

@@ -196,7 +196,10 @@ async function main(): Promise<void> {
     if (dAt < 0 || !dBody.includes("skillScope.kind === 'global'")) sub.push('门控未按作用域收窄（项目条目不得被禁用）');
     // 开关写链回归（基线子断言：拨开关仍经 skillKey→setSkillEnabled，'off' 语义与自动保存链不动）
     if (!src.includes("!== 'off'")) sub.push("启用语义 !== 'off' 字面丢失（⑮ 基线回归）");
-    if (!/PERSISTED_FIELDS\s*=\s*\[[\s\S]{0,800}?'skillOverrides'/.test(src)) sub.push("PERSISTED_FIELDS 缺 'skillOverrides'（⑮ 基线回归）");
+    // round-004 G1 单源上移（J4 最小同步）：页面挂单源——等强度改钉「页面挂单源 + shared 清单含字段」。
+    const pfArrX123 = (readRel('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    if (!src.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;') || !pfArrX123.includes("'skillOverrides',")) sub.push("PERSISTED_FIELDS 缺 'skillOverrides'（⑮ 基线回归）");
     if (!/function skillKey\(/.test(src)) sub.push('缺 skillKey helper（⑰ 基线回归）');
     if (!/@change="handleSkillToggle\(skill, \$event\)"/.test(src)) sub.push('开关 @change 接线丢失（基线回归）');
     check('③', 'ConfigPage：全局开关 :disabled/:title 未就绪门控（项目条目豁免；W-2 :title 按 userDirNamesTimedOut 分化「读取超时/读取中」）+ 开关写链字面回归', sub.length === 0, sub.join('; '));
@@ -301,7 +304,9 @@ async function main(): Promise<void> {
     // handler 接线：null 哨兵先落 const 再分流——载荷恒回对象 + 超时标记（基线子断言：dirs 三源 await 内联不动）
     const at = ipc.indexOf('regInvokeHandler(IPC_CHANNELS.SKILL_PROJECT_DIRS_GET');
     // 窗口 900→1060：A10（D07-F2）homedir→effectiveUserHome 修复带 3 行机理注释（5db45f7 最小同步，断言语义不变）。
-    const region = at >= 0 ? ipc.slice(at, at + 1060) : '';
+    // →1600：UI13-P8 目录源扩容（recent ∪ listRecentWorkingDirs ∪ 默认目录）加长 handler 主体，
+    // 1060 窗口切不到 userSkillDirNames 载荷映射，断言语义不变。
+    const region = at >= 0 ? ipc.slice(at, at + 1600) : '';
     if (!/const userDirNames = await collectUserSkillDirNames\(/.test(region)) {
       sub.push('handler 缺 const userDirNames = await collectUserSkillDirNames(…)（null 哨兵须先落 const 再分流）');
     }

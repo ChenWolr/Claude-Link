@@ -1,97 +1,58 @@
 <script setup lang="ts">
-// 会话底部工具栏：上下文占用环 / 工作空间 / 模型 / 思考强度 / 权限 / 添加文件，
-// 发送中追加「中断」按钮（删除会话入口在左侧栏，不在此处）。
-// 按用户要求，所有"会话内容"相关的控件都放在底部（输入区附近），而非顶部。
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
+// 会话底部工具栏（P4b 方案 C 内卡底栏 c-bar 1:1，经 ChatInput footer-left 插槽注入）：
+// 左组 = + 添加附件 → 权限盾牌 →【队列】显式开关（P4，queueEnabled 时）→ 上下文占用环；
+// 右组 = 模型 + 思考强度联合视觉胶囊（margin-left:auto 推到最右）。
+// U2（2026-11-30）：sending 中「长按 1 秒充能中断」钮已迁出至独立 AbortHoldButton.vue——
+// 由 ChatPage 经 ChatInput #footer-right 插槽挂入底栏最右 34×34 单一动作槽，与发送钮
+// 原地互斥接管（不再有并排双钮）。props.sending 仅剩 ContextButton 的运行中禁用绑定消费
+//（P4：附件钮已解除 sending 锁，运行中带图引导/带附件入队）。
+// P4（2026-12-01 五项增强）：queueEnabled 总开关开启时在权限钮右侧渲染显式【队列】切换钮
+//（data-testid="queue-mode-toggle"，aria-pressed 表亮起态，点击 emit('toggleQueue') 交
+// ChatPage 翻转 queueToggleOn；编辑态不渲染）。亮起态 .ctl__btn--queue-active 走语义
+// accent token + color-mix 柔底，浅深色板清晰可辨。
+// 工作空间选择器已上移 ComposerWorkspaceBar 顶栏（P4b 迁移裁决：顶栏为唯一工作目录 pill）。
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useSessionStore } from '../../stores/session-store';
 import { useConfigStore } from '../../stores/config-store';
-import { useFsPickerStore } from '../../stores/fs-picker-store';
-import { useHoldAction } from '../../composables/use-hold-action';
+// P7：编辑态工具栏配置隔离（仅内存 editConfig，不提前写 DB）。
+import { useComposerEditStore } from '../../stores/composer-edit-store';
 import ProviderModelSelector from './ProviderModelSelector.vue';
 import ThinkingLevelSelector from './ThinkingLevelSelector.vue';
 import ContextButton from './ContextButton.vue';
 import type { Session } from '../../../shared/types/session';
 
+// sending 仅由模板（ContextButton 的 disabled 绑定）消费，script 内无读者，不解构
+//（noUnusedLocals）。U2 起中断钮 watch 已随迁 AbortHoldButton.vue；P7 编辑态委托面需读
+// props.editing（消费面 editingEdit computed）。
 const props = defineProps<{
   sending?: boolean;
+  // P4：队列总开关（设置页 queueEnabled）——false 时【队列】钮整块不渲染。
+  queueEnabled?: boolean;
+  // P4：【队列】钮亮起态（ChatPage 本地 ref，关闭总开关时由 watch 复位）。
+  queueToggleOn?: boolean;
+  // P4：编辑重发态（ComposerEditBar 在场时工具栏不渲染队列钮，编辑提交不经队列）。
+  editing?: boolean;
 }>();
 
 const emit = defineEmits<{
-  abort: [];
   compress: [];
   addAttachment: [];
+  // U3b：模型切换即时轻提示文案透传（ProviderModelSelector → ChatPage showNotice）。
+  modelSwitched: [message: string];
+  // P4：【队列】钮点击（翻转请求交 ChatPage 持有 queueToggleOn 单一事实源）。
+  toggleQueue: [];
 }>();
 
 const sessionStore = useSessionStore();
-// 自绘文件选择器（T3）：选目录不再走主进程原生弹窗，改渲染层 FilePickerDialog 单例。
-const fsPickerStore = useFsPickerStore();
 const activeSession = computed(() => sessionStore.activeSession);
-
-// 问题⑥：中断按钮长按 1 秒防误触——单击不再立即 abort（误触曾硬杀当前回合 + 熔断整个
-// 任务队列）。按住时按钮内横向进度填充，<1s 松开/滑出/取消均无动作；满 1s 走既有
-// emit('abort')（abort 链/主进程零改动）。键盘 Space/Enter 按住 1 秒等效（可达性）。
-const {
-  holding: abortHolding,
-  holdProgress: abortHoldProgress,
-  onPointerDown: onAbortPointerDown,
-  onPointerMove: onAbortPointerMove,
-  onPointerUp: onAbortPointerUp,
-  onPointerLeave: onAbortPointerLeave,
-  onPointerCancel: onAbortPointerCancel,
-  onKeydown: onAbortKeydown,
-  onKeyup: onAbortKeyup,
-  onBlur: onAbortBlur,
-  resetHold: resetAbortHold,
-} = useHoldAction(() => emit('abort'));
-
-// P2 补做：长按进行中回合自然结束（sending 翻 false）时按钮被 v-if 卸载，但 composable 的
-// rAF/doneTimer 仍在跑，最迟 1s 后会迟发一次幽灵 abort 落在空闲会话上（组件级
-// onBeforeUnmount 不覆盖 v-if 卸载路径）。sending 翻 false 即取消进行中的长按——只取消、
-// 绝不触发 abort（resetHold 幂等：未持有时 no-op；恰逢满时长已完成时清掉 doneTimer 不二次触发）。
-watch(() => props.sending, (v) => { if (!v) resetAbortHold(); });
-
-// 工作空间下拉
-const showWorkspaceMenu = ref(false);
-const workspaceRef = ref<HTMLElement | null>(null);
-
-function toggleWorkspaceMenu(): void {
-  showWorkspaceMenu.value = !showWorkspaceMenu.value;
-  // P2 目录历史跨端同步：打开时现拉一次（订阅链兜底；断线期间错过的推送由此补齐）。
-  if (showWorkspaceMenu.value) void sessionStore.loadRecentWorkspaces();
-}
-
-const workspaceLabel = computed(() => {
-  const dir = activeSession.value?.workingDir;
-  if (!dir) return '未选择';
-  const parts = dir.replace(/\\/g, '/').split('/').filter(Boolean);
-  return parts[parts.length - 1] || dir;
-});
-
-async function pickDirectory() {
-  // 先关下拉再弹自绘选择器（时序与旧原生弹窗一致）；原主进程 handler 内的
-  // addRecentWorkspace 副作用改此处显式调用（通道去重置顶语义，幂等安全）。
-  showWorkspaceMenu.value = false;
-  const r = await fsPickerStore.openFilePicker({ mode: 'directory', title: '选择 Claude Code 运行目录（工作空间）' });
-  if (r && r.kind === 'directory') {
-    await sessionStore.setActiveSessionWorkingDir(r.dir);
-    await window.claudeLink.addRecentWorkspace(r.dir);
-  }
-}
-
-async function chooseRecent(dir: string) {
-  showWorkspaceMenu.value = false;
-  await sessionStore.setActiveSessionWorkingDir(dir);
-}
-
-// 从最近目录历史永久删除一条（只移除历史记录，不影响磁盘目录）。菜单保持展开，便于连续删除多条。
-async function removeRecent(dir: string) {
-  await sessionStore.removeRecentWorkspace(dir);
-}
-
-async function clearWorkspace() {
-  showWorkspaceMenu.value = false;
-  await sessionStore.setActiveSessionWorkingDir(null);
-}
+// P7（五项增强 2026-12-01）：编辑态权限档委托——读/写仅走 composer-edit-store 内存 editConfig，
+// 绝不提前写 DB / 不发 CHAT_SET_PERMISSION_MODE（§3.3-P7「编辑态工具栏配置隔离」）。
+const composerEditStore = useComposerEditStore();
+const editingEdit = computed(() =>
+  props.editing && activeSession.value
+    ? composerEditStore.activeEdit(activeSession.value.id)
+    : undefined,
+);
 
 // 权限模式：value 对齐 Claude Code 原生字面值（default/acceptEdits/plan/bypassPermissions），
 // 仅在 SDK 注入时生效；label/desc/icon 仅用于 UI 展示，不影响底层。
@@ -125,9 +86,9 @@ const CHECK_PATH = 'M20 6 9 17l-5-5';
 const showPermissionMenu = ref(false);
 const permissionRef = ref<HTMLElement | null>(null);
 
-const activePermission = computed(
-  () => PERMISSIONS.find((p) => p.value === activeSession.value?.permissionMode) ?? PERMISSIONS[0],
-);
+// P4（附件钮解锁）：桥接只读会话禁用附件钮——与 ChatPage bridgeLocked 同源判据
+//（activeSession.bridgePlatform != null；普通会话恒 false，不破坏运行中可用性）。
+const toolbarBridgeLocked = computed(() => activeSession.value?.bridgePlatform != null);
 
 // 全局默认权限档名（null 档 tooltip 回显实际回落目标）。
 const globalDefaultPermissionLabel = computed(() => {
@@ -137,28 +98,33 @@ const globalDefaultPermissionLabel = computed(() => {
 
 // 触发按钮显示的档名：null（跟随全局默认）时直接展示全局默认档名（如「默认模式」/「自动模式」），
 // 而非展示「跟随全局默认」这个中间态；非 null 档展示本会话显式选定的档名。
+// P7：编辑态读 editConfig.permissionMode（仅内存，不读 DB）。
+const effectivePermissionMode = computed<Session['permissionMode']>(() =>
+  editingEdit.value ? editingEdit.value.editConfig.permissionMode : activeSession.value?.permissionMode ?? null,
+);
 const permissionTriggerLabel = computed(() => {
-  const mode = activeSession.value?.permissionMode;
-  return mode === null ? globalDefaultPermissionLabel.value : activePermission.value.label;
+  const mode = effectivePermissionMode.value;
+  return mode === null ? globalDefaultPermissionLabel.value : PERMISSIONS.find((p) => p.value === mode)?.label ?? '';
 });
 
 async function onPermissionChange(mode: Session['permissionMode']) {
   showPermissionMenu.value = false;
+  // P7：编辑态写 editConfig（不写 DB）；非编辑态照常走会话存档。
+  if (editingEdit.value) {
+    composerEditStore.patchEditConfig(editingEdit.value.sessionId, { permissionMode: mode });
+    return;
+  }
   await sessionStore.setActiveSessionPermissionMode(mode);
 }
 
 function handleClickOutside(event: MouseEvent) {
   const target = event.target as Node;
-  if (showWorkspaceMenu.value && workspaceRef.value && !workspaceRef.value.contains(target)) {
-    showWorkspaceMenu.value = false;
-  }
   if (showPermissionMenu.value && permissionRef.value && !permissionRef.value.contains(target)) {
     showPermissionMenu.value = false;
   }
 }
 
 onMounted(() => {
-  sessionStore.loadRecentWorkspaces();
   document.addEventListener('click', handleClickOutside);
 });
 
@@ -169,97 +135,44 @@ onUnmounted(() => {
 
 <template>
   <div v-if="activeSession" class="session-toolbar">
-    <!-- 上下文（真实用量环 + 压缩）：放第一个，圆环自解释，不加文字标签 -->
+    <!-- 左组①：添加文件（方案 C c-bar 左组首位）：只发事件，粘贴/拖放由 ChatPage 容器处理。
+         P4：解除原 :disabled sending 锁（运行中带图引导/带附件入队需要附件钮可用），仅桥接
+         只读会话禁用（bridgeLocked 时整块输入区本已收起，此处为双保险）。 -->
     <div class="ctl">
-      <ContextButton :disabled="sending" @compress="emit('compress')" />
-    </div>
-
-    <!-- 工作空间 -->
-    <div ref="workspaceRef" class="ctl">
-      <svg class="ctl__label-icon" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M3 6l2-2h5l2 2h9v12H3z" />
-      </svg>
       <button
         type="button"
-        :class="['ctl__btn', { 'ctl__btn--warn': !activeSession.workingDir }]"
-        :disabled="sending"
-        :title="activeSession.workingDir ?? '未选择工作空间（运行前必须选择）'"
-        @click="toggleWorkspaceMenu()"
+        class="ctl__btn attachment-add-btn"
+        :disabled="toolbarBridgeLocked"
+        title="添加文件、图片；也支持粘贴和拖入"
+        @click="emit('addAttachment')"
       >
-        {{ workspaceLabel }} <span class="caret">▾</span>
+        <svg class="ctl__add-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66L9.41 17.41a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+        </svg>
       </button>
-      <div v-if="showWorkspaceMenu" class="menu">
-        <button type="button" class="menu__item menu__item--accent" @click="pickDirectory">📁 选择目录…</button>
-        <template v-if="sessionStore.recentWorkspaces.length">
-          <div class="menu__section">最近使用</div>
-          <div class="menu__recent-list">
-            <div
-              v-for="dir in sessionStore.recentWorkspaces"
-              :key="dir"
-              class="menu__row"
-              :class="{ 'menu__row--active': dir === activeSession.workingDir }"
-            >
-              <button
-                type="button"
-                class="menu__item menu__item--dir"
-                :title="dir"
-                @click="chooseRecent(dir)"
-              >
-                {{ dir.replace(/\\/g, '/').split('/').filter(Boolean).slice(-2).join('/') || dir }}
-              </button>
-              <button
-                type="button"
-                class="menu__row-delete"
-                :title="`从历史删除：${dir}`"
-                aria-label="删除目录"
-                @click.stop="removeRecent(dir)"
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-        </template>
-        <button v-if="activeSession.workingDir" type="button" class="menu__item menu__item--muted" @click="clearWorkspace">
-          清除工作空间
-        </button>
-      </div>
     </div>
 
-    <!-- 模型：供应商 × 模型二级级联（向上弹出；整个会话统一当前实际模型） -->
-    <div class="ctl">
-      <svg class="ctl__label-icon" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M5 5h14v14H5z M9 9h6v6H9z" />
-      </svg>
-      <ProviderModelSelector />
-    </div>
-
-    <!-- 思考强度：每会话切档（低=快速响应 … 工作流=xhigh+动态编排）；默认跟随全局配置 -->
-    <div class="ctl">
-      <svg class="ctl__label-icon" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M9 18h6 M10 22h4 M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5.76.76 1.23 1.52 1.41 2.5" />
-      </svg>
-      <ThinkingLevelSelector />
-    </div>
-
-    <!-- 权限：触发按钮显示当前模式，点击向上展开卡片面板 -->
+    <!-- 左组②：权限：触发按钮显示当前模式，点击向上展开卡片面板（图标入钮 + data-testid） -->
     <div ref="permissionRef" class="ctl">
-      <svg class="ctl__label-icon" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4" />
-      </svg>
       <button
         type="button"
+        data-testid="permission-trigger"
         class="ctl__btn"
-        :title="`本会话 Claude Code 权限模式（${activeSession.permissionMode === null ? `跟随全局默认：${globalDefaultPermissionLabel}` : activePermission.label}）；运行中切换即时生效`"
+        :title="`本会话 Claude Code 权限模式（${effectivePermissionMode === null ? `跟随全局默认：${globalDefaultPermissionLabel}` : permissionTriggerLabel}）；运行中切换即时生效`"
+        :class="{ 'ctl__btn--warn-bypass': effectivePermissionMode === 'bypassPermissions' || (effectivePermissionMode === null && globalDefaultPermissionLabel === '自动模式') }"
         @click="showPermissionMenu = !showPermissionMenu"
       >
-        {{ permissionTriggerLabel }} <span class="caret">▾</span>
+        <svg class="ctl__btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4" />
+        </svg>
+        {{ permissionTriggerLabel }}
       </button>
       <div v-if="showPermissionMenu" class="perm-menu">
         <button
           v-for="p in PERMISSIONS"
           :key="p.value ?? 'follow-default'"
           type="button"
-          :class="['perm-item', { 'perm-item--active': p.value === activeSession.permissionMode }]"
+          :class="['perm-item', {'perm-item--active': p.value === effectivePermissionMode }]"
           @click="onPermissionChange(p.value)"
         >
           <span class="perm-item__icon">
@@ -269,10 +182,9 @@ onUnmounted(() => {
             <span class="perm-item__label">
               {{ p.value === null ? `默认：${globalDefaultPermissionLabel}` : p.label }}
             </span>
-            <span class="perm-item__desc">{{ p.desc }}</span>
           </span>
           <svg
-            v-if="p.value === activeSession.permissionMode"
+            v-if="p.value === effectivePermissionMode"
             class="perm-item__check"
             viewBox="0 0 24 24"
             aria-hidden="true"
@@ -289,44 +201,42 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- 添加文件：权限控件右侧，位置固定紧靠权限；只发事件，粘贴/拖放由 ChatPage 容器处理。
-         DOM 序在「中断」之前：中断的 ctl--right(margin-left:auto) 只把自身推到最右，
-         不会把添加文件一起带走（否则发送时添加文件会跑到中断右边）。 -->
-    <div class="ctl">
+    <!-- P4（五项增强 2026-12-01）：【队列】显式开关（权限钮紧邻右侧；仅总开关开启且非编辑态
+         渲染）。亮起态由 aria-pressed + .ctl__btn--queue-active 双承载；点击只 emit 翻转请求
+         （queueToggleOn 单一事实源在 ChatPage，关闭总开关自动复位）。 -->
+    <div v-if="queueEnabled && !editing" class="ctl">
       <button
         type="button"
-        class="ctl__btn attachment-add-btn"
-        :disabled="sending"
-        title="添加文件、图片；也支持粘贴和拖入"
-        @click="emit('addAttachment')"
+        data-testid="queue-mode-toggle"
+        class="ctl__btn ctl__btn--queue"
+        :class="{ 'ctl__btn--queue-active': queueToggleOn }"
+        :aria-pressed="queueToggleOn ? 'true' : 'false'"
+        :title="queueToggleOn ? '队列模式已开启：上个任务未完成或已有排队项时自动加入队列（点击关闭）' : '点击开启队列模式：将下一条消息排入任务队列'"
+        @click="emit('toggleQueue')"
       >
-        <svg class="ctl__add-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66L9.41 17.41a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+        <svg class="ctl__btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 6h16 M4 12h12 M4 18h8 M17 15l3 3-3 3" />
         </svg>
+        队列
       </button>
     </div>
 
-    <!-- 操作：仅发送中显示中断；ctl--right 推到最右，不影响左侧添加文件位置。
-         问题⑥：长按 1 秒才中断（进度填充可视反馈），单击不动作；Esc 急停见 ChatPage。 -->
-    <div v-if="sending" class="ctl ctl--right">
-      <button
-        type="button"
-        class="ctl__btn ctl__btn--abort"
-        :class="{ 'ctl__btn--abort-holding': abortHolding }"
-        title="长按 1 秒中断"
-        @pointerdown.prevent="onAbortPointerDown"
-        @pointermove="onAbortPointerMove"
-        @pointerup="onAbortPointerUp"
-        @pointerleave="onAbortPointerLeave"
-        @pointercancel="onAbortPointerCancel"
-        @keydown="onAbortKeydown"
-        @keyup="onAbortKeyup"
-        @blur="onAbortBlur"
-      >
-        <span class="ctl__abort-fill" :style="{ width: `${abortHoldProgress}%` }" aria-hidden="true"></span>
-        <span class="ctl__abort-label">■ 中断</span>
-      </button>
+    <!-- 左组③：上下文（真实用量环 + 压缩）：圆环自解释，不加文字标签 -->
+    <div class="ctl">
+      <ContextButton :disabled="sending" @compress="emit('compress')" />
     </div>
+
+    <!-- 右组：模型 + 思考强度联合视觉胶囊（方案 C c-grp 右组：margin-left:auto 推到最右，
+         与 ChatInput 34px 圆形发送钮 6px 联合间隙）。
+         模型：供应商 × 模型二级级联（向上弹出；整个会话统一当前实际模型）。
+         思考强度：每会话切档（低=快速响应 … 工作流=xhigh+动态编排）；默认跟随全局配置。
+         E2 一体化：图标在各触发钮内（ProviderModelSelector/ThinkingLevelSelector 自带）。 -->
+    <div class="ctl ctl--capsule">
+      <!-- U3b：模型切换轻提示文案向上透传（ChatPage showNotice 接管展示与定时/切会话清理）。 -->
+      <ProviderModelSelector @model-switched="emit('modelSwitched', $event)" />
+      <ThinkingLevelSelector />
+    </div>
+
   </div>
 </template>
 
@@ -334,12 +244,12 @@ onUnmounted(() => {
 .session-toolbar {
   display: flex;
   align-items: center;
-  gap: 1rem;
+  /* P4b：经 ChatInput footer-left 注入——水平 padding/宽度由外层 footer 统一约束；
+     左右组间 6px 同形间隙（方案 C c-grp gap；组内 .ctl 仍 6px）。 */
+  gap: 6px;
   flex-wrap: wrap;
-  /* 浮岛内部工具栏行：宽度由外层 .chat-composer 统一约束（与 ChatInput 同宽）。
-     去掉自带背景融入卡片；保留较小上内边距衔接输入行，底部留白收尾。 */
   width: 100%;
-  padding: 6px var(--chat-bottom-pad-x) 10px;
+  padding: 0;
 }
 
 .ctl {
@@ -350,16 +260,21 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.ctl--right {
+/* P4b：右组（模型+思考联合胶囊）margin-left:auto 推到最右——与 ChatInput 圆形发送钮
+   （footer-right）6px 联合间隙。U2 起中断钮已迁 AbortHoldButton（ChatPage footer-right
+   挂载），本栏右端恒为胶囊，无并排中断钮。 */
+.ctl--capsule {
   margin-left: auto;
 }
 
-.ctl__label-icon {
+/* E2 一体化：chip 内图标（stroke 用 currentColor 随钮文字色走——warn 态图标随 warn-strong、
+   disabled 随整体半透明；与值同钮构成「图标+值」一体 pill）。 */
+.ctl__btn-icon {
   flex-shrink: 0;
   width: 0.875rem;
   height: 0.875rem;
   fill: none;
-  stroke: var(--color-text-muted);
+  stroke: currentColor;
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -396,170 +311,35 @@ onUnmounted(() => {
   border-color: var(--color-border);
 }
 
-.ctl__btn--warn {
+/* P4b（2026-11-27 UI plan 点4）：bypassPermissions「自动模式 / 完全访问」琥珀警示——
+   选中（本会话显式档或 null 跟随到全局自动档）时琥珀软底 + warn-strong 文字警示；
+   语义全走 --color-warn / --color-warn-strong（零硬编码色，浅深双板自动生效）。
+   hover 排在 .ctl__btn:hover 之后同优先级后写胜出（E2-09 同款叠加可辨手法）。 */
+.ctl__btn--warn-bypass {
   border-color: color-mix(in srgb, var(--color-warn) 50%, transparent);
+  background: color-mix(in srgb, var(--color-warn) 10%, transparent);
   color: var(--color-warn-strong);
 }
 
-.ctl__btn--danger {
-  color: var(--color-danger);
-  border-color: color-mix(in srgb, var(--color-fail) 50%, transparent);
+.ctl__btn--warn-bypass:hover {
+  border-color: var(--color-warn);
 }
 
-.ctl__btn--abort {
-  position: relative;
-  /* 底/边同拼黑 20% 加深：终端深色板下白字 3.91:1<AA（O-2 返工），混合后 ≈5.7:1 过；
-     danger 本身仍作色板文字色（不能调色板值，深色主题双向无解）。holding 光环保持纯 danger
-     （比加深后的底亮，按住中可辨）。 */
-  background: color-mix(in srgb, var(--color-danger) 80%, #000000);
-  border-color: color-mix(in srgb, var(--color-danger) 80%, #000000);
-  color: #fff;
-  font-weight: 700;
-}
-
-/* 问题⑥：长按进度填充——按住时从左向右铺满，满 1s 触发中断。
-   计划原配方 color-mix(danger 18%, transparent) 在已是 danger 实底的按钮上不可见，
-   改用白色 30% 半透明叠加保证进度可视（偏差已在实施报告申报）。 */
-.ctl__abort-fill {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  border-radius: inherit; /* 随按钮 --radius-md 圆角裁剪，填充左右不露直角 */
-  background: color-mix(in srgb, #fff 30%, transparent);
-  pointer-events: none;
-}
-
-.ctl__abort-label {
-  position: relative;
-}
-
-/* holding 态「已武装」反馈：边框本就是 danger（实底按钮），叠加同色外圈微光环区分按住中。 */
-.ctl__btn--abort-holding {
-  border-color: var(--color-danger);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-danger) 35%, transparent);
-}
-
-.caret {
-  opacity: 0.6;
-  font-size: 0.625rem;
-}
-
-.menu {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 0.25rem);
-  z-index: 100;
-  min-width: 15rem;
-  max-width: 22.5rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-panel);
-  padding: 0.375rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  box-shadow: var(--elevation-3), var(--ring-light);
-}
-
-.menu__item {
-  border: 0;
-  background: transparent;
-  color: var(--color-text);
-  padding: 0.4375rem 0.625rem;
-  font-size: 0.75rem;
-  text-align: left;
-  cursor: pointer;
-  border-radius: var(--radius-sm);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.menu__item:hover {
-  background: var(--color-panel-soft);
-}
-
-.menu__item--accent {
-  color: var(--color-accent-strong);
-  font-weight: 600;
-}
-
-.menu__item--active {
+/* P4（2026-12-01 五项增强）：【队列】显式开关亮起态——语义 accent token + color-mix 柔底
+   （同 warn-bypass 叠加先例：hover 排在 .ctl__btn:hover 之后同优先级后写胜出），浅深双板
+   自动生效，与未亮态（panel-soft 底/普通描边）清晰可辨；零硬编码色。 */
+.ctl__btn--queue-active {
+  border-color: color-mix(in srgb, var(--color-accent-strong) 60%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
   color: var(--color-accent-strong);
 }
 
-.menu__item--muted {
-  color: var(--color-text-muted);
+.ctl__btn--queue-active:hover {
+  border-color: var(--color-accent-strong);
 }
 
-.menu__section {
-  padding: 6px 10px 2px;
-  color: var(--color-text-muted);
-  font-size: 0.625rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-/* 最近目录列表：最多展示 4 条，超出滚动（全局滚动条悬停显现）。 */
-.menu__recent-list {
-  max-height: 7rem; /* 4 × 1.75rem 固定行高 */
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-}
-
-.menu__row {
-  display: flex;
-  align-items: center;
-  min-height: 1.75rem;
-  border-radius: var(--radius-sm);
-}
-
-.menu__row:hover {
-  background: var(--color-panel-soft);
-}
-
-.menu__row--active .menu__item--dir {
-  color: var(--color-accent-strong);
-}
-
-.menu__item--dir {
-  flex: 1;
-  min-width: 0;
-  height: 1.75rem;
-  display: flex;
-  align-items: center;
-  padding-top: 0;
-  padding-bottom: 0;
-}
-
-.menu__item--dir,
-.menu__item--dir:hover {
-  background: transparent;
-}
-
-.menu__row-delete {
-  flex-shrink: 0;
-  width: 1.5rem;
-  height: 1.5rem;
-  margin-right: 0.25rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: 0.6875rem;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.menu__row-delete:hover {
-  color: var(--color-danger);
-  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
-}
+/* U2（2026-11-30）：中断钮全套样式已随组件迁入 AbortHoldButton.vue（独立 scoped，
+   含 prefers-reduced-motion 降级），本文件零残留。 */
 
 /* 添加文件按钮内的小图标（回形针），与权限图标同 stroke 风格 */
 .ctl__add-icon {
@@ -659,13 +439,6 @@ onUnmounted(() => {
   font-size: 0.8125rem;
   font-weight: 600;
   line-height: 1.2;
-}
-
-.perm-item__desc {
-  font-size: 0.6875rem;
-  color: var(--color-text-muted);
-  line-height: 1.3;
-  white-space: normal;
 }
 
 .perm-item__check {

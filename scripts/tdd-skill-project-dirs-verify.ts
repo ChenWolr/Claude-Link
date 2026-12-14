@@ -377,19 +377,26 @@ try {
 
 // ⑨ ipc-handlers.ts：SKILL_PROJECT_DIRS_GET 注册 + 三源形态（R-1 起 await collectSkillProjectDirs）
 // 窗口 700→800：A10（D07-F2）homedir→effectiveUserHome 修复带 3 行机理注释（5db45f7 最小同步，断言语义不变）。
+// 窗口 800→1400：UI13-P8 handler 内联 recent ∪ sessionDirs 并集块（listWorkingDirCounts 后移至
+// ~1225），断言语义不变 + 补 listRecentWorkingDirs 会话目录源断言（01-P8 契约钉冲突表）。
+// 窗口 1400 不变（E4 2026-11-15 eight-issues 最小同步）：三源内联装配收口单一真相源
+// listRecentAndSessionProjectDirs（project-dir-set.ts），旧内联字面（listRecentWorkspaces()/
+// listRecentWorkingDirs(20)/slice(0, dirCap)）随迁移消失——本钉改指统一函数调用，断言语义不变
+//（recent∪会话目录∪默认三源齐 + 封顶 20 在位）；统一函数内部行为由
+// scripts/tdd-mcp-skill-dirset-unify-verify.ts 行为钉承担，此处不重复。
 {
   const src = readRel('src/main/ipc-handlers.ts');
   const at = src.indexOf('regInvokeHandler(IPC_CHANNELS.SKILL_PROJECT_DIRS_GET');
-  const region = at >= 0 ? src.slice(at, at + 800) : '';
+  const region = at >= 0 ? src.slice(at, at + 1400) : '';
   const sub: string[] = [];
   if (at < 0) sub.push('缺 SKILL_PROJECT_DIRS_GET handler 注册');
   else {
     if (!/dirs:\s*await\s+collectSkillProjectDirs/.test(region)) sub.push('handler 应 await collectSkillProjectDirs（R-1 async 化）');
-    if (!region.includes('listRecentWorkspaces()')) sub.push('缺 listRecentWorkspaces() 来源');
+    if (!region.includes('listRecentAndSessionProjectDirs(20)')) sub.push('缺 listRecentAndSessionProjectDirs(20) 统一目录源（E4 收口）');
     if (!region.includes('workingDirectory')) sub.push('缺 config.workingDirectory 来源');
     if (!region.includes('listWorkingDirCounts()')) sub.push('缺 listWorkingDirCounts() 来源');
   }
-  check('⑨', 'ipc-handlers.ts：SKILL_PROJECT_DIRS_GET 注册在位，await 三源齐（recent/default/counts）', sub.length === 0, sub.join('; '));
+  check('⑨', 'ipc-handlers.ts：SKILL_PROJECT_DIRS_GET 注册在位，await 三源齐（统一目录源/default/counts）+ 封顶 20（E4 收口）', sub.length === 0, sub.join('; '));
 }
 
 // ⑩ session-repo.ts：listWorkingDirCounts 只读函数 + GROUP BY 形态
@@ -407,82 +414,99 @@ try {
   check('⑩', 'session-repo.ts：listWorkingDirCounts 原文分组计数（GROUP BY working_dir，NULL 排除）', sub.length === 0, sub.join('; '));
 }
 
-// ⑪ 通道与暴露：ipc.ts 字面 + preload 接口与实现
+// ⑪ 通道与暴露：ipc.ts 字面 + preload 接口与实现（P2a 2026-11-27 §2.2.4 起扩可选 opts? 透传）
+// 2026-11-28（fix-r2-transui T1）：回收隔离态 SKIP 门控——ipc.ts 无条件实测（缺席/字面缺失=FAIL）。
 {
-  const ipc = readRel('src/shared/types/ipc.ts');
   const preload = readRel('src/preload/api.ts');
+  const ipc = readRel('src/shared/types/ipc.ts');
   const sub: string[] = [];
   if (!ipc.includes("SKILL_PROJECT_DIRS_GET: 'skills:projectDirsGet'")) sub.push("ipc.ts 缺 SKILL_PROJECT_DIRS_GET: 'skills:projectDirsGet'");
-  if (!preload.includes('getSkillProjectDirs: () => Promise<SkillProjectDirsPayload>;')) sub.push('preload 接口缺 getSkillProjectDirs 声明');
-  if (!preload.includes('ipcRenderer.invoke(IPC_CHANNELS.SKILL_PROJECT_DIRS_GET)')) sub.push('preload 实现缺 IPC_CHANNELS.SKILL_PROJECT_DIRS_GET invoke');
-  check('⑪', "ipc.ts 通道字面 'skills:projectDirsGet' + preload 接口/实现双暴露", sub.length === 0, sub.join('; '));
+  if (!preload.includes('getSkillProjectDirs: (opts?: { bypassCache?: boolean; dir?: string }) => Promise<SkillProjectDirsPayload>;')) sub.push('preload 接口缺 getSkillProjectDirs(opts?) 声明');
+  if (!preload.includes('ipcRenderer.invoke(IPC_CHANNELS.SKILL_PROJECT_DIRS_GET, opts)')) sub.push('preload 实现缺 IPC_CHANNELS.SKILL_PROJECT_DIRS_GET invoke（透传 opts）');
+  check('⑪', "ipc.ts 通道字面 'skills:projectDirsGet' + preload 接口/实现双暴露（opts? 透传）", sub.length === 0, sub.join('; '));
 }
 
-// ── 组3 渲染层形态钉（ConfigPage.vue 双栏）─────────────────────────────────
+// ── 组3 渲染层形态钉（ConfigPage.vue；P6 ui-v2 2026-11-29 同步：双栏 → ZCode 单栏）──────────
 
-console.log('\n=== 组3 渲染层形态钉（ConfigPage.vue 双栏 master-detail + 旧契约回归钉） ===');
+console.log('\n=== 组3 渲染层形态钉（ConfigPage.vue 单栏 + 旧契约回归钉） ===');
 
-// ⑫ 双栏结构 + 作用域状态 + 现查接线 + 幽灵作用域回退（R-3）
+// ⑫ 单栏结构（P6 ui-v2 2026-11-29 同步：双栏 master-detail 退场 → ZCode 单栏）+ 作用域状态 +
+//   现查接线 + 幽灵作用域回退（R-3）
 {
   const src = readRel('src/renderer/pages/ConfigPage.vue');
   const watchAt = src.indexOf('watch(activeTab');
   const watchBody = watchAt >= 0 ? src.slice(watchAt, watchAt + 400) : '';
   const sub: string[] = [];
-  if (!src.includes('class="skill-md-body"')) sub.push('缺 .skill-md-body 双栏容器');
-  if (!src.includes('skill-md-rail') || !src.includes('skill-md-main')) sub.push('缺 skill-md-rail / skill-md-main 双栏');
+  if (!src.includes('class="skill-zcode"')) sub.push('缺 .skill-zcode 单栏容器');
+  if (!src.includes('class="z-toolbar"') || !src.includes('class="z-resource-list"')) sub.push('缺 z-toolbar / z-resource-list 单栏工具栏与统一列表');
+  if (src.includes('class="skill-md-body"') || (src.includes('class="skill-md-rail"') && src.includes('skill-md-main__scroll'))) sub.push('旧双栏容器残留（P6 应整体移除）');
   if (!/type SkillScope\s*=\s*\{\s*kind:\s*'global'\s*\}\s*\|\s*\{\s*kind:\s*'project'/.test(src)) sub.push("缺 SkillScope 联合类型（global | project）");
   if (!src.includes('async function ensureProjectDirs')) sub.push('缺 ensureProjectDirs 定义');
   if (!src.includes('void ensureProjectDirs()')) sub.push('watch 接线缺 void ensureProjectDirs() 调用');
   if (!src.includes('getSkillProjectDirs')) sub.push('缺 window.claudeLink.getSkillProjectDirs 消费');
   if (!src.includes('scopeItems')) sub.push('缺 scopeItems 作用域全集 computed');
   if (!src.includes('watch(projectDirs')) sub.push('缺 watch(projectDirs) 幽灵作用域回退（R-3：选中目录被现查淘汰自动回全局）');
-  check('⑫', 'ConfigPage：skill-md-body/rail/main 双栏 + SkillScope 类型 + ensureProjectDirs 定义与 watch 接线 + watch(projectDirs) 回退', sub.length === 0, sub.join('; '));
+  check('⑫', 'ConfigPage：skill-zcode 单栏 + z-toolbar/z-resource-list（旧双栏零残留）+ SkillScope 类型 + ensureProjectDirs 定义与 watch 接线 + watch(projectDirs) 回退', sub.length === 0, sub.join('; '));
 }
 
-// ⑬ 目录存在性语义文案钉（用户需求 5 留证）+ rail meta 形态
+// ⑬ 目录存在性语义文案钉（用户需求 5 留证；P6 同步：底注随双栏 rail 移除，改挂作用域下拉
+//   z-scope-menu__foot 来源说明）+ 选项 meta 形态
 {
   const src = readRel('src/renderer/pages/ConfigPage.vue');
-  const footAt = src.indexOf('skill-md-rail__foot');
+  const footAt = src.indexOf('z-scope-menu__foot');
   const foot = footAt >= 0 ? src.slice(footAt, footAt + 400) : '';
   const sub: string[] = [];
-  if (footAt < 0) sub.push('缺 skill-md-rail__foot 底注');
+  if (footAt < 0) sub.push('缺 z-scope-menu__foot 来源说明（作用域下拉底部）');
   else {
-    if (!foot.includes('不再显示')) sub.push('rail foot 应含「已删除的目录不再显示」存在性语义文案');
-    if (!foot.includes('最近工作区')) sub.push('rail foot 应说明目录来源（最近工作区并集与默认工作区）');
+    if (!foot.includes('不再显示')) sub.push('来源说明应含「已删除的目录不再显示」存在性语义文案');
+    // UI13-P8 口径改述：目录来源 = 最近工作区 ∪ 会话工作目录 ∪ 默认工作区。
+    if (!foot.includes('最近工作区')) sub.push('来源说明应说明目录来源（最近工作区）');
+    if (!foot.includes('会话工作目录')) sub.push('来源说明应说明会话工作目录来源（UI13-P8 三源口径）');
   }
-  if (!/skill-md-item__meta[\s\S]{0,300}?会话/.test(src) && !src.includes('dir.sessionCount')) sub.push('目录行 meta 应含会话计数（sessionCount）');
-  if (!src.includes('共 {{')) sub.push('目录行 meta 应含「共 N」计数形态');
-  check('⑬', 'rail foot 目录口径文案（含「不再显示」）+ 目录行 meta 三段（共/启用/会话）', sub.length === 0, sub.join('; '));
+  if (!/z-scope-opt__cnt[\s\S]{0,200}?会话/.test(src) && !src.includes('dir.sessionCount')) sub.push('下拉项目选项 meta 应含会话计数（sessionCount）');
+  if (!src.includes('共 {{')) sub.push('分组头 meta 应含「共 N」计数形态');
+  check('⑬', '下拉 foot 目录口径文案（含「不再显示」）+ 项目选项会话计数（sessionCount）+ 分组头「共 N」', sub.length === 0, sub.join('; '));
 }
 
-// ⑭ 同名联动徽章（R-2 按作用域计数：'global' 与 `project:${path}` 键）+ 作用域徽章（项目=紫/全局=蓝）
+// ⑭ 同名联动徽章（R-2 按作用域计数：'global' 与 `project:${path}` 键）+ 作用域色语义变量
+//   （P6 同步：scope-badge 行内作用域徽章随卡片退场——作用域类型区分收敛到 z-scope-dot 色点）
 {
   const src = readRel('src/renderer/pages/ConfigPage.vue');
   const style = src;
   const sub: string[] = [];
-  if (!src.includes('同名 · 联动')) sub.push('卡片应含「同名 · 联动」徽章文案');
+  if (!src.includes('同名 · 联动')) sub.push('行内应含「同名 · 联动」徽章文案');
   if (!src.includes('dup-badge')) sub.push('缺 dup-badge 类');
-  if (!src.includes('scope-badge') || !src.includes('scope-badge--project')) sub.push('缺 scope-badge / scope-badge--project 作用域徽章');
-  if (!style.includes('#7C5CFC')) sub.push('项目紫应写字面 #7C5CFC（不新增全局 token）');
+  if (src.includes('scope-badge')) sub.push('scope-badge 作用域徽章残留（P6 已收敛到 z-scope-dot 色点）');
+  if (!src.includes('z-scope-dot--project')) sub.push('缺 z-scope-dot--project 项目作用域色点');
+  // P2b（2026-11-27 方案 C）→ P6（2026-11-29）承袭钉：项目色走语义变量 var(--color-info-strong)。
+  if (!style.includes('var(--color-info-strong)')) sub.push('项目作用域色应走语义变量 var(--color-info-strong)');
+  if (style.includes('#7C5CFC') || style.includes('#5F3DC4')) sub.push('Skill 页残留硬编码项目紫 #7C5CFC/#5F3DC4（应统一语义变量）');
   if (!src.includes('`project:${dir.path}`')) sub.push('dupSkillNames 应按作用域键计数（`project:${dir.path}` 形态，R-2：≥2 作用域才徽章）');
   if (!/set\.size\s*>=\s*2/.test(src)) sub.push('徽章条件应为作用域 Set 计数 size >= 2');
-  check('⑭', '同名 · 联动徽章按作用域计数（global/project:<path> 键，size≥2）+ scope-badge 双色 + 项目紫字面', sub.length === 0, sub.join('; '));
+  check('⑭', '同名 · 联动徽章按作用域计数（global/project:<path> 键，size≥2）+ z-scope-dot 双色 + 项目紫零硬编码', sub.length === 0, sub.join('; '));
 }
 
-// ⑮ 旧契约回归钉：⑮/㉑/㉓ 六字面在改后源码仍命中（防手滑破 tdd-skill-overrides-verify 24 条）
+// ⑮ 旧契约回归钉：⑮/㉑/㉓ 契约字面在改后源码仍命中（防手滑破 tdd-skill-overrides-verify 24 条；
+//   P6 同步：TabId 已 P4 单源化 SettingsTabId；统计三卡退场 → 门控字面改钉加载/空态互斥链）
 {
   const src = readRel('src/renderer/pages/ConfigPage.vue');
+  const bridgeSrc = readRel('src/renderer/composables/use-settings-nav-bridge.ts');
   const watchAt = src.indexOf('watch(activeTab');
   const watchBody = watchAt >= 0 ? src.slice(watchAt, watchAt + 400) : '';
   const sub: string[] = [];
-  if (!/type TabId\s*=\s*[^;\n]*'skill'/.test(src)) sub.push("TabId 联合类型缺 'skill'（⑮）");
+  if (!/type TabId\s*=\s*SettingsTabId;/.test(src)) sub.push('TabId 未单源化 SettingsTabId（P4 形态）');
+  if (!bridgeSrc.includes("'skill'")) sub.push("use-settings-nav-bridge SETTINGS_TAB_IDS 缺 'skill'（P4 单源白名单）");
   if (!src.includes('data-testid="skill-manage-section"')) sub.push('缺 data-testid="skill-manage-section"（⑮）');
-  if (!/PERSISTED_FIELDS\s*=\s*\[[\s\S]{0,800}?'skillOverrides'/.test(src)) sub.push("PERSISTED_FIELDS 缺 'skillOverrides'（⑮）");
+  // round-004 G1 单源上移（J4 最小同步）：页面挂单源——等强度改钉「页面挂单源 + shared 清单含字段」。
+  const pfArrPD = (readRel('src/shared/config-editable-fields.ts').match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  if (!src.includes('const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;') || !pfArrPD.includes("'skillOverrides',")) sub.push("PERSISTED_FIELDS 缺 'skillOverrides'（⑮）");
   if (!src.includes("!== 'off'")) sub.push("缺 !== 'off' 启用语义（⑮）");
-  if (!src.includes('<div v-if="!skillProbePending" class="stat-grid">')) sub.push('缺 stat-grid 门控字面（㉑）');
-  if (!src.includes('v-if="!skillProbePending && visibleSkills.length === 0"')) sub.push('缺空态臂门控字面（㉑）');
+  // P6（2026-11-29 ui-v2）改钉：统计三卡退场，互斥门控改钉加载占位臂/空态臂链序（isActiveScopePending）。
+  if (!src.includes('v-if="isActiveScopePending"')) sub.push('缺加载占位臂门控字面（㉑，isActiveScopePending）');
+  if (!src.includes('v-else-if="visibleSkills.length === 0"')) sub.push('缺空态臂互斥字面（㉑，v-else-if 链）');
   if (!(watchAt >= 0 && watchBody.includes("'skill'") && watchBody.includes('ensureGlobalSnapshot'))) sub.push("watch(activeTab) 缺 'skill' → ensureGlobalSnapshot 接线（㉓）");
-  check('⑮', '回归钉：⑮/㉑/㉓ 六处契约字面在双栏改后源码仍命中', sub.length === 0, sub.join('; '));
+  check('⑮', '回归钉：TabId 单源化 + skill-manage-section + PERSISTED_FIELDS + !== \'off\' + 加载/空态互斥链 + ㉓ 接线', sub.length === 0, sub.join('; '));
 }
 
 // ⑰ P2-3 键名口径钉（2026-09-18 Phase 0-2 实验裁决：引擎 skillOverrides 只认目录名——模型

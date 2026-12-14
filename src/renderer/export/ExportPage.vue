@@ -13,7 +13,7 @@ import { runnerState } from './export-runner';
     </div>
     <div class="export-card">
       <MessageList
-        :messages="[]"
+        :messages="runnerState.messages"
         :streamingContent="''"
         :streamingThinking="''"
         :streamingTool="''"

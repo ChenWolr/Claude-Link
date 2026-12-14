@@ -11,6 +11,11 @@
 // ② index.ts activate 路径 createWindow 后补 startGlobalCommandPipeline()（全局兜底探测 +
 //    startCommandSourceWatcher 重启，依赖注入与 whenReady 首启共用同一 helper）。
 //
+// [钉面同步 2026-11-17 eight-issues-batch]：index.ts 新增 startMcpSourceWatcherPipeline（E2
+// MCP 外部变更监听管线，whenReady+activate 各 1 处调用）复用同款注入形态，全文件
+// getUserHome 注入由 1 份变 2 份（命令管线 helper + MCP watcher 管线各 1）——计数断言随新
+// 形态同步；MCP 管线注入形态由 scripts/tdd-mcp-external-change-watch-verify.ts 钉（04 §4.1）。
+//
 // 运行：npx tsx scripts/tdd-bugfix-f6-ipc-register-idempotent-guard-verify.ts
 
 import { strict as assert } from 'node:assert';
@@ -48,13 +53,26 @@ console.log('=== F6-② activate 路径恢复命令管线 ===');
 {
   check('startGlobalCommandPipeline helper 存在（首启/重启共用依赖注入）', /function startGlobalCommandPipeline\(\)/.test(mainIndex));
   const helperAt = mainIndex.indexOf('function startGlobalCommandPipeline()');
-  // 切片边界取 startCommandSourceWatcher({...}) 调用语句的收口「});」而非「首个 }」：
-  // S5 把 triggerGlobalProbe 从单行三元改为多行块体后，注入对象内部出现了「}」，
-  // 旧的「首个 }」切片会提前截断、把 onConfigSaved/logger 切出 helperBody 造成误报；
-  // 「});」当前只出现在注入对象收口。若未来对象内部再嵌套以「});」收口的语句，须改用
-  // 括号配对扫描，勿回退到「首个 }」。
+  // 切片边界取 startCommandSourceWatcher({...}) 调用语句的收口而非「首个 }」：
+  // S5 把 triggerGlobalProbe 从单行三元改为多行块体后，「首个 }」会提前截断（当时改「首个 });」）；
+  // UI13-P8 注入对象内新增 getProjectSkillDirs/onProjectSkillsChanged 箭头函数属性，其函数体内
+  // 出现以「{});」收口的 pushToMainWindow(..., {}) 语句，「首个 });」切片同样提前截断（切在
+  // onConfigSaved/logger 之前，三键注入断言误报）——按本切片既定演进方向改括号配对扫描。
   const watcherAt = mainIndex.indexOf('startCommandSourceWatcher({', helperAt);
-  const helperBody = mainIndex.slice(helperAt, mainIndex.indexOf('});', watcherAt) + 3);
+  let helperBody = '';
+  {
+    const openIdx = mainIndex.indexOf('{', watcherAt);
+    let depth = 0;
+    for (let i = openIdx; i > -1 && i < mainIndex.length; i += 1) {
+      const ch = mainIndex[i];
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) { helperBody = mainIndex.slice(helperAt, i + 1); break; }
+      }
+    }
+  }
+  if (!helperBody) helperBody = mainIndex.slice(helperAt, mainIndex.indexOf('});', watcherAt) + 3);
   check('helper 内启动全局兜底探测', helperBody.includes('runGlobalCommandProbe('));
   check('helper 内启动命令源监视', helperBody.includes('startCommandSourceWatcher({'));
   check('helper 注入 getUserHome/workingDirectory/onConfigSaved',
@@ -66,9 +84,11 @@ console.log('=== F6-② activate 路径恢复命令管线 ===');
   const activateBody = mainIndex.slice(activateAt, mainIndex.indexOf('});', activateAt));
   check('activate 在 createWindow 后重启命令管线', /createWindow\(\);[\s\S]{0,300}startGlobalCommandPipeline\(\);/.test(activateBody));
 
-  // 依赖注入去重：whenReady 首启与 activate 共用 helper，注入对象全文件只出现一份
+  // 依赖注入去重：whenReady 首启与 activate 共用 helper（命令管线注入全文件仅 helper 内一份）；
+  // [钉面同步 2026-11-17] E2 新增 startMcpSourceWatcherPipeline 管线自带同款注入（第二份），
+  // 计数由 1 放宽为恰 2（命令管线 + MCP watcher 管线各 1，形态由 mcp-external-change-watch 钉）。
   const injectionCount = (mainIndex.match(/getUserHome: effectiveUserHome/g) || []).length;
-  check(`依赖注入对象唯一（实际 ${injectionCount} 份，应为 1）`, injectionCount === 1);
+  check(`依赖注入对象恰好 2 份（命令管线 helper + MCP watcher 管线各 1，实际 ${injectionCount} 份）`, injectionCount === 2);
 
   // 回归：window-all-closed / before-quit 的停机链不受影响
   const wacAt = mainIndex.indexOf("app.on('window-all-closed'");

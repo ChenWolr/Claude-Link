@@ -1,7 +1,7 @@
 // tdd-sidebar-date-group-verify.ts
 // 侧栏 Quiet Console 重设计（2026-09-27 计划 §2.3/§2.4）TDD 验证脚本：
 //   G1–G8  groupSessionsByDate——「全部」视图日期分组纯函数（今天/昨天/本周更早/更早）；
-//   T1–T7  formatSessionTime——时间列纯格式化（HH:mm/昨天/周X/M月D日/YYYY年M月D日）。
+//   T1–T7  formatSessionTime——时间列纯格式化（HH:mm/昨天/前天/M月D日/YYYY年M月D日，U7 后无周X 档）。
 // 周一为 ISO 周起点；本地时区零点为界；updatedAt 非法/缺失归「更早」、时间列空串，不抛错。
 // 运行：npx tsx scripts/tdd-sidebar-date-group-verify.ts（已登记 scripts/selftest-static-list.txt）
 import { strict as assert } from 'node:assert';
@@ -191,22 +191,29 @@ check('T2 今天 → HH:mm 两位补零', () => {
 check('T3 昨天 → 「昨天」', () => {
   assert.equal(formatSessionTime(iso(2026, 9, 22, 9, 5), NOW), '昨天');
 });
-check('T4 本周更早 → 周一..周日（getDay 0→周日）', () => {
-  assert.equal(formatSessionTime(iso(2026, 9, 21, 9, 0), NOW), '周一'); // 本周一
-  // now=周日：本周四 → 「周四」
+check('T4 前天（ago===2）跨周/同周/跨月/跨年一律「前天」（U7：周X 档已移除）', () => {
+  assert.equal(formatSessionTime(iso(2026, 9, 21, 9, 0), NOW), '前天'); // 同 ISO 周（now=周三）
+  // now=周日：前推 2 天为周五（同 ISO 周内，同样「前天」绝不「周五」）
   const sunday = new Date(2026, 8, 27, 12, 0, 0);
-  assert.equal(formatSessionTime(iso(2026, 9, 24, 9, 0), sunday), '周四');
+  assert.equal(formatSessionTime(iso(2026, 9, 25, 9, 0), sunday), '前天');
+  // 跨月前天：now=2026-03-02，前推 2 天为 2026-02-28
+  assert.equal(formatSessionTime(iso(2026, 2, 28, 20, 0), new Date(2026, 2, 2, 15, 0, 0)), '前天');
+  // 跨年前天：now=2026-01-02，前推 2 天为 2025-12-31（优先于跨年格式）
+  assert.equal(formatSessionTime(iso(2025, 12, 31, 20, 0), new Date(2026, 0, 2, 15, 0, 0)), '前天');
 });
-check('T5 今年更早 → M月D日（无补零）', () => {
+check('T5 今年更早 → M月D日（无补零；含同周相差≥3 天不再出周X）', () => {
   assert.equal(formatSessionTime(iso(2026, 9, 15, 9, 0), NOW), '9月15日');
   assert.equal(formatSessionTime(iso(2026, 1, 5, 9, 0), NOW), '1月5日');
+  // U7：同周相差 3 天（now=周日 2026-09-27，输入周四 2026-09-24）→ 日期档而非「周四」
+  const sunday = new Date(2026, 8, 27, 12, 0, 0);
+  assert.equal(formatSessionTime(iso(2026, 9, 24, 9, 0), sunday), '9月24日');
 });
 check('T6 跨年 → YYYY年M月D日', () => {
   assert.equal(formatSessionTime(iso(2025, 12, 31, 9, 0), NOW), '2025年12月31日');
 });
 check('T7 now 注入生效 + 今天优先（同时刻换 now 结果随动）', () => {
   const t = iso(2026, 9, 21, 10, 0);
-  assert.equal(formatSessionTime(t, NOW), '周一'); // now=周三：本周一
+  assert.equal(formatSessionTime(t, NOW), '前天'); // U7 同步：now=周三，ago===2 → 前天
   assert.equal(formatSessionTime(t, new Date(2026, 8, 21, 12, 0, 0)), '10:00'); // now=当天
 });
 

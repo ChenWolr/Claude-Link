@@ -56,14 +56,21 @@ check('② session-store：setActiveSessionProviderModel 与 switchSession 末�
   assert.match(swBody, /void useProviderStore\(\)\.ensureReload\(\)/, 'switchSession 末尾缺 ensureReload（读取侧不刷新=触发器显示旧 lastUsed）');
 });
 
-// ③ ipc-handlers 两处调用点广播兜底。
-check('③ ipc-handlers：两处 recordLastUsedProviderModel 调用点后均 broadcastProvidersChanged', () => {
-  const callSites = [...handlers.matchAll(/recordLastUsedProviderModel\((providerOverride|data\.providerOverride), (modelOverride|data\.modelOverride)\);/g)];
-  assert.ok(callSites.length === 2, `recordLastUsedProviderModel 调用点应为 2 处（实际 ${callSites.length}）`);
-  for (const m of callSites) {
-    const after = handlers.slice(m.index! + m[0].length, m.index! + m[0].length + 200);
-    assert.match(after, /broadcastProvidersChanged\(\);/, 'recordLastUsed 调用点后缺 broadcastProvidersChanged 兜底广播');
-  }
+// ③ ipc-handlers 调用点广播兜底。
+// P3（五项增强 2026-12-01）同步：SESSION_CREATE / SESSION_UPDATE 两处调用点已彻底删除
+//（多会话模型独立存档——建会话/切会话模型绝不写全局默认），recordLastUsedProviderModel
+// 全文件收口为唯一 1 处 = CHAT_SEND 消费 newlyMaterializedTransientSessions（暂态物化
+// 首次成功受理）后的兜底广播点，形态 recordLastUsedProviderModel(effProviderId, effModelId)。
+check('③ ipc-handlers：唯一 recordLastUsedProviderModel 调用点（CHAT_SEND 消费点）后 broadcastProvidersChanged', () => {
+  const callSites = [...handlers.matchAll(/recordLastUsedProviderModel\(effProviderId, effModelId\);/g)];
+  assert.ok(callSites.length === 1, `recordLastUsedProviderModel 调用点应为唯一 1 处（CHAT_SEND 消费点，实际 ${callSites.length}）`);
+  const m = callSites[0];
+  const after = handlers.slice(m.index! + m[0].length, m.index! + m[0].length + 200);
+  assert.match(after, /broadcastProvidersChanged\(\);/, 'recordLastUsed 调用点后缺 broadcastProvidersChanged 兜底广播');
+  // P3 语义钉：调用点必须位于 CHAT_SEND 段内，且旧两处（SESSION_CREATE/SESSION_UPDATE）零残留。
+  const chatSendIdx = handlers.indexOf('regInvokeHandler(IPC_CHANNELS.CHAT_SEND');
+  assert.ok(m.index! > chatSendIdx && m.index! < handlers.indexOf('regInvokeHandler(IPC_CHANNELS.CHAT_ABORT'), '唯一调用点不在 CHAT_SEND 段内');
+  assert.ok(!/recordLastUsedProviderModel\(providerOverride, modelOverride\)|recordLastUsedProviderModel\(data\.providerOverride, data\.modelOverride\)/.test(handlers), 'SESSION_CREATE/SESSION_UPDATE 旧调用点残留（P3 已删，回潮即污染全局默认）');
 });
 
 console.log(`\nverify 结果：${pass} passed, ${fail} failed`);

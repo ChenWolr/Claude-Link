@@ -51,12 +51,14 @@ console.log('=== F5 设置页卸载 flush 顺序 ===');
     check('仍在防抖定时器存在时才 flush', block.includes('if (saveTimer)'));
   }
 
-  // 回归：手动保存（handleSave）await+catch+toast 正确形态不受影响
-  // P2-1 同步：handleSave 改走 saveUntilSettled（撞在途保存时有界重试至真实落定再报成功）。
-  const handleSaveAt = page.indexOf('async function handleSave()');
-  const handleSave = page.slice(handleSaveAt, page.indexOf('function handleThemeSelect', handleSaveAt));
-  check('handleSave 维持 try/catch 形态且经 saveUntilSettled 真实落定后前移基线', /try \{[\s\S]*?const saved = await saveUntilSettled\(\);[\s\S]*?lastSavedSnapshot = configSnapshot\(\);/.test(handleSave));
-  check('handleSave 失败 toast 保留', handleSave.includes("showToast(store.error ?? '保存失败', 'error')"));
+  // 回归：P4（ui-v2 round-001）同步——「立即保存」按钮与 handleSave 整链移除（所有设置即时生效，
+  // 落盘唯一通道 = 防抖自动保存 + 卸载 flush），saveUntilSettled 有界重试仅由卸载 flush 消费。
+  // 原「handleSave await+catch+toast」两钉随该 UI 撤除反向重写为负断言（防回潮）：
+  // 手动保存入口若回归而卸载 flush 形态不回归，视为旧「立即保存」UI 复活（F5 顺序缺陷的温床）。
+  check('handleSave / @click="handleSave" 已随「立即保存」移除（负断言，防回潮）',
+    !page.includes('async function handleSave()') && !page.includes('@click="handleSave"'));
+  check('saveUntilSettled 仍由卸载 flush 消费（撞在途保存不丢语义保留）',
+    /onBeforeUnmount\(\(\) => \{[\s\S]*?saveUntilSettled\(\)/.test(page));
 }
 
 console.log(`\nverify 结果：${pass} passed, ${fail} failed`);

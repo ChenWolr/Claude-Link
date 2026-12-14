@@ -52,6 +52,16 @@ export interface RenderableMessage<A = AttachmentSummary> {
   // 导出专用最小附件快照。老消息无附件时为 undefined，消费处用 ?? [] 兜底。
   // attachments?: AttachmentSummary[]
   attachments?: A[];
+  // ── P7（五项增强 2026-12-01）：SDK/提交配置只读透出（导出渲染完全忽略）──
+  // SDK 消息唯一 UUID：user 存宿主传入的 SDKUserMessage.uuid（T5 rewindFiles 锚点）；
+  // assistant 存每条 SDKAssistantMessage.uuid（T4 forkSession 按该回合最后一条截断）。
+  // 导出快照窄投影不含该列，可选字段向后兼容。
+  sdkMessageUuid?: string | null;
+  // 提交配置快照（仅 user 写入；P7 编辑态回填工具栏三项配置；null=跟随默认、缺省=无快照）。
+  submittedProviderId?: string | null;
+  submittedModelId?: string | null;
+  submittedThinkingLevel?: import('./thinking').ThinkingLevel | null;
+  submittedPermissionMode?: import('../permission-resolver').PermissionMode | null;
 }
 
 // —— 进度状态机（判别联合，不使用多个松散 boolean）——

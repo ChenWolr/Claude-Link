@@ -5,11 +5,18 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useSessionStore } from '../../stores/session-store';
 import { useConfigStore } from '../../stores/config-store';
+// P7（五项增强 2026-12-01）：编辑态思考档委托——读/写仅走 composer-edit-store 内存
+// editConfig，绝不提前写 DB（§3.3-P7「编辑态工具栏配置隔离」）。
+import { useComposerEditStore } from '../../stores/composer-edit-store';
 import type { ThinkingLevel } from '../../../shared/types/thinking';
 
 const props = withDefaults(defineProps<{ disabled?: boolean }>(), { disabled: false });
 const sessionStore = useSessionStore();
 const configStore = useConfigStore();
+const composerEditStore = useComposerEditStore();
+const editingEdit = computed(() =>
+  sessionStore.activeSession ? composerEditStore.activeEdit(sessionStore.activeSession.id) : undefined,
+);
 const showMenu = ref(false);
 const menuRef = ref<HTMLElement | null>(null);
 
@@ -35,7 +42,9 @@ const LEVELS: ThinkingOption[] = [
 const CHECK_PATH = 'M20 6 9 17l-5-5';
 
 // 当前档位：会话 thinkingLevel（null→'auto'）。'auto' 时 tooltip 追加全局默认档名。
-const activeValue = computed<ThinkingLevel>(() => sessionStore.activeSession?.thinkingLevel ?? 'auto');
+// P7：编辑态读 editConfig.thinkingLevel（仅内存，不读 DB）。
+const activeValue = computed<ThinkingLevel>(() =>
+  editingEdit.value ? editingEdit.value.editConfig.thinkingLevel ?? 'auto' : sessionStore.activeSession?.thinkingLevel ?? 'auto');
 const activeOption = computed<ThinkingOption>(
   () => LEVELS.find((l) => l.value === activeValue.value) ?? LEVELS[0],
 );
@@ -66,6 +75,11 @@ const lastEffortLabel = computed(() => {
 
 async function onSelect(level: ThinkingLevel) {
   showMenu.value = false;
+  // P7：编辑态写 editConfig（不写 DB）；非编辑态照常走会话存档。
+  if (editingEdit.value) {
+    composerEditStore.patchEditConfig(editingEdit.value.sessionId, { thinkingLevel: level });
+    return;
+  }
   await sessionStore.setActiveSessionThinkingLevel(level);
 }
 
@@ -75,8 +89,11 @@ function handleClickOutside(event: MouseEvent) {
   }
 }
 function handleEscape(event: KeyboardEvent) {
-  // 消费 Esc 关菜单时 preventDefault：与 ChatInput 斜杠菜单同口径，给 Esc 急停的
-  // defaultPrevented 让位加双保险（不再单靠 escConsumerOpen 的 DOM 探测兜底）。
+  // P3（五项增强 2026-12-01，裁决 D-02）：先按 event.key 严格早退——仅 Escape 才走关菜单
+  // 分支；其他一切按键（普通字符、Space、Tab、方向键、Enter 等）不被本监听吞掉或误关菜单
+  //（修复旧版漏判 event.key 导致任意 keydown 都误关菜单）。消费 Esc 关菜单时 preventDefault：
+  // 与 ChatInput 斜杠菜单同口径，给 Esc 急停的 defaultPrevented 让位加双保险。
+  if (event.key !== 'Escape') return;
   if (showMenu.value) {
     event.preventDefault();
     showMenu.value = false;
@@ -100,12 +117,16 @@ onUnmounted(() => {
   <div ref="menuRef" class="tl-selector">
     <button
       type="button"
+      data-testid="thinking-trigger"
       :class="['tl-btn', { 'tl-btn--custom': isCustom }]"
       :disabled="props.disabled"
       :title="triggerTitle"
       @click="showMenu = !showMenu"
     >
-      {{ triggerLabel }} <span class="tl-caret">▾</span>
+      <svg class="tl-btn__icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M9 18h6 M10 22h4 M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5.76.76 1.23 1.52 1.41 2.5" />
+      </svg>
+      {{ triggerLabel }}
     </button>
     <div v-if="showMenu" class="tl-menu">
       <button
@@ -118,8 +139,10 @@ onUnmounted(() => {
         <span class="tl-item__text">
           <span class="tl-item__label">
             {{ opt.value === 'auto' ? `默认：${globalDefaultLabel}` : opt.label }}
+            <!-- E3：「工作流」Beta 标（00-review-summary D3-07 裁决）——desc 退出渲染后
+                 Beta 语义由 chip 承载；desc 数据保留（title 仍消费）。 -->
+            <span v-if="opt.value === 'ultracode'" class="tl-item__beta">Beta</span>
           </span>
-          <span class="tl-item__desc">{{ opt.desc }}</span>
         </span>
         <svg
           v-if="opt.value === activeValue"
@@ -147,11 +170,14 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
+  /* UI-v2 点 P3：对齐 Option A v2 样板图控件（原型 .ctl-btn 30px 高 / 0 10px padding；
+     圆角收 var(--radius-sm) 与 model-trigger 统一方角语言）。 */
+  height: 30px;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--color-panel-soft);
   color: var(--color-text);
-  padding: 0.3125rem 0.625rem;
+  padding: 0 10px;
   font-size: 0.75rem;
   cursor: pointer;
   white-space: nowrap;
@@ -166,9 +192,18 @@ onUnmounted(() => {
   cursor: not-allowed;
 }
 
-.tl-caret {
-  opacity: 0.6;
-  font-size: 0.625rem;
+/* E2 一体化：触发钮内图标（stroke 用 currentColor——tl-btn--custom 自定义态文字为
+   accent-strong，图标随其走；与 .ctl__btn-icon 同款 stroke 规则）。 */
+.tl-btn__icon {
+  flex-shrink: 0;
+  width: 0.875rem;
+  height: 0.875rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.85;
 }
 
 /* 非自动档：触发按钮加 accent 边框，提示本会话已设自定义思考强度 */
@@ -234,11 +269,19 @@ onUnmounted(() => {
   line-height: 1.2;
 }
 
-.tl-item__desc {
-  font-size: 0.6875rem;
-  color: var(--color-text-muted);
-  line-height: 1.3;
-  white-space: normal;
+/* 「工作流」Beta 标（E3，00-review-summary D3-07 裁决）：desc 退出渲染后 Beta 语义由 chip 承载；
+   fail/danger 语义族（03-doc §4.2 token 钉），不随色板漂移。 */
+.tl-item__beta {
+  margin-left: 0.375rem;
+  padding: 0.0625rem 0.3125rem;
+  border-radius: var(--radius-xs);
+  border: 1px solid color-mix(in srgb, var(--color-fail) 30%, transparent);
+  background: color-mix(in srgb, var(--color-fail) 10%, transparent);
+  color: var(--color-fail-strong);
+  font-size: 0.5625rem;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: middle;
 }
 
 .tl-item__check {

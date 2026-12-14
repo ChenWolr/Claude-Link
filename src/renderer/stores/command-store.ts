@@ -165,6 +165,29 @@ export const useCommandStore = defineStore('command', {
         ? { ...current, commands: snapshot.commands, source: 'cache', updatedAt: snapshot.updatedAt }
         : { ...snapshot, sessionId: active.id, source: 'cache' };
     },
+    // P2a（2026-11-27 计划 §2.3）广播消费统一入口（App.vue onGlobalCommandsChanged 改调此方法，
+    // 不再直接覆写 globalSnapshot）：后台 watcher 重探失败的 error/degraded 终态广播若携带空
+    // commands，不得把用户眼前已加载好的 ready 列表清空——保护分支保留既有 commands，仅更新
+    // status/error/updatedAt（与 refreshGlobal 失败分支既有保护策略一致）；其余快照直接写入。
+    // 仅 ready|empty 才调 applyGlobalFallback——error/degraded 空广播不覆盖活跃会话命令集、
+    // 不污染 prevGlobalUserSkillSnapshot 基线。
+    applyGlobalBroadcast(snapshot: SessionCommandSnapshot, activeSession: Session | null, skillOverrides?: Record<string, 'off'> | null): void {
+      const current = this.globalSnapshot;
+      if (
+        snapshot &&
+        (snapshot.status === 'error' || snapshot.status === 'degraded') &&
+        current?.status === 'ready' &&
+        current.commands.length > 0 &&
+        snapshot.commands.length === 0
+      ) {
+        this.globalSnapshot = { ...current, status: snapshot.status, error: snapshot.error, updatedAt: snapshot.updatedAt };
+      } else {
+        this.globalSnapshot = snapshot;
+      }
+      if (snapshot && (snapshot.status === 'ready' || snapshot.status === 'empty')) {
+        this.applyGlobalFallback(snapshot, activeSession, skillOverrides);
+      }
+    },
     // M8 配套：登记暂态会话（见 transientOverridesBySession 注释）。overrides 缺省归一为 null
     // （与显式入参 null 同义：不剔除任何 skill，仅保留暂态识别与 globalSnapshot 回填语义）。
     markTransientSession(sessionId: string, skillOverrides?: Record<string, 'off'> | null) {

@@ -1,6 +1,10 @@
 // 自测：高级 JSON ↔ 表单字段（apiKey / apiBaseUrl / 模型映射）双向映射的往返稳定性。
 // 直接覆盖用户最关心的第 5 点："输入 baseUrl/apiKey/模型 → 自动生成对应 JSON"及其反向。
 //
+// [钉面同步 2026-11-17 eight-issues-batch]：sdk-backend 两终态调度点已升级三参形态（B1 中断闩
+// 透传 `() => interruptedQueries.has(query)`），本钉「三个接线点」正则随新形态同步（计数仍 2）；
+// 新契约由 scripts/tdd-rr-autoretry-interrupt-mutex-verify.ts S2 节钉（04-实施计划.md §4.1）。
+//
 // 运行：npx tsx scripts/selftest-settings-mapping.ts
 
 import {
@@ -15,7 +19,10 @@ import {
   resolveConfiguredDefaultModel,
   peekEnvValue,
 } from '../src/shared/settings-parser';
-import { extractContextTokens, detectCompaction, type CliUsage } from '../src/shared/context-usage';
+import { extractContextTokens, detectCompaction } from '../src/shared/context-usage';
+// P3-07（round-001 配置基建域）：CliUsage 定义正主在 src/shared/types/cli.ts（context-usage
+// 仅内部 import 未再导出）；改从实际导出模块类型导入，消除 TS2459（类型门禁编译面补收后暴露）。
+import type { CliUsage } from '../src/shared/types/cli';
 import { lookupProviderModelContextWindow, DEFAULT_CONTEXT_WINDOW } from '../src/shared/model-context-windows';
 import { migrateLegacyContextWindowOverrides } from '../src/shared/provider-library';
 import { normalizeDbTime } from '../src/shared/time';
@@ -300,7 +307,10 @@ console.log('\n=== 18) M1: result 错误回合(subtype error/is_error)必须给�
 console.log('\n=== 19) M2: 切换会话必须重置 sending/error/streaming ===');
 {
   const ss = readRel('src/renderer/stores/session-store.ts');
-  const sw = ss.match(/switchSession[\s\S]{0,400}/)?.[0] ?? '';
+  // 窗口锚定真实函数定义——此前锚到文件内首个「switchSession」字样，会被 state 区 P2-13
+  // 加载态注释劫持，400 字符窗恰把 state 块 streamingThinking 截在窗外（全量误红）；
+  // 行为本体（快照保存/恢复/清空块）未变，改锚 async switchSession( 函数体断言真实代码。
+  const sw = ss.match(/async switchSession\([\s\S]{0,1600}/)?.[0] ?? '';
   check('switchSession 清空 streamingContent', sw.includes('streamingContent') || sw.includes('clearStream'));
   check('switchSession 清空 streamingThinking', sw.includes('streamingThinking') || sw.includes('clearThinking'));
 }
@@ -346,8 +356,15 @@ console.log('\n=== 25) v3 中断收口守卫（旧任务中断函数已删，中
   const tq = readRel('src/main/modules/task-queue-engine.ts');
   check('abortHalt 以 running/活动进程双判据守卫（空闲误按不熔断）',
     /export function abortHalt[\s\S]{0,600}?getActiveProcess\(sessionId\)/.test(tq));
-  check('noteTurnOutcome 以 running 为幂等闸（重复/迟到 result no-op）',
-    /export function noteTurnOutcome[\s\S]{0,600}?status !== 'running'/.test(tq));
+  // M-5（round-001 备忘 5）：注释掉真实闸行时旧整源正则照样命中（假绿）。改为先截取
+  // noteTurnOutcome 函数体、剥掉 // 与 /* */ 注释再匹配——注释中的「gate」不再算在场；
+  // 注释措辞也收敛到实际断言（只钉 running 幂等闸，不宣称「验证 deferredSettlements 不绕过闸」）。
+  const noteFn = (tq.match(/export function noteTurnOutcome\([\s\S]*?\n\}/)?.[0] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  check('noteTurnOutcome 以 running 为幂等闸（重复/迟到 result no-op；剥注释后定位）',
+    noteFn.length > 0 &&
+    /if \(state && state\.currentTaskId\) \{[\s\S]*?if \(!state \|\| state\.status !== 'running'\) return;/.test(noteFn) &&
+    noteFn.includes('deferredSettlements.set'));
 }
 
 console.log('\n=== 26) Review 修复：中断标记按 query 实例、abort 跨回合串扰 ===');
@@ -449,8 +466,11 @@ console.log('\n=== 27) 过程分组计划契约：类型/DB/透传/分组/子Age
   // B4 渲染落库（力度②：message 为唯一真相，全量即时落库，多段正文原位，模型无关）
   check('use-chat 力度②：全量落库 + turnHad 兜底去重',
     uc.includes('handleMessagePartsFull') && uc.includes('turnHadText') && uc.includes('turnHadThinking') && uc.includes('turnHadToolUse'));
+  // A4（2026-12-05）：MessageList 流式去重起算改 computeStreamDedupStartIndex（真实 user 与
+  // system:task_notification 唤醒触发头处均切界）——turnStartIndex 契约标识随之同步（turnIds
+  // 聚合语义不变：发送中隐藏本回合已落库 text/thinking）。
   check('MessageList turn-boundary 去重（发送中隐藏本回合 text/thinking）',
-    ml.includes('turnIds') && ml.includes('turnStartIndex'));
+    ml.includes('turnIds') && ml.includes('computeStreamDedupStartIndex'));
 
   // B8 清理：无诊断日志残留
   check('无 claude-link-debug.log / [diag 诊断残留',
@@ -586,7 +606,9 @@ console.log('\n=== 30) 三问题修复：会话切换隔离 / 行间距 / 执行
   // 问题 2：行间距
   check('MessageBubble line-height:1.5', mb.includes('line-height: 1.5') || mb.includes('line-height:1.5'));
   check('MessageBubble p margin 0.25rem', mb.includes('0 0 0.25rem'));
-  check('StreamRenderer line-height:1.5', sr.includes('line-height: 1.5') || sr.includes('line-height:1.5'));
+  // UI13 批次 C2③ 连带改钉：.stream 行高随 AI 卡统一为 1.8（StreamRenderer.vue:31-35 源注释点名本钉），
+  // MessageBubble/ThinkingBlock 仍 1.5 不变。
+  check('StreamRenderer line-height:1.8', sr.includes('line-height: 1.8') || sr.includes('line-height:1.8'));
   check('ThinkingBlock line-height:1.5', tb.includes('line-height: 1.5') || tb.includes('line-height:1.5'));
   check('MessageList gap:0.25rem', ml.includes('gap: 0.25rem') || ml.includes('gap:0.25rem'));
 
@@ -594,10 +616,15 @@ console.log('\n=== 30) 三问题修复：会话切换隔离 / 行间距 / 执行
   check('ContextButton 含 disabled prop', cb.includes('disabled') && cb.includes('defineProps'));
   check('ProviderModelSelector 含 disabled prop', ms.includes('disabled') && ms.includes('defineProps'));
   check('SessionToolbar ContextButton :disabled', st.includes('ContextButton :disabled="sending"'));
-  check('SessionToolbar 工作空间 button :disabled', /ctl__btn[\s\S]{0,120}:disabled="sending"/.test(st));
+  // P4（2026-12-01 五项增强）：附件钮解锁 sending 锁（运行中带附件引导/入队），改锁桥接只读。
+  check('SessionToolbar 工作空间 button :disabled', /ctl__btn[\s\S]{0,120}:disabled="toolbarBridgeLocked"/.test(st));
   // 批次三（2026-09-03 midrun-settings-unlock）：模型选择器生成中放开 sending 禁用
   // （下一条消息起生效），同批次二 #3 权限按钮先例，改为反向契约：不得再挂 :disabled="sending"。
-  check('SessionToolbar ProviderModelSelector 不再 :disabled（生成中可切，下一条生效）', st.includes('<ProviderModelSelector />') && !st.includes('ProviderModelSelector :disabled'));
+  // W6 收口最小同步（U3b 2026-11-30）：使用点接线升级为 @model-switched 透传（轻提示上抛），
+  // 旧字面 '<ProviderModelSelector />' 不再存在——改按开标签自闭合存在 + 使用点零 :disabled
+  // 双断言（语义不减：附带拦住「重新挂回 :disabled」的回归）。
+  check('SessionToolbar ProviderModelSelector 不再 :disabled（生成中可切，下一条生效）',
+    /<ProviderModelSelector\b[^>]*\/>/.test(st) && !/<ProviderModelSelector\b[^>]*:disabled/.test(st));
   // 权限控件已由 <select> 改为卡片式（commit d396477）。批次二 #3 后权限触发按钮放开
   // sending 禁用（运行中切档经 streaming 控制请求即时生效），此处改为反向契约：
   // 权限按钮块（perm-menu 之前）不得再挂 :disabled="sending"。
@@ -793,7 +820,7 @@ console.log('\n=== 34) 进度状态层（C）：tool_progress / task_* / compact
   check('session-store 含 setToolProgress/clearToolProgress/setCompacting', ss.includes('setToolProgress') && ss.includes('clearToolProgress') && ss.includes('setCompacting'));
   check('use-chat applyProgressEvent 接线', uc.includes('applyProgressEvent'));
   check('ToolCallBlock 显示耗时 ⏱', tcb.includes('elapsedSeconds') && tcb.includes('⏱'));
-  check('ToolCallBlock 主流程后台运行标注', tcb.includes('backgroundRunning') && tcb.includes('🔁后台'));
+  check('ToolCallBlock 主流程后台运行标注', tcb.includes('backgroundRunning') && tcb.includes('🔁 后台运行中'));
   check('ProcessGroup 传 elapsedSeconds', pg.includes('store.toolProgress') && pg.includes('elapsedSeconds'));
   check('TaskQueuePanel 后台任务 Tab', tqp.includes("rightTab === 'background'") && tqp.includes('backgroundTaskList'));
   check('TaskQueuePanel 子Agent 本回合过滤（util 纯逻辑 + 组件接线）',
@@ -837,11 +864,13 @@ console.log('\n=== 36) 实时计时器 + 子 Agent 折叠（问题 1/2/6/7）===
   check('markRunning 清 toolProgress 仅限活动会话（防后台队列跨会话误清）', ss.includes('sessionId === this.activeSession?.id'));
   check('TurnTimer 实时计时器（turn-timer + formatDurationMs + useNow）', tt.includes('turn-timer') && tt.includes('formatDurationMs') && tt.includes('useNow'));
   // hb10-TM-04 最小同步：门控放宽 durationMs||endedAt（(cost,NULL,ended_at) 行可见；语义=费用仍不参与门控）。
-  check('MessageBubble 脚注只由 duration/endedAt 门控（B3：费用不再展示）', mb.includes('v-if="message.durationMs || message.endedAt" class="bubble__meta"'));
+  // C6 同步（slate-ui-completion-1108-1428，与 b3 ⑦/hb10 TM-04 同款单行同步）：中断分支在前后正常块改 v-else-if。
+  check('MessageBubble 脚注只由 duration/endedAt 门控（B3：费用不再展示；C6 中断分支在前、正常块改 v-else-if）', mb.includes('v-else-if="message.durationMs || message.endedAt" class="bubble__meta"'));
   check('use-chat 客户端时长兜底（clientMs）', uc.includes('clientMs'));
   check('subagent-groups 含 startMs / frozenSeconds', sg.includes('startMs') && sg.includes('frozenSeconds'));
   check('TaskQueuePanel 实时计时 + 运行中可折叠', tqp.includes('subAgentDurationText') && tqp.includes('collapsedGroups'));
   check('ProcessGroup 不再硬编码 ℹ️ 系统提示', pg.includes('ℹ️') === false);
+  check('MessageList 挂载 ProcessGroup（子Agent 实时计时由该组件消费）', ml.includes('<ProcessGroup') && ml.includes('ProcessGroup'));
   check('TaskQueuePanel 子Agent body 不再重复显示耗时', !tqp.includes('耗时：{{ subAgentDurationText(g) }}'));
 }
 
@@ -1114,7 +1143,12 @@ console.log('\n=== 38) 卡死看门狗契约（stall-watchdog：检测/双区/�
   check('sdk-backend 读 CLAUDE_LINK_STALL_TOOL_HARD_MS', sb.includes('CLAUDE_LINK_STALL_TOOL_HARD_MS'));
   check('sdk-backend 不读 CLAUDE_LINK_MAX_API_RETRIES', !sb.includes('CLAUDE_LINK_MAX_API_RETRIES'));
   check('sdk-backend toolHardAbortMs 接入 STALL_THRESHOLDS', sb.includes('toolHardAbortMs'));
-  check('sdk-backend aborting entry 不算 active', sb.includes('state: \'pending\' | \'running\' | \'aborting\' | \'finished\'') && sb.includes('isEntryActive') && sb.includes("entry.state !== 'aborting'"));
+  // P5 最小同步（2026-12-01 五项增强）：state 扩为五值（+background_waiting）——aborting 与
+  // background_waiting 都不算 active（isEntryActive 收窄为 pending/running 白名单 + !killed）。
+  check('sdk-backend aborting/background_waiting entry 不算 active（P5 五值状态机）',
+    sb.includes("state: 'pending' | 'running' | 'background_waiting' | 'aborting' | 'finished'") &&
+    sb.includes('isEntryActive') &&
+    sb.includes("(entry.state === 'pending' || entry.state === 'running')"));
   check('sdk-backend 使用子 Agent tool_use 判断', sb.includes('isSubAgentToolUse(part)'));
   check('process-kind 暴露 isSubAgentToolUse', pk.includes('export function isSubAgentToolUse'));
   check('session-store 含 stalledInfo + activeStalledInfo', ss.includes('stalledInfo') && ss.includes('activeStalledInfo'));
@@ -1225,20 +1259,27 @@ console.log('\n=== 40) UI 简化（r9 定版）：连接页=供应商库 + 会�
   const cpTemplate = cp.slice(cp.indexOf('<template>')).replace(/<!--[\s\S]*?-->/g, '');
   check('顶部测试连接已删（收敛到模型行内「测试」）', !cpTemplate.includes('测试连接'));
   check('自动检测入口已从多供应商设置页移除', !cpTemplate.includes('自动检测配置') && !cp.includes('handleAutoDetect'));
-  // P2-1 同步（2026-09-18）：handleSave 改走 saveUntilSettled 有界重试——仅真实落定才前移快照
-  // （撞在途保存 {saved:false} 时重试），语义不变：成功才更新快照、失败可重试。
-  check('自动保存成功后才更新快照，失败可重试', /const saved = await saveUntilSettled\(\);[\s\S]{0,160}?lastSavedSnapshot = configSnapshot\(\);/.test(cp) && !/lastSavedSnapshot = configSnapshot\(\); \/\/ 以/.test(cp));
-  check('保存状态与 tabs 同行显示在右侧', cpTemplate.includes('tabs-row') && /tabs-row[\s\S]*tabs[\s\S]*save-badge/.test(cpTemplate));
-  check('保存成功文案为保存成功', cpTemplate.includes("'保存成功'") || cp.includes("=== 'saved' ? '保存成功'"));
+  // P2-1 同步（2026-09-18）→ P4（ui-v2 round-001）再同步：handleSave 随「立即保存」撤除后
+  // saveUntilSettled 唯一消费点 = 卸载 flush——仅真实落定（saved）才前移快照，语义不变：
+  // 成功才更新快照、失败置 error 跨卸载走 H1 lastSaveFailed 链（失败可重试）。
+  check('自动保存成功后才更新快照，失败可重试', /saveUntilSettled\(\)[\s\S]{0,120}?if \(saved\) lastSavedSnapshot = configSnapshot\(\);/.test(cp) && !/lastSavedSnapshot = configSnapshot\(\); \/\/ 以/.test(cp));
+  // P4（ui-v2 round-001）同步（2026-11-29）：横向 Tab 栏/保存徽标/「立即保存」整链撤除——
+  // 分类导航迁侧栏 ZCode 分组导航（snav__item + cfg-tab-* + role=tab），保存反馈改错误
+  // Toast（scheduleAutoSave 内投影失败/catch 双路 showToast）。
+  check('横向 Tab 栏已移除（分类导航迁侧栏 ZCode 分组导航，负断言防回潮）',
+    !cpTemplate.includes('tabs-row') && !cpTemplate.includes('save-badge') && !cpTemplate.includes('save-actions')
+    && !cpTemplate.includes('立即保存') && !cpTemplate.includes('class="page-head"'));
+  check('保存状态机保留（saveStatus 供 watch(saveStatus) 刷新网页访问与离页 flush 失败标记）',
+    cp.includes("const saveStatus = ref<'idle' | 'saving' | 'saved' | 'error' | 'projection-failed'>('idle');"));
   check('高级 JSON 编辑器已删（多供应商化，advancedJson 由自动检测维护）', !cpTemplate.includes('高级 JSON'));
-  // C-8 同步（2026-09-18）：死样式 .autodetect-bar 三件删除——家具块同宽列断言改钉 .storage-info {
-  // （同选择器组第二成员，意图不变：横幅/toast/存储/操作条对齐 --col-w 居中）。
-  check('家具块（横幅/存储/操作条）对齐同宽列（--col-w 居中）', cp.includes('.storage-info {') && /banner,\s*\n\s*\.toast,/.test(cp) && cp.includes('max-width: 100%'));
+  // C-8 同步（2026-09-18）→ P4（ui-v2 round-001）再同步：家具块随外壳升级 ZCode 内嵌舞台——
+  // 横幅/存储 details 整体迁 CLI 诊断弹窗（cli-diag），同宽列由 .settings-col 居中承担。
+  check('设置舞台 ZCode 内嵌圆角框架（settings-frame + 舞台滚动层）', cp.includes('.settings-frame {') && cp.includes('.settings-frame__scroll {'));
   check('ModelMappingInputs 组件已删除（别名映射 UI 退场）', readRel('src/renderer/components/config/ModelMappingInputs.vue') === '');
   check('ModelSelector 组件已删除（会话选择器换级联）', readRel('src/renderer/components/chat/ModelSelector.vue') === '');
-  // r6-r9 版式契约：同宽一列 + 面板内部滚动。
-  check('标题/标签/工作区同宽一列（--col-w 居中）', cp.includes('width: var(--col-w)') && cp.includes('margin-inline: auto'));
-  check('行为/外观共用 solo 卡 + 内部滚动', cp.includes('workbench--solo') && cp.includes('.solo-card .mscroll'));
+  // r6-r9 版式契约 → P4（ui-v2）再同步：内容列居中（settings-col）+ 面板内部滚动。
+  check('内容列居中（settings-col 880px margin auto）', cp.includes('max-width: 880px;') && cp.includes('margin: 0 auto'));
+  check('行为/外观共用 solo 卡 + 内部滚动', cp.includes('.solo-card {') && cp.includes('.solo-card .mscroll'));
   check('设置页不再整页滚动（面板内部滚动）', cp.includes('display: flex') && cp.includes('overflow: hidden') && !cp.includes('overflow-y: auto;\n}'));
   // 库无选用语义（r3）：无「使用中/设为当前使用/默认模型」。
   check('ProviderManager 模板无「使用中」徽章', !pm.slice(pm.indexOf('<template>')).includes('使用中'));
@@ -1295,10 +1336,12 @@ console.log('\n=== 43) 浅色主题系统契约（openhanako 真实浅色色板�
   // —— 色板数量与结构 ——
   // 2026-09-27 侧栏 Quiet Console 重设计：追加 quiet-console（浅）+ terminal-pro（深）→ 11 套，
   // 契约随数据最小同步（5db45f7 先例，与 constants.ts 色板同 commit）。
-  check('色板共 11 套（9 套浅色 + terminal-pro 深色）', THEME_PALETTES.length === 11, `实际 ${THEME_PALETTES.length}`);
+  // 墨石 Slate（方案C UI 补全 A1，2026-11-07 裁决；UI13 批次验收基线 277 全绿含本钉形态）连带改钉：
+  // 追加第 12 套 inkstone（浅）、应用默认、居数组首位（export-image-manager 未知 id 兜底取 [0] 一致）。
+  check('色板共 12 套（11 套浅色 + terminal-pro 深色）', THEME_PALETTES.length === 12, `实际 ${THEME_PALETTES.length}`);
   check('除 terminal-pro 外全部 isDark=false', THEME_PALETTES.every((p) => (p.id === 'terminal-pro' ? p.isDark === true : p.isDark === false)));
-  check('默认色板 id 为 warm-paper', DEFAULT_THEME_PALETTE_ID === 'warm-paper', `实际 ${DEFAULT_THEME_PALETTE_ID}`);
-  check('第一套色板 id 为 warm-paper', THEME_PALETTES[0]?.id === 'warm-paper');
+  check('默认色板 id 为 inkstone', DEFAULT_THEME_PALETTE_ID === 'inkstone', `实际 ${DEFAULT_THEME_PALETTE_ID}`);
+  check('第一套色板 id 为 inkstone（=默认，export-image-manager 未知 id 兜底取 [0] 一致）', THEME_PALETTES[0]?.id === 'inkstone');
   check('无旧深色 default-dark 残留', !THEME_PALETTES.some((p) => p.id === 'default-dark'));
 
   // —— onAccent 新字段 ——
@@ -1797,7 +1840,13 @@ console.log('\n=== 49) 思考强度 UI 层：ThinkingLevelSelector + session-sto
   check('SessionToolbar 挂载 <ThinkingLevelSelector', toolbar.includes('<ThinkingLevelSelector'));
 
   // ConfigPage 全局默认选择器（Task 2）
-  check('ConfigPage PERSISTED_FIELDS 含 defaultThinkingLevel', configPage.includes("'defaultThinkingLevel'"));
+  // round-004 G1 单源上移（J4 最小同步）：字段清单迁往 src/shared/config-editable-fields.ts，
+  // 页面挂单源 CONFIG_PERSISTED_FIELDS——等强度改钉 shared 清单含该字段 + 页面挂单源。
+  const sharedEditableFields = readRel('src/shared/config-editable-fields.ts');
+  // G1 续作：断言只认去注释后的真实数组块内容——字段仅留在注释或模块其他位置不算在场。
+  const pfArr = (sharedEditableFields.match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  check('ConfigPage PERSISTED_FIELDS 含 defaultThinkingLevel', configPage.includes('CONFIG_PERSISTED_FIELDS') && pfArr.includes("'defaultThinkingLevel'"));
   check('ConfigPage 有 handleThinkingLevelChange', configPage.includes('handleThinkingLevelChange'));
   check('ConfigPage 行为 tab 有默认思考强度选择器', configPage.includes('默认思考强度'));
 }
@@ -1966,7 +2015,11 @@ console.log('\n=== 53) 权限模式全局默认 + 会话覆盖链路（permissio
   // UI 层：ConfigPage 全局默认选择器 + SessionToolbar 跟随全局默认(null) 选项。
   const configPage = readRel('src/renderer/pages/ConfigPage.vue');
   const toolbar = readRel('src/renderer/components/chat/SessionToolbar.vue');
-  check('ConfigPage PERSISTED_FIELDS 含 permissionMode', configPage.includes("'permissionMode'"));
+  // round-004 G1 单源上移（J4 最小同步）：同上，等强度改钉 shared 清单。
+  const sharedEditableFields2 = readRel('src/shared/config-editable-fields.ts');
+  const pfArr2 = (sharedEditableFields2.match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  check('ConfigPage PERSISTED_FIELDS 含 permissionMode', configPage.includes('CONFIG_PERSISTED_FIELDS') && pfArr2.includes("'permissionMode'"));
   check('ConfigPage 有 handlePermissionModeChange', configPage.includes('handlePermissionModeChange'));
   check('ConfigPage 行为 tab 有默认权限选择器', configPage.includes('默认权限'));
   check('SessionToolbar 权限选项含跟随全局默认(null)', toolbar.includes("value: null") && toolbar.includes('跟随全局默认'));
@@ -2045,7 +2098,7 @@ console.log('\n=== 权限弹窗与 400 遗留修复（批次一）结构契约 =
     useChat.includes("isReasoningReplayApiError(part.text) ? 'reasoning_replay' : null"));
   check('sdk-backend 三个接线点（记录文本/两终态调度/删除清理）',
     readRel('src/main/modules/sdk-backend.ts').includes('recordOutgoingUserText(sessionId, opts.userCommandText, opts.hasAttachments)') &&
-    (readRel('src/main/modules/sdk-backend.ts').match(/scheduleReasoningReplayRetryForTurn\(sessionId, mainWindow\)/g) ?? []).length === 2 &&
+    (readRel('src/main/modules/sdk-backend.ts').match(/scheduleReasoningReplayRetryForTurn\(sessionId, mainWindow, \(\) => interruptedQueries\.has\(query\)\)/g) ?? []).length === 2 &&
     readRel('src/main/modules/sdk-backend.ts').includes('clearReasoningReplayState(sessionId)'));
   check('配置项 autoRetryReasoningReplay 默认开且持久化映射',
     readRel('src/main/modules/config-manager.ts').includes('autoRetryReasoningReplay: true') &&
@@ -2074,9 +2127,15 @@ console.log('\n=== 权限弹窗与 400 遗留修复（批次一）结构契约 =
   const sessionStore = readRel('src/renderer/stores/session-store.ts');
   const taskStore = readRel('src/renderer/stores/task-store.ts');
 
-  check('toStreamingPrompt 包装器（yield 后挂起 + settle 收口 + 可重复迭代）',
+  // P5 最小同步（2026-12-01 五项增强）：toStreamingPrompt 升级为单生命周期可 push 控制器
+  //（initialMessages 预收集 + queue FIFO + waiter 挂起；settle 置 settled + 唤醒；push settled 返 false）
+  // ——「await done; / settle: () =>」旧内部形态被 push 控制器取代，钉面升级（行为契约不变：
+  // yield 完用户消息后保持挂起 + settle 收口 + 可重复迭代，另增 push 注入面）。
+  check('toStreamingPrompt 控制器（initialMessages 预收集 + queue FIFO + push/settle/settled）',
     sdkBackend.includes('export function toStreamingPrompt') &&
-    sdkBackend.includes('await done;') &&
+    sdkBackend.includes('initialMessages') &&
+    sdkBackend.includes('queue.push(msg)') &&
+    sdkBackend.includes('push: (msg: SDKUserMessage): boolean') &&
     sdkBackend.includes('settle: () =>'));
   check('runQuery 三处 startSdkQuery 均传 streaming iterable（迁移接线）',
     (sdkBackend.match(/startSdkQuery\(streamingPrompt\.iterable, sdkOptions\)/g) ?? []).length === 3);
@@ -2093,10 +2152,14 @@ console.log('\n=== 权限弹窗与 400 遗留修复（批次一）结构契约 =
   check('SessionEntry 挂 streamingPrompt 句柄 + markEntryAborting settle',
     sdkBackend.includes('streamingPrompt: StreamingPromptHandle | null;') &&
     /markEntryAborting[\s\S]{0,200}?entry\.streamingPrompt\?\.settle\(\);/.test(sdkBackend));
-  check('两段式 killProcess：watchdog/upstream_fatal/queue 先 interrupt、有界 5000ms、记账延迟到优雅窗口后',
+  // UI13-P7 连带改钉：user 中断改两段式优雅窗（interrupt ≤4500ms，watchdog/upstream_fatal/queue 仍 5000ms），
+  // 旧字面 `Date.now() + 5000` 被 graceMs 形态取代——断言语义升级为「有界优雅窗」双常量钉。
+  // P6（2026-12-01 五项增强，裁决 D-05①）最小同步：user 优雅窗 1500 → 4500。
+  check('两段式 killProcess：watchdog/upstream_fatal/queue 先 interrupt、有界优雅窗（user 4500ms / 其余 5000ms）、记账延迟到优雅窗口后',
     sdkBackend.includes("reason === 'watchdog' || reason === 'upstream_fatal' || reason === 'queue'") &&
     /query\.interrupt\(\)[\s\S]{0,900}?finishKill\(\)/.test(sdkBackend) &&
-    /const deadline = Date\.now\(\) \+ 5000;/.test(sdkBackend) &&
+    /const graceMs = reason === 'user' \? 4500 : 5000;/.test(sdkBackend) &&
+    /const deadline = Date\.now\(\) \+ graceMs;/.test(sdkBackend) &&
     sdkBackend.includes('const finishKill = () => {'));
   check('权限中途切换：CHAT_SET_PERMISSION_MODE 通道 + 主进程解析有效档',
     ipcTypes.includes("CHAT_SET_PERMISSION_MODE: 'chat:setPermissionMode'") &&

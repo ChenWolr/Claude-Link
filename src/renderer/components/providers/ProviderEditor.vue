@@ -67,21 +67,25 @@ function submit(): void {
         <div class="sub"><span>{{ props.id ? '修改连接信息；API Key 留空表示保留现有密钥。' : '创建后点「查询模型」即可从端点拉取并添加模型' }}</span></div>
       </div>
     </div>
-    <form class="pform" @submit.prevent="submit">
-      <div class="grid2">
-        <label>名称<span class="req-mark">*</span><input ref="nameInput" v-model="name" placeholder="例如：DeepSeek 官方" aria-required="true" /></label>
-        <label>请求地址（Base URL）<span class="req-mark">*</span><input v-model="apiBaseUrl" placeholder="https://api.deepseek.com/anthropic" aria-required="true" /></label>
-      </div>
-      <label>备注<input v-model="note" placeholder="可选" /></label>
-      <label>API Key<input v-model="apiKey" type="password" :placeholder="props.id ? '留空以保留现有密钥' : 'sk-…'" autocomplete="off" /></label>
-      <!-- B7（D02-F4）：key-less 回退入口——后端 clearApiKey 通道已备，此前渲染层零入口，
-           配过 key 的档案只能毁档重建。确认后保存生效；输入新 key 视为撤回（新 key 优先）。 -->
-      <div v-if="props.id && props.hasApiKey && !clearApiKeyRequested" class="keyless-row">
-        <button class="btn keyless-clear" type="button" @click="requestClearApiKey">清除已存密钥</button>
-        <span class="keyless-hint">改用 IP 白名单 / 外部登录态时清除（key-less）</span>
-      </div>
-      <div v-else-if="props.id && clearApiKeyRequested" class="keyless-row keyless-row--armed">
-        <span class="keyless-hint">将在保存后清除已存密钥（输入新密钥则改为保存新密钥）</span>
+    <form class="pform-shell" @submit.prevent="submit">
+      <!-- P5（ui-v2）：表单主体独立内滚（pform），底部保存/取消常驻（frow flex:none），
+           矮视口下按钮不再被表单卷走、也不撑出页级滚动条。 -->
+      <div class="pform">
+        <div class="grid2">
+          <label>名称<span class="req-mark">*</span><input ref="nameInput" v-model="name" placeholder="例如：DeepSeek 官方" aria-required="true" /></label>
+          <label>请求地址（Base URL）<span class="req-mark">*</span><input v-model="apiBaseUrl" placeholder="https://api.deepseek.com/anthropic" aria-required="true" /></label>
+        </div>
+        <label>备注<input v-model="note" placeholder="可选" /></label>
+        <label>API Key<input v-model="apiKey" type="password" :placeholder="props.id ? '留空以保留现有密钥' : 'sk-…'" autocomplete="off" /></label>
+        <!-- B7（D02-F4）：key-less 回退入口——后端 clearApiKey 通道已备，此前渲染层零入口，
+             配过 key 的档案只能毁档重建。确认后保存生效；输入新 key 视为撤回（新 key 优先）。 -->
+        <div v-if="props.id && props.hasApiKey && !clearApiKeyRequested" class="keyless-row">
+          <button class="btn keyless-clear" type="button" @click="requestClearApiKey">清除已存密钥</button>
+          <span class="keyless-hint">改用 IP 白名单 / 外部登录态时清除（key-less）</span>
+        </div>
+        <div v-else-if="props.id && clearApiKeyRequested" class="keyless-row keyless-row--armed">
+          <span class="keyless-hint">将在保存后清除已存密钥（输入新密钥则改为保存新密钥）</span>
+        </div>
       </div>
       <div class="frow">
         <button class="btn" type="button" @click="emit('cancel')">取消</button>
@@ -92,15 +96,18 @@ function submit(): void {
 </template>
 
 <style scoped>
+/* P5（ui-v2）：独立双卡右卡的表单态——与详情态同卡壳（overflow:visible + 整卡圆角），
+   高度链 height:100%/flex:1/min-height:0 接住 .pdetail，表单主体内滚、底部按钮常驻。 */
 .card {
+  height: 100%;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
   background: var(--color-panel-soft);
   border: 1px solid var(--color-border);
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  border-radius: var(--radius-md);
 }
 
 .d-head {
@@ -109,6 +116,8 @@ function submit(): void {
   align-items: flex-start;
   gap: 0.875rem;
   flex: none;
+  /* .card overflow:visible 后顶角显式补圆（同 ProviderManager 详情态）。 */
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
 }
 
 .d-ava {
@@ -139,12 +148,24 @@ function submit(): void {
   color: var(--color-text-muted);
 }
 
+/* 表单壳：d-head 下整块撑满（flex:1 + min-height:0），纵向分「内滚表单体 + 常驻按钮栏」。 */
+.pform-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--color-border);
+}
+
+/* 表单主体（P5-T4）：唯一滚动区——超出一屏仅此内滚，d-head 与底部按钮固定可见。 */
 .pform {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   padding: 1rem 1.25rem 1.125rem;
   display: flex;
   flex-direction: column;
   gap: 0.625rem;
-  border-top: 1px solid var(--color-border);
 }
 
 .pform .grid2 {
@@ -174,10 +195,15 @@ function submit(): void {
   border-color: var(--color-accent);
 }
 
+/* 底部按钮栏（P5-T4）：flex:none 常驻 + border-top 与表单体分隔，矮视口不被卷走。 */
 .frow {
+  flex: none;
   display: flex;
   gap: 0.5rem;
   justify-content: flex-end;
+  padding: 0.75rem 1.25rem 0.875rem;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
 }
 
 /* B7（D02-F4）：清除密钥入口行（次级 + danger 提示色）。 */

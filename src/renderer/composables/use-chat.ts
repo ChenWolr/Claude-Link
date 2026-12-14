@@ -14,9 +14,11 @@
 
 import { computed, ref, watch } from 'vue';
 import { useSessionStore } from '../stores/session-store';
-import type { BackgroundTask } from '../stores/session-store';
 import { useClaudePlanStore } from '../stores/claude-plan-store';
 import { useChatDraftStore } from '../stores/chat-draft-store';
+import { useComposerEditStore } from '../stores/composer-edit-store';
+import { useTranslationStore } from '../stores/translation-store';
+import { useInteractionStore } from '../stores/interaction-store';
 import type { ChatEventPayload } from '../../shared/types/ipc';
 import type { CliApiRetryTerminalFallbackEvent, CliEvent, CliMessageContentPart, CliResultEvent, CliSystemInitEvent, CliSystemInfoEvent, CliPermissionEvent, CliStalledEvent } from '../../shared/types/cli';
 import { processKindFromPart, extractSubAgentTitle } from '../../shared/process-kind';
@@ -24,7 +26,7 @@ import { isDisplayableSystemInfo } from '../../shared/system-info';
 import { isApiErrorAssistantText } from '../../shared/api-error-text';
 import { isReasoningReplayApiError } from '../../shared/upstream-errors';
 import { computeTurnStartIndex } from '../../shared/turn-boundary';
-import { isErrorCliResult, isSuccessfulCliResult } from '../../shared/session-completion';
+import { isErrorCliResult, isSuccessfulCliResult, isAbortedCliResult } from '../../shared/session-completion';
 import type { Message } from '../../shared/types/session';
 import type { ChatSendPayload } from '../../shared/types/attachment';
 
@@ -42,7 +44,9 @@ export function hasLocalCommandOutputMessage(messages: Message[], resultText: st
   if (!needle) return false;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const m = messages[i];
-    if (m.role === 'user') return false; // 只查本回合（最新用户消息之后）
+    // R2-F-P3-4（round-002 F2）：user:steer 是中途引导不是回合边界（D-08 同口径，与本文件
+    // :1134/:1219/:1261 三处一致）——扫描穿越 steer 继续向前，同回合 slash 命令输出仍锚定本回合。
+    if (m.role === 'user' && m.processKind !== 'user:steer') return false; // 只查本回合（最新真实用户消息之后）
     if (
       m.role === 'system' &&
       m.processKind === 'system:local_command_output' &&
@@ -172,17 +176,21 @@ export function applyProgressEvent(store: ReturnType<typeof useSessionStore>, ev
         // F5：终态守卫——迟到的重复/乱序 started 不得把已终态卡复活为永久运行中
         // （started 分支的 upsert 不带 status，覆盖会丢终态字段；与 progress 分支守卫对称）。
         if (existing && isTerminalTaskStatus(existing.status)) return;
+        // B1（IR2-P1-04）：description 先 trim 判空——空串/纯空白绝不覆写已有非空主标题；
+        // 重复 started 携带非空新标题时照常更新（保 tdd-progress-verify:196 既有语义）。
+        const startedDesc = event.description?.trim();
         // 幂等建卡：startedAt/progressHistory 取旧值兜底（重复 started 不重置计时）。
         store.upsertBackgroundTask(sessionId, {
           taskId: event.taskId,
           toolUseId: event.toolUseId ?? existing?.toolUseId,
-          description: event.description ?? existing?.description,
+          description: startedDesc || existing?.description,
           taskType: event.taskType ?? existing?.taskType,
           usage: event.usage ?? existing?.usage,
           lastToolName: existing?.lastToolName,
           summary: existing?.summary,
           subagentType: event.subagentType ?? existing?.subagentType,
           prompt: event.prompt ?? existing?.prompt,
+          progressDescription: existing?.progressDescription,
           startedAt: existing?.startedAt ?? Date.now(),
           progressHistory: existing?.progressHistory ?? [],
         });
@@ -203,12 +211,16 @@ export function applyProgressEvent(store: ReturnType<typeof useSessionStore>, ev
         ];
         // cap 50：超出丢最旧。
         if (history.length > 50) history.splice(0, history.length - 50);
+        // B1（IR2-P1-04）：进度文案仅补缺主标题、绝不覆写已有非空 description；步骤文案存
+        // progressDescription（独立展示面）。
+        const stepDesc = event.description?.trim();
         store.upsertBackgroundTask(sessionId, {
           ...existing,
           usage: event.usage ?? existing.usage,
           lastToolName: event.lastToolName ?? existing.lastToolName,
           subagentType: event.subagentType ?? existing.subagentType,
-          description: event.description ?? existing.description,
+          description: existing.description?.trim() ? existing.description : (stepDesc || existing.description),
+          progressDescription: stepDesc || existing.progressDescription,
           progressHistory: history,
         });
         return;
@@ -216,11 +228,13 @@ export function applyProgressEvent(store: ReturnType<typeof useSessionStore>, ev
       // task_notification：upsert 终态卡并保留（删除原 4s setTimeout 移除逻辑——
       // 终态卡保留到下一次新用户消息发出，由回合边界 clearBackgroundTasks 收口）。
       // F6：终态到达时刻快照 finishedAt（重复 notification 保留首个），供时长兜底。
+      // B1（IR2-P1-04）：description 仅补缺、绝不以空串或缺失覆写已有非空主标题。
+      const finalDesc = event.description?.trim();
       store.upsertBackgroundTask(sessionId, {
         ...existing,
         taskId: event.taskId,
         toolUseId: event.toolUseId ?? existing?.toolUseId,
-        description: event.description ?? existing?.description,
+        description: existing?.description?.trim() ? existing.description : (finalDesc || existing?.description),
         taskType: event.taskType ?? existing?.taskType,
         status: event.status,
         usage: event.usage ?? existing?.usage,
@@ -236,6 +250,8 @@ export function applyProgressEvent(store: ReturnType<typeof useSessionStore>, ev
 function createChat() {
   const store = useSessionStore();
   const planStore = useClaudePlanStore();
+  // P5 渲染层（2026-11-19 UI 五点批次）：流式→落库翻译迁移的唯一触发点（result/aborted 边沿）。
+  const translationStore = useTranslationStore();
   // sending 改为从 store getter 派生（computed），不再用 local ref。
   // 这样 ChatPage 卸载/重挂载时，sending 始终从 store.runningSessions 反映，不会丢失。
   const sending = computed(() => store.sending);
@@ -283,7 +299,8 @@ function createChat() {
       if ((store.turnGeneration[sid] ?? 0) !== generation) return;
       const isCurrent = !!store.activeSession && store.activeSession.id === sid;
       if (isCurrent) {
-        finalizeAssistantStream();
+        // R1-P1-11：中断兜底路径同样 skipThinking（半截思考唯一信任主进程 persisted_message 回落）。
+        finalizeAssistantStream({ skipThinking: true });
         store.clearStream();
         store.clearThinking();
         store.clearToolStream();
@@ -433,8 +450,28 @@ function createChat() {
         clearAbortTimer(payload.sessionId);
         resetTurnCache();
       }
+      // R2-FE-P2-03①（round-002 跨端围观优雅中断）：对端中断半截思考权威落库（主进程
+      // captureInterruptedThinkingIfAny → persisted_message(processKind:'thinking:interrupted')）
+      // 到达即同步——置 turnHadThinking（finalize 思考兜底永不触发）+ 清本地流式思考累加器；
+      // 本端后续 result/turn_ended 收尾即使不带 skipThinking 也无本地思考可兜底（双保险根治
+      // 跨端双思考气泡：一条本地伪造块 + 一条主进程权威「（已中断）」块）。
+      if (
+        isCurrent &&
+        payload.event.type === 'persisted_message' &&
+        payload.event.message.processKind === 'thinking:interrupted'
+      ) {
+        turnHadThinking = true;
+        store.clearThinking();
+      }
       if (payload.event.type === 'persisted_message') {
         applyPersistedMessageEvent(store, payload.sessionId, payload.event.message);
+        // B5（2026-12-10，F-P2-04 双端与队列派发归档对称）：对端/队列自动派发的新用户消息同样在回合
+        // 边界归档上一回合终态后台任务卡（幂等：archiveTerminalBackgroundTasks 只归档未归档的终态卡）。
+        // 绝不挂在 turn_started 上——防自动唤醒（system:task_notification 唤醒轮）把当前轮任务误归档。
+        const pm = payload.event.message;
+        if (pm.role === 'user' && pm.processKind !== 'user:steer') {
+          store.archiveTerminalBackgroundTasks(payload.sessionId);
+        }
       } else {
         applyApiRetryTerminalFallbackEvent(store, payload.sessionId, payload.event);
       }
@@ -442,6 +479,64 @@ function createChat() {
     }
     const isCurrent = !!store.activeSession && payload.sessionId === store.activeSession.id;
     clearStalledForSession(payload.sessionId, payload.event);
+    // P5（五项增强 2026-12-01）：后台驻留态事件——主进程权威，前台/后台会话统一在此消费
+    //（分流前，TC16 双端一致；store.applyBackgroundResidency 幂等覆盖）。
+    if (payload.event.type === 'background_residency_changed') {
+      const residencyEvent = payload.event as Extract<CliEvent, { type: 'background_residency_changed' }>;
+      // R1-P3-01（round-002 修复）：事件路径标 source='event'（递增会话驻留序号，供
+      // applyRunningOverview/applyRuntimeSnapshot 时序对账；hydrate 路径不递增）。
+      store.applyBackgroundResidency(payload.sessionId, residencyEvent.residing === true, residencyEvent.activeTaskIds ?? [], residencyEvent.backgroundableToolUseIds ?? [], 'event');
+      return;
+    }
+    if (payload.event.type === 'thinking_bridge_changed') {
+      // P6（五项增强 2026-12-01）：待桥接思考摘要——前后台分流前统一消费（后台会话胶囊同样
+      // 同步；主进程权威，bridge=null 表示清除）。连续打断覆盖为单条最新（store 单槽，TC14）。
+      const bridgeEvent = payload.event as Extract<CliEvent, { type: 'thinking_bridge_changed' }>;
+      store.setThinkingBridge(payload.sessionId, bridgeEvent.bridge ?? null);
+      return;
+    }
+    if (payload.event.type === 'session_rewound') {
+      // P7（五项增强 2026-12-01）：编辑重发彻底撤回广播——双端同步清洗本地旧回合（TC21：
+      // 刷新零已撤回消息复活）。清流式累加器（旧回合在途流式块不得串入新回合）→ 异步重拉
+      // getSessionMessages 替换本地消息列表 → turn-diff 摘要失效重拉（旧回合卡片随撤回消失）。
+      const sid = payload.sessionId;
+      // 清流式累加器（当前会话前台流 + 后台会话快照两路；仅当前会话有前台累加器可清）。
+      if (store.activeSession?.id === sid) {
+        store.clearStream();
+        store.clearThinking();
+        store.clearToolStream();
+        store.setThinkingTokens(null);
+      }
+      store.clearBackgroundStream(sid);
+      // A4（2026-12-05 七项修复，A4-18）：撤回广播清残留——旧回合被彻底撤回时其残留后台任务
+      // 卡（含运行中假计时器）与驻留三态一并清零（右栏「后台任务」卡 + 输入框上方任务条同步
+      // 消失；投影镜像 clearProjectionMirrors 内含 thinkingBridge/驻留清理，双端一致）。
+      store.clearProjectionMirrors(sid);
+      store.clearAllBackgroundTasks(sid);
+      // 异步重拉消息列表（本端发起端由 editLastUserMessage 返回后刷新双保险；其他端由此广播驱动）。
+      void (async () => {
+        try {
+          const messages = await window.claudeLink.getSessionMessages(sid);
+          store.applyRewoundMessages(sid, messages);
+        } catch { /* 会话可能已被删除——忽略 */ }
+        // turn-diff 摘要失效 + 强制重拉（旧回合轮末文件改动卡片随撤回消失）。turn-diff-store
+        // 的 invalidateSummaries 未从 store 实例导出（turn-diff-store 本波零改动面），此处按
+        // 同构语义内联失效（删 summariesBySession[sid] 键）后 force 重拉整表覆盖回填。
+        try {
+          const { useTurnDiffStore } = await import('../stores/turn-diff-store');
+          const turnDiffStore = useTurnDiffStore();
+          const invalidateSummaries = (id: string): void => {
+            if (!(id in turnDiffStore.summariesBySession)) return;
+            const next = { ...turnDiffStore.summariesBySession };
+            delete next[id];
+            turnDiffStore.summariesBySession = next;
+          };
+          invalidateSummaries(sid);
+          void turnDiffStore.loadSummaries(sid, true);
+        } catch { /* turn-diff store 未就绪时静默 */ }
+      })();
+      return;
+    }
     if (!isCurrent) {
       // hb12-SMG-05 + A3（D01-F2/D12-F4）守卫收窄：已删除会话的后台事件直接丢弃（防幽灵 map
       // 复活）。「不在列表」拆两态判定——本运行期已见（knownSessionIds 命中）→ 已删除，丢弃；
@@ -513,6 +608,18 @@ function createChat() {
         planStore.applyPlanState(sid, event.state);
         break;
       }
+      case 'subagent_child_task_outcome': {
+        // B1（F-P1-06）：后台会话的嵌套 L2 终态同样入桶（切回该会话时右侧 L1 过程组即时收敛）。
+        store.setSubagentChildTaskOutcome(sid, event.toolUseId, {
+          taskId: event.taskId,
+          status: event.status,
+          title: event.title,
+          ...(event.summary !== undefined ? { summary: event.summary } : {}),
+          durationMs: event.durationMs,
+          ...(event.startedAt !== undefined ? { startedAt: event.startedAt } : {}),
+        });
+        break;
+      }
       case 'turn_started': {
         // SA-3（turn-projection）：回合起点权威伴生信号（对端/桌面/web 全通；后台会话同样置位
         // ——黄灯/侧栏计时点亮，runningSessions 是 sending getter 的派生源）。markRunning 承担
@@ -526,12 +633,27 @@ function createChat() {
         // applyRunningOverview 的概览 skip 条件）——被下方守卫忽略的迟到 turn_ended 也要入账，
         // 概览迟到时才能正确对账。
         store.noteTurnEndedServer(sid, event.endedAt);
+        // F1（2026-11-15 八问题批次）：终态脚注记账——无条件区（running 守卫之前，与上方
+        // noteTurnEndedServer 同门同位），迟到终态同样入账；running 门防复活由 setTurnFootnote
+        // 内部承担（新回合已起步时不复活旧脚注）。
+        // IR1-P3-03（round-001 修复）：bgActive 判定提到此处——后台驻留期与 skipTurnFootnote
+        // 同语义，提前跳过写入，杜绝「驻留中先写假终态脚注、后 markStopped 跳过」的语义分裂。
+        // R1-BE-04：直接消费 CliTurnEndedEvent 的类型化标志（主进程纯 pending 窗随伴生信号带出）。
+        const bgActive = event.backgroundResiding === true || store.hasBackgroundRunningFor(sid);
+        // R1-F-A4-05（round-002）：skipTurnFootnote 语义仅存在于后台成功转场（回合未终，脚注
+        // 由最终 turn_ended 权威记账）。error/interrupted 回合已终结，权威 outcome/durationMs
+        // 必须照常入账——不得被 `!bgActive` 一刀切挡掉（否则误标「已中断」且耗时停在临时值）。
+        const skipFootnote = bgActive && event.outcome === 'success';
+        if (!skipFootnote) store.setTurnFootnote(sid, { outcome: event.outcome, durationMs: event.durationMs, endedAt: event.endedAt });
         // SA-3：迟到终态幂等收口。常规时序终态事件先到（主进程 forwardEvent 先推 result/
         // error/aborted、后发 turn_ended 伴生信号），此时 running 已被既有分支摘除 → 直接忽略
         //（迟到终态幂等，不依赖 turn_started 前置）；终态事件丢失（web 断线等）时 running 仍在，
         // 按 outcome 照既有后台 result/error 分支形态收口。
         if (!store.runningSessions.includes(sid)) break;
         clearAbortTimer(sid);
+        // A4（2026-12-05 七项修复）：后台活跃门控——主回合 result/turn_ended 到达但仍有活跃
+        // 后台任务（驻留中）时，回合实际未终（后续唤醒收口），不提前 markCompleted 亮绿灯、
+        // 也不写假终态脚注（skipTurnFootnote——脚注由最终 turn_ended 权威记账）。
         if (event.outcome === 'success') {
           // 载荷自带主进程权威 durationMs/endedAt——先写 meta 再 markCompleted（后者 delete
           // turnStartedAt，晚读恒为 null；顺序硬要求与上方后台 result 分支同源）。P2-2 无效耗时
@@ -543,10 +665,20 @@ function createChat() {
             durationMs: event.durationMs,
             endedAt: event.endedAt,
           }).catch(() => {});
-          store.markCompleted(sid);
+          if (bgActive) store.markStopped(sid, { skipTurnFootnote: true });
+          else store.markCompleted(sid);
         } else {
-          store.markStopped(sid);
+          // R1-F-A4-05：失败兜底显式传权威 outcome（error/interrupted 按事件），不再走
+          // 缺省 interrupted——终态事件丢失路径不误标；随后权威 setTurnFootnote 覆盖。
+          store.markStopped(sid, { footnoteOutcome: event.outcome === 'error' ? 'error' : 'interrupted' });
         }
+        // P2-3（round-002 修复）：running 拒收后的收口段兜底记账——终态事件丢失（web 断线等）
+        // 时本分支在 running 态进入，上方无条件区 setTurnFootnote 被 running 门拒绝；此处收口
+        //（markCompleted/markStopped）已摘除 running，补一次记账（同 event 权威数据）使脚注
+        // 落地。常规时序路径在上方守卫已 break，不走此处（不重复记账）。
+        // IR1-P3-03：bgActive 已在 case 开头计算，后台驻留期同步跳过兜底脚注写入。
+        // R1-F-A4-05：失败终态不走 skip（权威 outcome/durationMs 必须落地）。
+        if (!skipFootnote) store.setTurnFootnote(sid, { outcome: event.outcome, durationMs: event.durationMs, endedAt: event.endedAt });
         break;
       }
       case 'result': {
@@ -556,14 +688,18 @@ function createChat() {
         clearAbortTimer(sid);
         // B1：后台会话回合也要记耗时（切回/重启后 TurnTimer 完成态可显示）。
         // 后台分支不遍历 messages 挂气泡脚注（与现状一致），只写会话级 meta；
-        // messageId 传 null。clientMs 兜底对齐前台 R1 语义。
+        // messageId 传 null。P5：客户端计时优先、端点值兜底（对齐前台同口径）。
         // 顺序硬要求：meta 计算（含 turnStartedAt 捕获）必须先于 markCompleted——
         // markCompleted 会 delete turnStartedAt[sid]，晚读恒为 null（耗时丢失）。
         const startedAt = store.turnStartedAt[sid] ?? null;
-        const dur = typeof event.duration_ms === 'number' && event.duration_ms > 0
-          ? event.duration_ms
-          : (startedAt ? (Date.now() + (store.serverClockOffset[sid] ?? 0)) - startedAt : null);
+        // P5：客户端计时优先（对齐前台同口径与 turn_ended 权威口径——发送起点→result 时刻的全程
+        // 耗时）；端点回报 duration_ms（模型侧耗时）降为客户端起点缺失时的兜底。
+        const dur = startedAt != null
+          ? (Date.now() + (store.serverClockOffset[sid] ?? 0)) - startedAt
+          : (typeof event.duration_ms === 'number' && event.duration_ms > 0 ? event.duration_ms : null);
         const endedAt = Date.now();
+        // A4：后台活跃门控（驻留中不提前收口亮绿灯/写假脚注，见 turn_ended 分支同款注释）。
+        const bgActive = ((event as { backgroundResiding?: boolean }).backgroundResiding === true) || store.hasBackgroundRunningFor(sid);
         if (isSuccessfulCliResult(event)) {
           // hb10-TM-01（渲染层守卫）：turnStartedAt 已清（=已结算/已被新回合覆盖）时跳过 meta 写。
           if (startedAt != null) {
@@ -576,9 +712,12 @@ function createChat() {
               endedAt,
             }).catch(() => {});
           }
-          store.markCompleted(sid);
+          if (bgActive) store.markStopped(sid, { skipTurnFootnote: true });
+          else store.markCompleted(sid);
         } else {
-          store.markStopped(sid);
+          // P2-3（round-002）：error 调用面显式 outcome（临时脚注显「失败」）。
+          // A4 裁决 R3：error_during_execution（用户中断的第三态 result）显「已中断」绝不误闪「失败」。
+          store.markStopped(sid, { footnoteOutcome: isAbortedCliResult(event) ? 'interrupted' : 'error' });
         }
         break;
       }
@@ -586,7 +725,8 @@ function createChat() {
       case 'aborted': {
         // 后台会话错误/中断结束：清该会话中断兜底 + 标记停止 + 清理快照（不亮绿灯）。
         clearAbortTimer(sid);
-        store.markStopped(sid);
+        // P2-3（round-002）：临时脚注 outcome 按事件类型分流（error 显「失败」/aborted 显「已中断」）。
+        store.markStopped(sid, { footnoteOutcome: event.type === 'error' ? 'error' : 'interrupted' });
         break;
       }
       // message: 主进程已落库，切回时 getSessionMessages 重载；init 遗留形态主进程不落库（无发射点），一并跳过
@@ -654,7 +794,11 @@ function createChat() {
 
         // 回合结束：先把流式累积的 thinking / content 转为持久化消息，
         // 再清掉流式状态，让 MessageList 从流式块切回持久化消息显示。
-        finalizeAssistantStream();
+        // R2-FE-P2-03②（round-002 跨端围观优雅中断）：error_during_execution（用户中断的
+        // result 收尾，isAbortedCliResult 第三态单源判定）同样 skipThinking——半截思考由主进程
+        // 权威落库经 persisted_message(thinking:interrupted) 回落，本地不再兜底伪造思考块；
+        // 成功/错误 result 不受影响（思考兜底照常，正常终态落思考块零变化）。
+        finalizeAssistantStream(isAbortedCliResult(event) ? { skipThinking: true } : undefined);
         store.clearStream();
         store.clearThinking();
         store.clearToolStream();
@@ -664,6 +808,8 @@ function createChat() {
         // 落库（否则与横幅重复展示 + 把错误文案当成回答污染历史）。主进程 persistCliEvent
         // 的 result 分支用同一 isErrResult 判断同步跳过，DB 与内存保持一致。
         if (!isErrResult) ensureResultMessage(event);
+        // P5：流式→落库翻译迁移（正文 + 思考；fire-and-forget 异常静默）。
+        finalizeTurnTranslations();
         attachResultMetadata(event);
         // hb10-ENG-04：成功 result 到达且横幅为 watchdog 误报（≤6s 优雅窗）→ 清除。
         if (isSuccessfulCliResult(event) && isWatchdogErrorText(error.value) && Date.now() - watchdogErrorAt <= WATCHDOG_ERROR_GRACE_MS) {
@@ -675,12 +821,17 @@ function createChat() {
         }
         // 根因修复：markStopped/markCompleted 移除 runningSessions，sending getter 自动变 false。
         // 成功 result → markCompleted（侧栏绿灯）；失败/中断 result → markStopped（不亮灯）。
+        // A4：后台活跃门控（驻留中不提前收口——见 turn_ended 分支同款注释）。
         if (store.activeSession) {
           clearAbortTimer(store.activeSession.id);
+          const bgActive = ((event as { backgroundResiding?: boolean }).backgroundResiding === true) || store.hasBackgroundRunningFor(store.activeSession.id);
           if (isSuccessfulCliResult(event)) {
-            store.markCompleted(store.activeSession.id);
+            if (bgActive) store.markStopped(store.activeSession.id, { skipTurnFootnote: true });
+            else store.markCompleted(store.activeSession.id);
           } else {
-            store.markStopped(store.activeSession.id);
+            // P2-3（round-002）：error 调用面显式 outcome——临时脚注显「失败」而非默认「已中断」。
+            // A4 裁决 R3：error_during_execution（用户中断第三态 result）显「已中断」。
+            store.markStopped(store.activeSession.id, { footnoteOutcome: isAbortedCliResult(event) ? 'interrupted' : 'error' });
           }
         }
         // P2（effort 可见性）：回合结束拉取「上回合实际生效思考强度」合并进会话（fire-and-forget）。
@@ -700,18 +851,24 @@ function createChat() {
         captureFailedMessage();
         if (store.activeSession) {
           clearAbortTimer(store.activeSession.id);
-          store.markStopped(store.activeSession.id);
+          // P2-3（round-002）：error 调用面显式 outcome（临时脚注显「失败」）。
+          store.markStopped(store.activeSession.id, { footnoteOutcome: 'error' });
         }
         resetTurnCache();
         break;
       }
       case 'aborted': {
         // 中断/异常结束：保留已生成的流式内容为持久化消息，再复位
-        finalizeAssistantStream();
+        // R1-P1-11（round-001 B4 批）：skipThinking——半截思考由主进程权威落库（thinking:interrupted）
+        // 唯一回落，本地不再插 processKind:'thinking' 伪造块（双份重复思考块根治）。
+        finalizeAssistantStream({ skipThinking: true });
         store.clearStream();
         store.clearThinking();
         store.clearToolStream();
         store.setThinkingTokens(null);
+        // P5（01 §5.7「原文流中途 abort」行）：中断回合同样迁移翻译——已流出部分迁移翻译完成
+        //（截断内容落库后，译文块迁到截断的落库消息上）。
+        finalizeTurnTranslations();
         if (store.activeSession) {
           clearAbortTimer(store.activeSession.id);
           store.markStopped(store.activeSession.id);
@@ -786,13 +943,29 @@ function createChat() {
         // session-store applyRunningOverview 的概览 skip 条件）——被下方守卫忽略的迟到
         // turn_ended 也要入账，概览迟到时才能正确对账。
         store.noteTurnEndedServer(sid, event.endedAt);
+        // F1（2026-11-15 八问题批次）：终态脚注记账——无条件区（running 守卫之前，与上方
+        // noteTurnEndedServer 同门同位），迟到终态同样入账；running 门防复活由 setTurnFootnote
+        // 内部承担（新回合已起步时不复活旧脚注）。
+        // IR1-P3-03（round-001 修复）：bgActive 提前到 setTurnFootnote 之前——后台驻留期与
+        // skipTurnFootnote 同语义，跳过写假终态脚注（判定下移保留给收口 markStopped 复用）。
+        // R1-BE-04：直接消费 CliTurnEndedEvent 类型化标志。
+        const bgActive = event.backgroundResiding === true || store.hasBackgroundRunningFor(sid);
+        // R1-F-A4-05：仅 success 驻留转场跳过；error/interrupted 权威 outcome/durationMs 照常入账。
+        const skipFootnote = bgActive && event.outcome === 'success';
+        if (!skipFootnote) store.setTurnFootnote(sid, { outcome: event.outcome, durationMs: event.durationMs, endedAt: event.endedAt });
         if (!store.runningSessions.includes(sid)) break;
         clearAbortTimer(sid);
-        finalizeAssistantStream();
+        // R2-FE-P2-03③（round-002 跨端围观优雅中断）：outcome === 'interrupted'（终态事件丢失
+        // 时由本分支收口的中断回合）同样 skipThinking——半截思考唯一信任主进程
+        // persisted_message(thinking:interrupted) 回落（① 已同步置 turnHadThinking/清累加器，
+        // 此处为事件形态第三道防线）；success/其余 outcome 思考兜底照常。
+        finalizeAssistantStream(event.outcome === 'interrupted' ? { skipThinking: true } : undefined);
         store.clearStream();
         store.clearThinking();
         store.clearToolStream();
         store.setThinkingTokens(null);
+        // A4：后台活跃门控（驻留中不提前收口亮绿灯/写假脚注——见上方 turn_ended 后台分支注释）；
+        // IR1-P3-03：bgActive 已在本 case 开头计算，此处直接复用（不再重复声明）。
         if (event.outcome === 'success') {
           // 载荷自带主进程权威 durationMs/endedAt——先写 meta 再 markCompleted（后者 delete
           // turnStartedAt，晚读恒为 null；顺序硬要求与 attachResultMetadata 同源）。
@@ -803,10 +976,19 @@ function createChat() {
             durationMs: event.durationMs,
             endedAt: event.endedAt,
           }).catch(() => {});
-          store.markCompleted(sid);
+          if (bgActive) store.markStopped(sid, { skipTurnFootnote: true });
+          else store.markCompleted(sid);
         } else {
-          store.markStopped(sid);
+          // R1-F-A4-05：失败兜底显式传权威 outcome（error/interrupted 按事件），不再走
+          // 缺省 interrupted——终态事件丢失路径不误标；随后权威 setTurnFootnote 覆盖。
+          store.markStopped(sid, { footnoteOutcome: event.outcome === 'error' ? 'error' : 'interrupted' });
         }
+        // P2-3（round-002 修复）：running 拒收后的收口段兜底记账（同后台分支）——终态事件丢失
+        // 时上方无条件区 setTurnFootnote 被 running 门拒绝，收口摘除 running 后补同 event 权威
+        // 数据入账；常规时序路径在上方守卫已 break，不重复记账。
+        // IR1-P3-03：bgActive 已在本 case 开头计算，后台驻留期同步跳过兜底脚注写入。
+        // R1-F-A4-05：失败终态不走 skip（权威 outcome/durationMs 必须落地）。
+        if (!skipFootnote) store.setTurnFootnote(sid, { outcome: event.outcome, durationMs: event.durationMs, endedAt: event.endedAt });
         // P2（effort 可见性）：与 result 分支同形，回合结束拉取「上回合实际生效思考强度」。
         void store.refreshActiveSessionEffort();
         resetTurnCache();
@@ -823,6 +1005,21 @@ function createChat() {
       case 'persisted_message':
       case 'api_retry_terminal': {
         // handleEvent 已在前后台分流前统一消费；显式保留以明确 CliEvent 联合的处理边界。
+        break;
+      }
+      case 'subagent_child_task_outcome': {
+        // B1（2026-12-10 后台子任务交互重构，F-P1-06）：嵌套 L2 子 Agent 终态侧通道——
+        // 只写 subagentChildTaskOutcomes（绝不写 backgroundTasks，顶层零污染）。
+        if (store.activeSession) {
+          store.setSubagentChildTaskOutcome(store.activeSession.id, event.toolUseId, {
+            taskId: event.taskId,
+            status: event.status,
+            title: event.title,
+            ...(event.summary !== undefined ? { summary: event.summary } : {}),
+            durationMs: event.durationMs,
+            ...(event.startedAt !== undefined ? { startedAt: event.startedAt } : {}),
+          });
+        }
         break;
       }
     }
@@ -1001,10 +1198,16 @@ function createChat() {
   // 兜底固定归属主流程（parentAgentId = null）：streaming 累加器主/子 Agent 共享、无法按来源
   // 区分，但兜底语义就是补主流程内容；若用「最后一条 message 的 parentAgentId」会在子 Agent
   // 最后到达时把主流程流式错配到子 Agent Tab（主流程内容丢失）。
-  function finalizeAssistantStream(): void {
+  function finalizeAssistantStream(opts?: { skipThinking?: boolean }): void {
     if (!store.activeSession) return;
 
-    if (store.streamingThinking && !turnHadThinking) {
+    // R1-P1-11（round-001 B4 批）：skipThinking 门——中断路径（abort()/case 'aborted'/
+    // ensureAbortFinally）传 { skipThinking: true } 跳过思考兜底落库。半截思考由主进程
+    // captureInterruptedThinkingIfAny 权威落库并经 persisted_message(processKind:'thinking:
+    // interrupted') 唯一回落；本地再用随机 UUID 插 processKind:'thinking' 块，会与主进程落库
+    // 在聊天流叠成两条内容相同的思考块（一条「思考完成」、一条「思考完成 （已中断）」）。
+    // 正文/工具兜底不受本门影响（中断时已流出的正文/工具仍兜底保留）。
+    if (store.streamingThinking && !turnHadThinking && !opts?.skipThinking) {
       persistMessage({ role: 'assistant', eventType: 'thinking', content: store.streamingThinking, processKind: 'thinking', parentAgentId: null });
     }
     if (store.streamingContent && !turnHadText) {
@@ -1012,6 +1215,56 @@ function createChat() {
     }
     if (store.streamingTool && !turnHadToolUse) {
       persistMessage({ role: 'assistant', eventType: 'tool_use', content: store.streamingTool, processKind: 'tool:unknown', parentAgentId: null });
+    }
+  }
+
+  // P5（2026-11-19 UI 五点批次）：流式→落库翻译迁移（01 §5.4-B/C、§5.7「流式中 abort」行）。
+  // 回合收尾边沿（result / aborted）调用——正文与思考各自迁移到落库消息：
+  //  - 正文：本回合最后一条主流程 assistant 文本消息（message 事件落库 / finalizeAssistantStream
+  //    兜底落库后的最终形态）+ 其全文 =「捕获的 displayContent 全文」——message 事件 text part
+  //    与流式累加同源同文；P1-5 落库即清后 result 边沿流式累加器已空，消息 content 是该文
+  //    的权威落库形态，段级缓存按段哈希命中（流式已译段零重复计费）。
+  //  - 思考：本回合最后一条主流程 eventType==='thinking' 消息 + 全文（message 事件路径落库
+  //    与 finalizeAssistantStream 兜底两路都覆盖）。
+  // fire-and-forget、异常静默（翻译失败不影响回合业务）；store.finalize* 在无流式 entry 时
+  // no-op（用户未开翻译绝不凭空为落库消息建翻译）；找不到消息 id 静默丢弃迁移（缓存仍保证
+  // 之后手点零计费）。
+  function finalizeTurnTranslations(): void {
+    const sid = store.activeSession?.id;
+    if (!sid) return;
+    const msgs = store.messages;
+    let textId: string | null = null;
+    let textContent: string | null = null;
+    let thinkingId: string | null = null;
+    let thinkingContent: string | null = null;
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      const m = msgs[i];
+      // R1-P3-06（round-001）：user:steer 是中途引导不是回合边界（D-08 同口径）——
+      // 引导不切裂「最新 user 消息之后 = 本回合」的收集窗。
+      // A4（2026-12-05）：system:task_notification（唤醒触发头）同为收集窗左边界——
+      // 翻译迁移严格归属本次唤醒轮，绝不跨触发头吃进前序轮次内容。
+      if (m.role === 'user' && m.processKind !== 'user:steer') break;
+      // R3-P2-03（2026-12-10 独立评审 round3）：仅顶层通知切收集窗——嵌套 L2 通知
+      // （parentAgentId 非空）不是主对话边界，见通知即 break 会中断本回合流式译文收集。
+      if (m.processKind === 'system:task_notification' && !m.parentAgentId) break;
+      if (!textId && m.role === 'assistant' && m.eventType === 'message' && !m.parentAgentId && !m.isError) {
+        textId = m.id;
+        textContent = m.content;
+      }
+      if (!thinkingId && m.role === 'assistant' && m.eventType === 'thinking' && !m.parentAgentId && m.processKind === 'thinking') {
+        thinkingId = m.id;
+        thinkingContent = m.content;
+      }
+    }
+    if (textId && textContent && textContent.trim()) {
+      void translationStore.finalizeStreamTranslation(sid, textId, textContent).catch(() => {
+        /* 翻译失败不影响回合业务 */
+      });
+    }
+    if (thinkingId && thinkingContent && thinkingContent.trim()) {
+      void translationStore.finalizeThinkingStreamTranslation(sid, thinkingId, thinkingContent).catch(() => {
+        /* 翻译失败不影响回合业务 */
+      });
     }
   }
 
@@ -1076,7 +1329,13 @@ function createChat() {
     const messages = store.messages;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const message = messages[i];
-      if (message.role === 'user') return false;
+      // R1-P3-06（round-001）：user:steer 不构成回合边界（D-08 同口径）——引导后无新
+      // assistant 正文时仍正确判定「本回合无正文」。
+      // A4（2026-12-05）：唤醒触发头同为边界——result.result 补落判定不跨触发头吃进前序轮正文。
+      if (message.role === 'user' && message.processKind !== 'user:steer') return false;
+      // R3-P2-03（2026-12-10 独立评审 round3）：仅顶层通知为边界——嵌套 L2 通知在主正文
+      // 之后终结时，见通知即 return false 会误判「本回合无正文」致 ensureResultMessage 重复补落。
+      if (message.processKind === 'system:task_notification' && !message.parentAgentId) return false;
       if (
         message.role === 'assistant' &&
         message.eventType === 'message' &&
@@ -1094,7 +1353,7 @@ function createChat() {
   function attachResultMetadata(event: CliResultEvent): void {
     const messages = store.messages;
     // 问题 2：第三方端点（如 glm-5.2）可能不回报 duration_ms，用客户端计时（本回合开始→现在）
-    // 兜底，保证气泡始终能展示「花了多少时间」。result 到达时 turnStartedAt 尚未清除。
+    // 优先承担口径（P5 翻转），保证气泡始终能展示「花了多少时间」。result 到达时 turnStartedAt 尚未清除。
     const sid = store.activeSession?.id;
     const startedAt = sid ? store.turnStartedAt[sid] : null;
     // R6（round-001）：客户端计时兜底按 serverClockOffset 换算到服务器时钟口径——turnStartedAt
@@ -1105,7 +1364,7 @@ function createChat() {
     const endedAt = Date.now();
     // R1（二次修复）：sdk-backend 把缺失的 total_cost_usd/duration_ms 补成 0（非 undefined），
     // `??` 对 0 不生效会屏蔽客户端兜底。改用真值判断：>0 用端点值，否则 cost 置 null（不显示
-    // $0.0000）、duration 回落客户端计时（用户「把最终时间映射到耗时」诉求）。
+    // $0.0000）、duration 降为客户端起点缺失时的兜底（P5 翻转后 clientMs 为主口径）。
     const cost = event.total_cost_usd;
     const duration = event.duration_ms;
     let hitAssistant = false;
@@ -1116,17 +1375,25 @@ function createChat() {
       // 子 agent 行（脚注会落入子 Agent Tab 且主流程行缺脚注）；user 行若带 parentAgentId 也不得
       // 误停（当前 SDK 不可达，防御性同序）。
       if (message.parentAgentId) continue;
-      if (message.role === 'user') break;
+      // R1-P3-06（round-001）：user:steer 不构成回合边界（D-08 同口径）——耗时/费用脚注
+      // 挂载回溯不被引导消息提前截断。
+      // A4（2026-12-05）：唤醒触发头同为挂载边界——result 耗时/费用脚注严格归属本次唤醒轮。
+      if (message.role === 'user' && message.processKind !== 'user:steer') break;
+      if (message.processKind === 'system:task_notification') break;
       if (message.role === 'assistant') {
         hitAssistant = true;
         message.costUsd = typeof cost === 'number' && cost > 0 ? cost : null;
-        message.durationMs = typeof duration === 'number' && duration > 0 ? duration : clientMs;
+        // P5：客户端回合计时（发送起点→result 时刻，serverClockOffset 换算）优先——与④turn_ended
+        // 权威口径同源（发送→结束全程）；端点回报 duration_ms（模型侧耗时）降为客户端起点缺失时的兜底。
+        message.durationMs = clientMs != null
+          ? clientMs
+          : (typeof duration === 'number' && duration > 0 ? duration : null);
         // B3：结束时刻随脚注即时可见（门控外——中断/错误回合的内存脚注行为保持不变）。
         message.endedAt = endedAt;
         // B1：耗时/结束时间持久化（气泡脚注 + 会话级最近回合元数据）。
         // P2-1 门控：仅成功 result（isSuccessfulCliResult；error_during_execution 中断第三态为
         // false）才持久化——中断/错误回合不产生记录（对齐后台分支门控与 Session 字段注释），
-        // 气泡内存脚注行为保持不变。durationMs 取刚算好的值（端点值或 clientMs 兜底）；
+        // 气泡内存脚注行为保持不变。durationMs 取刚算好的值（clientMs 优先、端点值兜底）；
         // 无效耗时由 setLastTurnMeta/handler 的 P2-2 半写收口兜住（保持上一条有效记录）。
         // hb10-TM-01（渲染层守卫）：turnStartedAt 已被 markCompleted 删除（=本回合已结算或
         // 已被新回合覆盖）时，迟到旧 result 不再写 meta（防脏写新回合行/半截持久化）。
@@ -1150,7 +1417,7 @@ function createChat() {
       window.claudeLink.recordTurnMeta(sid, {
         messageId: null,
         costUsd: typeof cost === 'number' && cost > 0 ? cost : null,
-        durationMs: clientMs,
+        durationMs: clientMs ?? (typeof duration === 'number' && duration > 0 ? duration : null),
         endedAt,
       }).catch(() => {});
     }
@@ -1193,18 +1460,23 @@ function createChat() {
 
     // 草稿摘要用于乐观渲染附件卡片；仅取当前会话草稿里属于本 payload 的附件。
     // 同步段（无 await）内 activeSession 恒为本次发送的会话，取草稿归属安全。
+    // R1-P1-12（round-001 B5 批）：编辑态（invalid 降级发送）下 payload 附件挂在当前
+    // editScopeKey 桶——乐观渲染优先读编辑 scope，回落 sessionId（旧实现读 stash 桶致
+    // 降级发送的附件卡片乐观渲染为空）。
     const draftAttachments = payload.attachmentIds.length > 0
-      ? (useChatDraftStore().getAttachments(sessionId) ?? []).filter((a) =>
+      ? (useChatDraftStore().getAttachments(
+          useComposerEditStore().activeEdit(sessionId)?.editScopeKey ?? sessionId,
+        ) ?? []).filter((a) =>
           payload.attachmentIds.includes(a.id),
         )
       : [];
 
-    // D 点回合边界（F4）：新用户消息发出即清上一回合【终态】后台任务卡；运行中卡保留跨回合
-    // （其 progress 在新回合继续被消费）。F7：clear 前快照终态卡——发送失败（catch）时原样恢复，
-    // 失败路径不再误删终态卡；恢复的仍是终态卡，与 F4 新语义不冲突（下次发送照常被清）。
-    // P5（2026-10-22）：快照/清理/恢复都只作用于发送会话自己的桶（sessionId 为捕获的稳定 id）。
-    // （快照声明在 stillOnSender 判定外：await 期间切走时未清卡，catch 恢复自然为 no-op。）
-    let clearedTerminalTasks: Record<string, BackgroundTask> = {};
+    // B5（2026-12-10，边界 3A）：新用户消息发出即「归档」上一回合【终态】后台任务卡（不再删除）——
+    // 终态卡转入右侧「历史任务（N）」折叠抽屉；运行中卡保留跨回合（其 progress 在新回合继续被消费）。
+    // 发送失败（catch）时反归档本次新归档的卡（恢复回当前区），失败路径不再误把终态卡留在历史抽屉。
+    // P5（2026-10-22）：归档/反归档都只作用于发送会话自己的桶（sessionId 为捕获的稳定 id）。
+    // （声明在 stillOnSender 判定外：await 期间切走时未归档，catch 反归档自然为 no-op。）
+    let newlyArchivedBgIds: string[] = [];
     if (stillOnSender) {
       persistMessage({
         id: payload.clientMessageId,
@@ -1218,10 +1490,7 @@ function createChat() {
       // （且对应流式非空）隐藏本回合已落库的 text/thinking，避免与流式块重复显示。
       // P1-3：口径收口到共享纯函数（与切回恢复/队列回合同一实现）。
       store.turnStartIndex = computeTurnStartIndex(store.messages);
-      clearedTerminalTasks = Object.fromEntries(
-        Object.entries(store.backgroundTasks[sessionId] ?? {}).filter(([, t]) => isTerminalTaskStatus(t.status)),
-      );
-      store.clearBackgroundTasks(sessionId);
+      newlyArchivedBgIds = store.archiveTerminalBackgroundTasks(sessionId);
     }
 
     try {
@@ -1237,11 +1506,31 @@ function createChat() {
       store.turnStartIndex = computeTurnStartIndex(store.messages);
       // F3：必须用稳定 sessionId，不能用 store.activeSession（await 期间可能已切走）。
       store.markStopped(sessionId);
-      // F7：发送失败 → 回合未真正开始，恢复刚被回合边界清掉的终态卡（仅终态卡，原样回填到
-      // 发送会话自己的桶；空快照不落空桶）。
-      if (Object.keys(clearedTerminalTasks).length > 0) {
-        store.backgroundTasks[sessionId] ??= {};
-        Object.assign(store.backgroundTasks[sessionId], clearedTerminalTasks);
+      // B5（2026-12-10，边界 3A 场景 E）：发送失败 → 回合未真正开始，反归档本次刚归档的终态卡
+      //（恢复回当前区；只复位本次新归档的 taskId，绝不动更早轮次已在历史抽屉中的任务）。
+      store.unarchiveBackgroundTasks(sessionId, newlyArchivedBgIds);
+      // P5（五项增强 2026-12-01）：后台驻留重启确认链（计划 :638/:1178——前端 requestConfirm）。
+      // 主进程 CHAT_SEND 驻留复用块对「跨供应商/换思考强度/换工作目录（或 setModel 降级）」抛
+      // BACKGROUND_RESTART_REQUIRED 前缀错误：先按普通失败走完上面既有回滚（乐观消息回滚/
+      // markStopped/终态卡恢复/横幅），再弹确认——取消保活原状返 false（草稿不清）；确认后带
+      // forceRestartBackground: true 重调（主进程先 killProcessAndWait 停稳旧进程与后台子任务
+      // 再按新配置 spawn）。前缀判定用 includes：桌面链 ipcRenderer.invoke 会把 handler 错误
+      // 包装成「Error invoking remote method 'chat:send': Error: <msg>」（CDP 冒烟实测形态，
+      // startsWith 会漏判）；网页桥链为裸 message，两形态均含字面。
+      const rawError = e instanceof Error ? e.message : '';
+      if (rawError.includes('BACKGROUND_RESTART_REQUIRED')) {
+        const marker = rawError.indexOf('BACKGROUND_RESTART_REQUIRED');
+        const confirmMessage = rawError
+          .slice(marker + 'BACKGROUND_RESTART_REQUIRED'.length)
+          .replace(/^[:\s]+/, '') || '切换供应商将中止运行中的后台子任务（跨供应商/换思考强度/换工作目录均需重启）';
+        const confirmed = await useInteractionStore().requestConfirm({
+          title: '重启后台会话',
+          message: confirmMessage,
+          confirmText: '中止后台任务并重启',
+          danger: true,
+        });
+        if (!confirmed) return false;
+        return sendMessage({ ...payload, forceRestartBackground: true });
       }
       return false;
     }
@@ -1263,7 +1552,9 @@ function createChat() {
     // 乐观更新：点击中断瞬间立即复位 running + 清当前流式，UI 立即停止"执行中"。
     // Windows 硬杀时 SDK 的 result/aborted 事件常丢失，不能再等 1200ms 兜底才反馈。
     // 后续 result/aborted 若到达，markStopped 幂等 no-op。
-    finalizeAssistantStream();
+    // R1-P1-11（round-001 B4 批）：skipThinking——半截思考由主进程 captureInterruptedThinkingIfAny
+    // 权威落库（thinking:interrupted）唯一回落，本地不插伪造块（双份重复思考块根治）。
+    finalizeAssistantStream({ skipThinking: true });
     store.clearStream();
     store.clearThinking();
     store.clearToolStream();
@@ -1368,7 +1659,21 @@ function createChat() {
     await sendMessage({ text: last.content, attachmentIds, clientMessageId: crypto.randomUUID() });
   }
 
-  return { sending, error, lastFailedBySession, sendMessage, abort, retryLastTurn, startListening, stopListening };
+  // P5（五项增强 2026-12-01）：运行中「中途引导」——不经 markRunning/占坑/落库乐观链，
+  // 直调 CHAT_STEER（主进程长开流 push priority:'next' + 落库 user:steer + 推 persisted_message，
+  // 渲染层经 persisted_message 事件自然 upsert 气泡，零乐观重复）。失败横幅保留草稿。
+  async function steerMessage(sessionId: string, payload: ChatSendPayload): Promise<boolean> {
+    error.value = null;
+    try {
+      await window.claudeLink.steerChat(sessionId, payload);
+      return true;
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : '引导发送失败';
+      return false;
+    }
+  }
+
+  return { sending, error, lastFailedBySession, sendMessage, steerMessage, abort, retryLastTurn, startListening, stopListening };
 }
 
 // 根因修复：useChat 返回全局单例。监听在 App.vue onMounted 注册一次，

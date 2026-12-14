@@ -35,6 +35,10 @@ const ipcHandlers = readRel('src/main/ipc-handlers.ts');
 const indexMain = readRel('src/main/index.ts');
 const preloadApi = readRel('src/preload/api.ts');
 const configPage = readRel('src/renderer/pages/ConfigPage.vue');
+// P4（ui-v2 round-001）同步：设置子页白名单/导航单源迁 use-settings-nav-bridge（侧栏 ZCode
+// 分组导航消费）；关于页本体仍在 ConfigPage（about 面板 v-show + testid 钉不变）。
+const settingsBridge = readRel('src/renderer/composables/use-settings-nav-bridge.ts');
+const appSidebar = readRel('src/renderer/components/layout/AppSidebar.vue');
 const updateStore = readRel('src/renderer/stores/update-store.ts');
 const appVue = readRel('src/renderer/App.vue');
 const selftestList = readRel('scripts/selftest-static-list.txt');
@@ -129,13 +133,15 @@ check('5', 'api.ts 头注释方法数与 ClaudeLinkAPI 接口成员数一致（�
 })());
 
 console.log('\n=== 6) 设置页关于 tab ===');
-check('6', 'TabId 联合类型按序含 im…about（round-008 R1-F6：恢复等强度且抗插 tab）',
+check('6', 'TabId 联合类型按序含 im…about（round-008 R1-F6：恢复等强度且抗插 tab；P4 起白名单单源在 use-settings-nav-bridge）',
   // P5（2026-10-20 网页访问）在 'im' 与 'about' 之间新增 'web'，原字面 'im' | 'about'
   // 被合法打破——恢复等强度：'im' 与 'about' 有序共现（中间允许插 'web' 等新 tab），
   // 比「仅含 about」更严（防误删 'im' 或乱序重排仍绿），且后续再插 tab 不破。
-  /type TabId = [^;]*'im'[^;]*'about'/.test(configPage));
-check('6', '导航按钮关于',
-  configPage.includes(`activeTab === 'about'`) && configPage.includes('>关于</button>'));
+  // P4（ui-v2 round-001）同步：白名单数组随横向 Tab 栏移除迁至桥接层 SETTINGS_TAB_IDS
+  // （ConfigPage 经 type TabId = SettingsTabId 别名消费），有序共现钉随迁（断言面=桥接）。
+  /'im'[\s\S]*?'about'/.test(settingsBridge) && /type TabId = SettingsTabId;/.test(configPage));
+check('6', '导航「关于」入口（P4 起为侧栏设置导航项，ConfigPage 保留 about 面板接线）',
+  configPage.includes(`activeTab === 'about'`) && appSidebar.includes(`label: '关于'`));
 check('6', '关于块 v-show + 版本/按钮 testid',
   configPage.includes(`v-show="activeTab === 'about'"`) && configPage.includes('data-testid="about-version"')
   && configPage.includes('data-testid="about-check-btn"') && configPage.includes('data-testid="about-install-btn"'));

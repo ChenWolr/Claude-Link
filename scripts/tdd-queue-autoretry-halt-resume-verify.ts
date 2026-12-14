@@ -260,6 +260,9 @@ const origLoad = Module._load;
       getKnownTurnOutcome: () => null,
       isChatSendLocked: () => false,
       hasPendingFirstPrompt: () => false,
+      // P4（2026-12-01 五项增强）：引擎出队谓词新依赖分量。
+      getCurrentQueryInstance: () => null,
+      hasActiveBackgroundTasks: () => false,
     };
   }
   if (/[\\/]attachment-prompt-builder$/.test(req)) return { prepareAttachmentPrompt: async () => ({ attachmentIds: [], additionalDirectories: [] }) };

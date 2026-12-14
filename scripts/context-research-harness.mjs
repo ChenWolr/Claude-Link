@@ -17,20 +17,29 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 const CDP_PORT = 9223;
-const RESEARCH_ROOT = 'D:/software/Cache/claude-link/context-research';
+// R5（2026-11-11 脱敏收尾，对齐 F16/F19/aceadb3 先例）：证据根可经 CLAUDE_LINK_CACHE_ROOT 覆盖；
+// 缺省 = <系统临时目录>/claude-link-cache。与 scripts/context-research-restart.mjs 的 CACHE_ROOT
+// 同源解析——restart persist 写 / 本 harness 按 runId 建目录，落点形状不变（仅落点随缓存根解析）。
+const CACHE_ROOT = process.env.CLAUDE_LINK_CACHE_ROOT ?? path.join(os.tmpdir(), 'claude-link-cache');
+const RESEARCH_ROOT = path.join(CACHE_ROOT, 'claude-link', 'context-research');
 
 const HOME_DIRS = [process.env.USERPROFILE, process.env.HOME, os.homedir()]
   .filter(Boolean).map(String)
   .filter((d, i, a) => a.indexOf(d) === i)
   .sort((a, b) => b.length - a.length);
 
+// 仓库根经 import.meta.url 推导（fix-r3 round-003 C-备-2：去盘符字面，原为盘符绝对路径字面量）；
+// 映射逻辑保持：正/反斜杠两种形态都折成 <REPO_DIR>。
+const REPO_DIR = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
+
 function scrub(text) {
   let out = String(text ?? '');
   for (const home of HOME_DIRS) out = out.split(home).join('<USER_DIR>');
-  out = out.split('D:\\software\\code\\claude-link').join('<REPO_DIR>');
-  out = out.split('D:/software/code/claude-link').join('<REPO_DIR>');
+  out = out.split(REPO_DIR).join('<REPO_DIR>');
+  out = out.split(REPO_DIR.split('\\').join('/')).join('<REPO_DIR>');
   out = out.replace(/sk-[a-zA-Z0-9_-]{16,}/g, '<redacted>');
   out = out.replace(/(ANTHROPIC_(?:API_KEY|AUTH_TOKEN)\s*[=:]\s*)\S+/gi, '$1<redacted>');
   out = out.replace(/(Authorization\s*[:=]\s*)(Bearer\s+)?\S+/gi, '$1<redacted>');
@@ -141,8 +150,7 @@ async function setWorkingDir(ws, dir) {
   await evalExpr(ws, `(document.querySelector('.session-link.active') || document.querySelector('.session-link'))?.click(), true`);
   await waitFor('回到聊天页（工具栏出现）', () => evalOk(ws, `!!document.querySelector('.session-toolbar')`), 15);
   await evalExpr(ws, `(() => {
-    const btns = [...document.querySelectorAll('.session-toolbar .ctl__btn')];
-    const wsBtn = btns.find((b) => (b.textContent || '').includes('▾'));
+    const wsBtn = document.querySelector('[data-testid="workspace-trigger"]');
     if (!wsBtn) throw new Error('工作空间按钮未找到');
     wsBtn.click(); return true;
   })()`);

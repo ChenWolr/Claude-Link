@@ -12,7 +12,7 @@ export default { name: 'ProviderManagerPage' };
 // 左：供应商列表栏（新建按钮 + 条目：名称/域名/模型数）；右：详情框（查看 / 新建表单切换）。
 // 设置页 = 可选项库：无「使用中/默认模型」选用语义（选用在会话内）。
 // 滚动全部发生在面板内部（左栏条目 / 右侧模型区），卡头（查询模型）与表尾（职责说明）常驻。
-import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
+import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue';
 import { useProviderStore } from '../../stores/provider-store';
 import { useInteractionStore } from '../../stores/interaction-store';
 import ProviderEditor from './ProviderEditor.vue';
@@ -27,6 +27,11 @@ const interactionStore = useInteractionStore();
 const selectedId = ref<string | null>(null);
 const creating = ref(false);
 const editing = ref(false);
+
+// P5（ui-v2 round-001）：双卡等高占位的两个内部滚动体——左列表（新建成功滚底、切换保位）
+// 与右模型区（同供应商新增模型滚底、删除/测试保位）。
+const plistItemsRef = ref<HTMLElement | null>(null);
+const mscrollRef = ref<HTMLElement | null>(null);
 
 const providers = computed(() => store.providers);
 const current = computed<ProviderProfileView | null>(
@@ -48,6 +53,21 @@ watch(providers, (list) => {
     selectedId.value = list[0]?.id ?? null;
   }
 }, { immediate: true });
+
+// P5-T15/T16：同供应商内模型数增长（新增模型）→ nextTick 滚底呈现新行；删除（len 减）、
+// 窗口改写（len 不变）、切换供应商（id 变）均不触达 .mscroll scrollTop（保位不误滚）。
+// 首次装载（prev 为空）不滚，避免进页即跳底。
+watch(() => {
+  const p = current.value;
+  return p ? { id: p.id, len: p.models.length } : null;
+}, async (cur, prev) => {
+  // 双守卫：同供应商（切换不滚）+ 长度增长（删除/窗口改写不滚）。
+  const grew = cur !== null && prev !== null && cur.id === prev.id && cur.len > prev.len;
+  if (!grew) return;
+  await nextTick();
+  const el = mscrollRef.value;
+  if (el) el.scrollTop = el.scrollHeight;
+});
 
 // ── 轻量 toast（含撤销动作）─────────────────────────────────────────
 interface ToastItem {
@@ -137,6 +157,12 @@ async function handleEditorSave(payload: { id?: string; name: string; note: stri
     selectedId.value = view.id;
     creating.value = false;
     editing.value = false;
+    // P5-T14：新建供应商成功 → 左列表滚底呈现新项（新项追加在列表末尾）；编辑保存不滚（保位）。
+    if (!payload.id) {
+      await nextTick();
+      const listEl = plistItemsRef.value;
+      if (listEl) listEl.scrollTop = listEl.scrollHeight;
+    }
     pushToast(payload.id ? `供应商「${view.name}」已更新` : `已创建供应商「${view.name}」，点「查询模型」开始添加模型`);
   } catch (error) {
     pushToast(error instanceof Error ? error.message : payload.id ? '更新供应商失败' : '创建供应商失败');
@@ -288,16 +314,18 @@ async function handleModelWindowSet(model: ProviderModel, raw: string): Promise<
 
 <template>
   <div class="pm">
-    <!-- 左：供应商列表栏（r3：加宽为 230px 列表栏；与详情框拼成一个复合面板）-->
+    <!-- 左：供应商列表卡（P5 ui-v2：独立双卡左卡，grid clamp 列定宽；头部固定、仅列表体内滚）-->
     <aside class="plist" aria-label="供应商列表">
       <div class="plist-head">
-        <h2>供应商</h2>
-        <span class="count">{{ providers.length }} 个</span>
+        <div class="plist-meta">
+          <h2>选择供应商</h2>
+          <span class="count">{{ providers.length }} 个</span>
+        </div>
+        <button type="button" :class="['plist-add', { active: creating }]" @click="toggleCreating">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>新建供应商
+        </button>
       </div>
-      <button type="button" :class="['plist-add', { active: creating }]" @click="toggleCreating">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>新建供应商
-      </button>
-      <div class="plist-items">
+      <div ref="plistItemsRef" class="plist-items">
         <button
           v-for="p in providers"
           :key="p.id"
@@ -368,7 +396,7 @@ async function handleModelWindowSet(model: ProviderModel, raw: string): Promise<
             @toast="(msg: string) => pushToast(msg)"
           />
         </div>
-        <div class="mscroll">
+        <div ref="mscrollRef" class="mscroll">
           <ProviderModelList
             :key="current.id"
             :provider-id="current.id"
@@ -378,10 +406,10 @@ async function handleModelWindowSet(model: ProviderModel, raw: string): Promise<
             @set-window="handleModelWindowSet"
           />
         </div>
-        <div class="pool-note">设置页只维护可选的供应商与模型；会话中可自由选用任意供应商 / 模型。</div>
+        <div class="pm-foot">设置页只维护可选的供应商与模型；会话中可自由选用任意供应商 / 模型。</div>
       </div>
 
-      <div v-else class="card">
+      <div v-else class="card pempty">
         <!-- X15（R02-F2）：同左栏——失败态与真空库区分，不再误导「数据为空」。 -->
         <div v-if="store.error" class="empty empty--error">供应商加载失败，请重试</div>
         <div v-else class="empty">还没有供应商。点左侧<b>「新建供应商」</b>开始。</div>
@@ -403,33 +431,38 @@ async function handleModelWindowSet(model: ProviderModel, raw: string): Promise<
 </template>
 
 <style scoped>
-/* 两栏紧挨（gap 0）拼成一个复合面板；宽高由外层 .wb-connection（flex:1 填满舞台）约束。 */
+/* P5（ui-v2）：左右独立双卡 grid（原型 conn-grid）——左卡 clamp 列、右卡 minmax(0,1fr)；
+   flex:1 + height:100% + min-height:0 接住 .wb-connection 的全高弹性链，align-items:stretch
+   让 0~N 个供应商时双卡始终上下等高齐平；全程零写死 px/vh 高度（缩放不溢出）。 */
 .pm {
-  display: flex;
-  gap: 0;
+  display: grid;
+  grid-template-columns: clamp(188px, 26%, 248px) minmax(0, 1fr);
+  gap: clamp(12px, 1.6vw, 16px);
   align-items: stretch;
+  flex: 1;
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
 }
 
-/* 窄容器（workbench < 460px）：供应商列表 + 详情双栏折为上下堆叠，且整体垂直滚动，
-   避免 230px 列表栏把详情列压到不可达、也避免堆叠后详情区 mscroll 被 flex:1 压到 0
-   高度导致「看不到下面内容」。断点 460 保证双栏态下详情区 ≥ 230px（460−230）。
+/* 窄容器（workbench < 460px）：供应商列表卡 + 详情卡折为上下堆叠单列，且整体垂直滚动，
+   避免左卡把详情列压到不可达、也避免堆叠后详情区 mscroll 被 flex:1 压到 0 高度导致
+   「看不到下面内容」。断点 460 保证双栏态下详情区 ≥ 230px（460×0.74−gap≈330）。
    容器查询锚点是父级 .wb-connection（声明 container-type:inline-size，见 ConfigPage），
    不是 .pm 自身——容器查询不能作用于容器自己。 */
 @container (max-width: 460px) {
   .pm {
-    flex-direction: column;
+    grid-template-columns: minmax(0, 1fr);
     overflow-y: auto;
   }
   /* .pm .plist / .pm .pdetail / .pm .card 提高特异性（0,2,0 > 0,1,0），压过源码后文
-     同属性的普通规则，不依赖声明顺序——否则 .plist 的 width:14.375rem 会覆盖 width:100%。 */
+     同属性的普通规则，不依赖声明顺序。堆叠态退回 auto 高度（.pm 内滚接管），卡片恢复
+     独立圆角（上卡圆顶、下卡圆底）。 */
   .pm .plist {
     width: 100%;
+    height: auto;
     flex: none;
-    border-right: 1px solid var(--color-border);
     border-radius: var(--radius-md) var(--radius-md) 0 0;
   }
   .pm .plist-items {
@@ -438,63 +471,77 @@ async function handleModelWindowSet(model: ProviderModel, raw: string): Promise<
     overflow-y: auto;
   }
   .pm .pdetail {
+    height: auto;
     flex: none;
   }
   .pm .card {
+    height: auto;
     flex: none;
-    border-top: 0;
     border-radius: 0 0 var(--radius-md) var(--radius-md);
   }
   .pm .mscroll {
     flex: none;
-    overflow: visible;
+    overflow-y: visible;
   }
 }
 
-/* ── 左侧供应商列表栏 ── */
+/* ── 左侧供应商列表卡（P5：独立双卡左卡，原型 conn-list-card 形态）──
+   height:100% + min-height:0 与 grid stretch 配合：0~3 个供应商不塌缩、超长不撑破视口，
+   头部固定、仅 .plist-items 内部滚动。 */
 .plist {
-  width: 14.375rem;
-  flex: none;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  background: var(--color-panel-soft);
+  /* 原型 conn-list-card 1:1：圆角 12px（--radius-md 卡片档）、底色 --color-panel */
+  border-radius: var(--radius-md);
   border: 1px solid var(--color-border);
-  border-right: 0;
-  border-radius: var(--radius-md) 0 0 var(--radius-md);
+  background: var(--color-panel);
   overflow: hidden;
 }
 
 .plist-head {
-  padding: 0.875rem 1rem 0.5rem;
+  padding: 0.625rem 0.625rem 0.5625rem;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  flex-direction: column;
+  gap: 0.5rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
   flex: none;
 }
 
-.plist-head h2 {
-  margin: 0;
-  font-size: 0.9375rem;
+.plist-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 0.125rem;
 }
 
-.plist-head .count {
+.plist-meta h2 {
+  margin: 0;
+  font-size: 0.71875rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.plist-meta .count {
   font-size: 0.71875rem;
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .plist-add {
-  margin: 0 0.75rem 0.75rem;
-  width: calc(100% - 1.5rem);
+  width: 100%;
+  height: 2.125rem;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.375rem;
-  padding: 0.5rem;
+  padding: 0 0.5rem;
   font-size: 0.8125rem;
   font-weight: 600;
   color: var(--color-accent-strong);
-  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-panel-soft));
   border: 1px dashed color-mix(in srgb, var(--color-accent) 45%, transparent);
   border-radius: var(--radius-sm);
   transition: background var(--duration-fast) var(--ease-out);
@@ -511,14 +558,16 @@ async function handleModelWindowSet(model: ProviderModel, raw: string): Promise<
   background: color-mix(in srgb, var(--color-accent) 16%, transparent);
 }
 
+/* 列表滚动体（P5-T2/T13/T14）：仅此区域内部滚动；ref=plistItemsRef 供新建滚底/切换保位。 */
 .plist-items {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  padding: 0 0.5rem 0.625rem;
-  gap: 0.125rem;
+  padding: 0.5rem 0.5rem 0.625rem;
+  gap: 0.25rem;
 }
 
 /* 设置页滚动容器：供应商列表溢出时常驻低对比度滚动条（同 ConfigPage 行为/外观卡，避免
@@ -537,6 +586,7 @@ async function handleModelWindowSet(model: ProviderModel, raw: string): Promise<
   align-items: center;
   gap: 0.5rem;
   width: 100%;
+  flex-shrink: 0;
   text-align: left;
   border: 0;
   background: transparent;
@@ -588,7 +638,7 @@ async function handleModelWindowSet(model: ProviderModel, raw: string): Promise<
 .pitem .meta .key-broken {
   display: block;
   font-size: 0.6875rem;
-  color: var(--color-danger, #d64545);
+  color: var(--color-danger);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -612,32 +662,38 @@ async function handleModelWindowSet(model: ProviderModel, raw: string): Promise<
 
 /* X15（R02-F2）：加载失败态文案——danger 色与真空库 muted 引导区分（同 key-broken 徽标引用形态）。 */
 .plist-empty--error {
-  color: var(--color-danger, #d64545);
+  color: var(--color-danger);
 }
 
-/* ── 右侧详情框 ── */
+/* ── 右侧详情卡（P5：独立双卡右卡）── */
 .pdetail {
-  flex: 1;
+  height: 100%;
+  min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
 }
 
+/* overflow: visible（原型 conn-detail 同款）：ProviderModelPicker 下拉可溢出卡片不被裁切；
+   顶/底块（.d-head / .pm-foot）显式圆角补齐视觉。 */
 .card {
+  height: 100%;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
   background: var(--color-panel-soft);
   border: 1px solid var(--color-border);
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  border-radius: var(--radius-md);
 }
 
+/* 模型列表滚动体（P5-T3/T15/T16）：仅此区域内部滚动；ref=mscrollRef 供新增滚底。 */
 .mscroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
 }
@@ -684,6 +740,8 @@ async function handleModelWindowSet(model: ProviderModel, raw: string): Promise<
   align-items: flex-start;
   gap: 0.875rem;
   flex: none;
+  /* .card overflow:visible 后顶角显式补圆（原型 conn-dhead 11px 同位）。 */
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
 }
 
 .d-ava {
@@ -768,15 +826,25 @@ async function handleModelWindowSet(model: ProviderModel, raw: string): Promise<
 
 /* X15（R02-F2）：详情空卡失败态（同左栏 plist-empty--error）。 */
 .empty--error {
-  color: var(--color-danger, #d64545);
+  color: var(--color-danger);
 }
 
-.pool-note {
+/* 详情卡底注（P5：pool-note 更名 pm-foot，卡头/表头/底注三段 flex:none 固定）；
+   .card overflow:visible 后底角显式补圆（原型 conn-dfoot 同位）。 */
+.pm-foot {
   padding: 0.625rem 1.25rem 0.875rem;
   border-top: 1px dashed var(--color-border);
   font-size: 0.71875rem;
   color: var(--color-text-muted);
   flex: none;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+
+/* 空态卡（P5-T6）：与双卡等高占位不塌缩、内容垂直居中（原型 conn-empty 同位）。 */
+.pempty {
+  height: 100%;
+  min-height: 0;
+  justify-content: center;
 }
 
 /* ── 按钮 ── */

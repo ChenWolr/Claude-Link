@@ -4,7 +4,7 @@
 // normalizeDirKey 归一去重（Windows 大小写/斜杠不敏感）→ isDefault 置顶 + basename 字典序；
 // 磁盘存在性过滤与会话计数在主进程 modules/project-skills.ts（fs 依赖不进 shared）。
 
-import type { ProjectDirEntry, SkillProjectDirsPayload } from './types/command';
+import type { ProjectDirEntry, ProjectDirSkill, SkillProjectDirsPayload } from './types/command';
 
 /** 归一键：trim + 正斜杠归反斜杠 + 去尾部分隔符 + toLowerCase（大小写/斜杠不敏感去重）。 */
 export function normalizeDirKey(dir: string): string {
@@ -116,11 +116,75 @@ export function attachUserSkillDirNames<T extends { name: string }>(
 }
 
 /**
+ * P2a（2026-11-27 计划 §2.2.5）：Skill 管理页统一条目形态——引擎快照条目（source:'sdk'）与
+ * 磁盘直读兜底条目（source:'user-skill'）的公共结构（管理页卡片只消费 name/dirName/description/
+ * source 四字段；引擎专有字段不进本页视图）。
+ */
+export interface CommandItem {
+  name: string;
+  dirName?: string;
+  description: string;
+  source: 'sdk' | 'user-skill';
+}
+
+/**
+ * P2a（2026-11-27 计划 §2.2.5）：全局用户级 Skill 合并纯函数——引擎快照与 ~/.claude/skills 磁盘
+ * 直读兜底的统一视图。
+ * - engineReady=false（引擎未就绪：探测中/超时失败/CLI 缺失）：磁盘直读直映为可展示条目
+ *   （source:'user-skill'）——设置 → SKILL 秒开可用且开关立即可操作，不掺入引擎条目。
+ * - engineReady=true（快照 ready|empty）：先经 attachUserSkillDirNames 给引擎条目挂 dirName，再以
+ *   (dirName ?? name).toLowerCase() 建去重表——磁盘条目已存在 → 仅用磁盘 description 补齐引擎缺失
+ *   描述（开关键空间以引擎为准）；不存在（新建未被引擎索引）→ 补为 { name, dirName, description,
+ *   source:'user-skill' }。引擎独占条目（~/.claude/commands、插件 user-skill）原样保留。
+ * X-1 底线：isStaleKeyScanReady 仍要求引擎快照 ready|empty（本函数不改其语义）——仅靠磁盘兜底时
+ * 绝不把引擎独有键误标「失效可清理」。
+ * 纯函数：不改入参（attach 深拷贝条目；结果按 name 升序，与既有管理页排序一致）。
+ */
+export function mergeGlobalUserSkills(
+  engineUserSkills: readonly CommandItem[],
+  diskUserSkills: readonly ProjectDirSkill[],
+  userSkillDirNames: Readonly<Record<string, string>>,
+  engineReady: boolean,
+): CommandItem[] {
+  if (!engineReady) {
+    return diskUserSkills
+      .map((d) => ({ name: d.name, dirName: d.dirName, description: d.description, source: 'user-skill' as const }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+  // P3-3（fix-r1 round-001）：映射缺失/超时空槽（fm≠dir 引擎条目 dirName=undefined → 开关键回退
+  // slash 名错位 + 模板 :key="skill.name" 同名碰撞双卡）时，以磁盘直读补齐缺失的 name→dirName
+  //（磁盘枚举与映射同源真值）；已有映射不覆写（补齐仅限缺失）。
+  // R2-P3-5（round-002）：null 原型隔离（Object.create(null)）——fm 名可任意（含 __proto__），
+  // 普通对象上的 `effectiveDirNames['__proto__'] = dirName` 补齐写会命中继承 setter 被静默吞掉
+  // （字符串值赋给 __proto__ 是 no-op），引擎 __proto__ 名条目 dirName 永缺、键空间分裂双卡。
+  const effectiveDirNames: Record<string, string> = Object.assign(Object.create(null), userSkillDirNames);
+  for (const d of diskUserSkills) {
+    if (d.name && d.dirName && !Object.prototype.hasOwnProperty.call(effectiveDirNames, d.name)) {
+      effectiveDirNames[d.name] = d.dirName;
+    }
+  }
+  const attached = attachUserSkillDirNames([...engineUserSkills], effectiveDirNames);
+  const byKey = new Map<string, CommandItem>();
+  for (const it of attached) byKey.set((it.dirName ?? it.name).toLowerCase(), it);
+  for (const d of diskUserSkills) {
+    const key = d.dirName.toLowerCase();
+    const existing = byKey.get(key);
+    if (existing) {
+      if (!existing.description && d.description) existing.description = d.description;
+    } else {
+      byKey.set(key, { name: d.name, dirName: d.dirName, description: d.description, source: 'user-skill' });
+    }
+  }
+  return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
  * C-5/E-7（review 2026-09-18 §3-7 + §7 裸奔点收口）：SKILL_PROJECT_DIRS_GET 装载状态机
  * （shared 纯逻辑，渲染层 ensureProjectDirs 消费；E-7 契约在此做桩 reject 行为测——此前
  * handler 无 try/catch、渲染 catch 吞到无形）。
- * resolve → { ok:true, dirs, userSkillDirNames, userSkillDirNamesTimedOut }（R-1 起透传全局
- * fm 名→目录名映射，缺省 {}；Y-1 起透传用户根枚举超时标记，缺省归一 false）；
+ * resolve → { ok:true, dirs, userSkillDirNames, userSkillDirNamesTimedOut, userSkillsDisk }
+ * （R-1 起透传全局 fm 名→目录名映射，缺省 {}；Y-1 起透传用户根枚举超时标记，缺省归一 false；
+ * P2a 起透传磁盘直读兜底条目，缺失/异常回退 []）；
  * reject（IPC 抛错）→ { ok:false, error }（Error 取 message，非 Error/空 message 归一为固定文案）
  * ——调用方据 ok 分支写 projectDirs/commandStore.userSkillDirNames；超时态（Y-1）不覆盖映射槽、
  * 不置就绪旗标，与「合法空」在载荷层区分。
@@ -133,6 +197,7 @@ export async function loadSkillProjectDirs(
       dirs: ProjectDirEntry[];
       userSkillDirNames: Record<string, string>;
       userSkillDirNamesTimedOut: boolean;
+      userSkillsDisk: ProjectDirSkill[];
     }
   | { ok: false; error: string }
 > {
@@ -144,6 +209,8 @@ export async function loadSkillProjectDirs(
       userSkillDirNames: payload.userSkillDirNames ?? {},
       // Y-1：用户根枚举超时标记透传（缺省归一 false——旧载荷/非超时走常规装载）。
       userSkillDirNamesTimedOut: payload.userSkillDirNamesTimedOut === true,
+      // P2a：磁盘直读兜底条目透传（旧载荷缺失/形状异常回退 []——渲染层兜底视图为空即可）。
+      userSkillsDisk: Array.isArray(payload.userSkillsDisk) ? payload.userSkillsDisk : [],
     };
   } catch (e) {
     return { ok: false, error: e instanceof Error && e.message ? e.message : '项目目录读取失败，请重试' };

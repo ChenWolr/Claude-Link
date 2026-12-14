@@ -18,6 +18,7 @@ import {
 import { lookupProviderModelContextWindow } from '../../shared/model-context-windows';
 import type { ContextUsageSource, ContextUsageFreshness, ContextSamplePhase } from '../../shared/context-usage';
 import { shouldAcceptContextPayload, shouldShowCompactedBanner, hasCompleteCanonicalFields } from '../../shared/context-usage';
+import type { BackgroundTaskOutcome } from '../../shared/task-notification';
 import { computeTurnStartIndex } from '../../shared/turn-boundary';
 import { isAutoSessionName, isMaterializableAutoName, isUpgradableSession, maxAutoSessionNumber } from '../../shared/auto-session-name';import { useConfigStore } from './config-store';
 // SA-3（turn-projection）：preload 镜像类型（type-only，McpSettings.vue 同源先例）——快照/概览
@@ -26,6 +27,7 @@ import type { TurnProjectionSnapshotView, TurnRunningOverviewEntry } from '../..
 import { useClaudePlanStore } from './claude-plan-store';
 import { useCommandStore } from './command-store';
 import { useChatDraftStore } from './chat-draft-store';
+import { useComposerEditStore } from './composer-edit-store';
 import { useProviderStore } from './provider-store';
 
 // C：后台任务（task_*），按 taskId。瞬态：终态卡保留到下一次新用户消息发出（回合边界
@@ -51,6 +53,12 @@ export interface BackgroundTask {
   subagentType?: string;
   outputFile?: string;
   skipTranscript?: boolean;
+  // B1（2026-12-10 后台子任务交互重构）：task_progress 的临时步骤文案（独立于主标题
+  // description，绝不复写主标题——IR2-P1-04）。
+  progressDescription?: string;
+  // B5（2026-12-10，边界 3A）：终态卡归档标记——新回合边界置 true（进「历史任务（N）」折叠抽屉），
+  // 发送失败回滚复位 false。运行中卡恒无此标记（跨回合保留在当前区）。
+  archived?: boolean;
 }
 
 export interface ApiRetryInfo {
@@ -150,11 +158,35 @@ function buildPersistedCanonical(session: Session): CanonicalContextState | null
 // 重新置入（AppSidebar 常驻消费，不可见过滤器变体）。发起新查询即换代，晚到旧结果/旧失败
 // 一律丢弃。
 let searchSessionsRequestId = 0;
+// R2-P2-7：会话切换消息加载的代际计数（模块级）。switchSession 每次发起抓取 reqSeq =
+// ++switchMessagesSeq；回填/收口时 reqSeq === switchMessagesSeq 才生效——A→B→A 或双击同
+// 会话时过期请求不得清 messagesLoading、不得写消息。startTransientSession / deleteSession
+// （删除当前活跃会话）一并递增，使在途 switchSession 的迟到回包整体作废。
+let switchMessagesSeq = 0;
+// R2-P2-1（round-003 复审修复）：会话列表加载的请求代际（模块级，与组件生命周期解耦，
+// 对照 searchSessionsRequestId / switchMessagesSeq 先例）。loadSessions 每次发起取 seq =
+// ++loadSessionsRequestSeq；deleteSession 同样递增使「删除前发起、删除后才返回」的在途列表
+// 整体作废——旧回包不得覆盖 sessions、不得播种 knownSessionIds、更不得清 deletedSessionIds
+//（否则删除代际被解除，随后迟到的 running overview 即可复活驻留/前台 running/任务卡）。
+// 删除后的新鲜列表（或外部重建同 id）取到新 seq，照常解除标记，兼容语义零变化。
+let loadSessionsRequestSeq = 0;
 // A3（D01-F2/D12-F4）：桥接建会话信号的去抖计时器（模块级，非持久状态）。
 let bridgeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 // 「网页访问」P2 4a/P4：SESSIONS_CHANGED 跨端会话同步信号的去抖计时器（独立于 bridgeRefreshTimer
 // ——两信号源可能同时到达，各自 500ms 去抖互不吞并）。
 let sessionsChangedTimer: ReturnType<typeof setTimeout> | null = null;
+
+// D1（八问题批次 2026-11-15）：左右折叠态持久化——推翻 UI13-P4「内存态」决定（00 规范域 D
+// D1 契约 #3：折叠态持久化到 localStorage，刷新/重启/网页刷新后保留）。键常量单一来源；
+// 读点=state factory 初始化（readBool 非 '1' 即 false：缺键/非法值/存储异常一律回落展开态），
+// 写点=toggle action（翻转先行+try/catch 静默——隐私模式 setItem 抛错时状态仍在本会话内存生效）。
+// 展开宽度持久化在 AppLayout（LS_WIDTH：cl.sidebarWidth/cl.taskPanelWidth）。
+const LS_COLLAPSE = { sidebar: 'cl.sidebarCollapsed', overview: 'cl.overviewCollapsed' } as const;
+
+/** 折叠布尔读回：非 '1'（含缺键/非法值/存储异常）一律 false。 */
+function readBool(key: string): boolean {
+  try { return localStorage.getItem(key) === '1'; } catch { return false; }
+}
 
 // 「网页访问」P1-5：web 模式 active 会话恢复（渲染层 sessionStorage 方案，主进程常驻不感知）。
 // web 桥安装时置位 window.__claudeLinkWebBridge（web-bridge.ts createWebApi；该文件仅网页端
@@ -178,6 +210,37 @@ function persistWebActive(sessionId: string | null): void {
   }
 }
 
+// R1-P3-01（round-002 修复）：驻留事件序号表——按会话单调递增的普通模块级对象
+//（不进响应式 state：序号只做时序对账，无渲染消费面；进 state 会引入无谓的依赖追踪）。
+// 只有 `applyBackgroundResidency(..., 'event')`（真实 background_residency_changed 事件）
+// 递增；'hydrate' 路径（概览/快照水合）不递增。三个水合请求点（ChatPage 挂载恢复 /
+// web-bridge runRealignSequence / switchSession）在发起请求前经 residencySeqSnapshot() 取
+// 快照并透传，applyRunningOverview / applyRuntimeSnapshot 水合驻留字段前先比对：当前序号
+// ≠ 请求前快照 ⇒ 请求在途期间已有事件先到（更新），晚到的概览/快照已过期，跳过驻留水合
+//（否则会把事件结果覆盖回旧值——非活动会话此后无快照自愈，呼吸灯残留）。
+const backgroundResidencySeq: Record<string, number> = Object.create(null);
+
+// R1-F-A4-07（round-002）：已删会话代际集——deleteSession 的清键让驻留序号回到缺省 0，
+// 请求前抓到「缺键快照」的迟到概览/快照回填时两端 ?? 0 相等，旧序号门形同虚设。
+// 独立记录本会话内存活期内真实删除过的 id，applyRunningOverview 在水合/置位前拒收；
+// 「从未见过的合法桥接会话」（主刚建、渲染端未 loadSessions）不在集内，兼容路径不动。
+// 与 backgroundResidencySeq 同为模块级（跨 store 实例存续，deleteSession 后不再复活）。
+const deletedSessionIds: Record<string, true> = Object.create(null);
+// FG-R4-2 / P2-1（round-003 复审发现 P2-1）：逐会话删除阶段（模块级，跨 store 实例存续，
+// 与 deletedSessionIds 同寿命）。R2-P2-1 的 loadSessionsRequestSeq 换代只在「删除前发起」的
+// 列表请求上生效；但主进程 SESSION_DELETE 真正删库前主动等待 50ms（ipc-handlers.ts:1246），
+// 同期列表请求可取得**新 seq** 放行，在 :566 清掉删除标记。本表把删除拆成两段：
+//  - 'pending'：deleteSession 已同步登记、删除 IPC 未 settle——loadSessions 不得填回该会话行、
+//    不得播种 knownSessionIds、不得清 deletedSessionIds（否则旧概览复活驻留/前台 running/任务卡）；
+//  - 'committed'：删除 IPC 成功——此后发起（seq 晚于提交代际）且通过代际检验的列表若仍见同 id，
+//    视为外部重建，解除标记（兼容语义保留）；删除前/窗口内发起的旧回包即使迟到也不得确认重建。
+// 删除失败回滚时清除本表（连同 deletedSessionIds 一并回滚，保留原失败语义）。
+type DeletePhase = 'pending' | 'committed';
+const sessionDeletePhase: Record<string, DeletePhase> = Object.create(null);
+// 删除提交/回滚的列表代际水位：以 loadSessionsRequestSeq 为序，记录提交时的最新序号。
+// pending 窗口内发起的列表 seq ≤ 提交序号，其回包不得确认同 id 重建；提交后新发的 seq > 提交序号。
+const sessionDeleteCommittedSeq: Record<string, number> = Object.create(null);
+
 export const useSessionStore = defineStore('session', {
   state: () => ({
     sessions: [] as Session[],
@@ -191,6 +254,12 @@ export const useSessionStore = defineStore('session', {
     // 再点「新会话」回到同一对象（同 id → chat-draft-store 草稿天然找回）。物化成功即清空（B6）。
     transientDraft: null as Session | null,
     messages: [] as Message[],
+    // P2-13：会话历史加载中标记——switchSession 清空 messages 后、getSessionMessages 回包前为 true。
+    // ChatPage 的居中空态判定须叠加 !messagesLoading，否则切入有历史的会话时 IPC 往返窗口内
+    // isCenteredEmpty 瞬翻 true，会话框跳屏中央闪欢迎页再弹回（0.2s 动画可见）。
+    // 生命周期：switchSession 清空前置 true；getSessionMessages 终态（成功/失败/过期早退）在
+    // finally 且仍为当前会话时置 false；startTransientSession 置 false（暂态无历史可拉）。
+    messagesLoading: false as boolean,
     streamingContent: '',
     streamingThinking: '',
     streamingTool: '',
@@ -214,9 +283,18 @@ export const useSessionStore = defineStore('session', {
     // 演进自旧 rightTab 互斥 Tab——保留字段名与 'changes'/'background' 等字面量，仅新增 'all' 默认。
     rightTab: 'all' as 'all' | 'plan' | 'queue' | 'subagent' | 'background' | 'changes',
     // 活动总览折叠态：true=只留 rail 图标轨、隐藏主体内容（rail 底部双箭头按钮切换）。
-    overviewCollapsed: false,
+    // D1（八问题批次）：折叠态持久化（localStorage cl.overviewCollapsed，LS_COLLAPSE 单一来源），
+    // 初始读回；非法值/缺键/存储异常回落展开态。
+    overviewCollapsed: readBool(LS_COLLAPSE.overview),
+    // 左侧栏折叠态（UI13-P4）：true=侧栏收为 48px 图标轨。D1（八问题批次）：推翻「内存态」
+    // 旧决定（00 规范域 D D1 契约 #3），折叠态持久化（localStorage cl.sidebarCollapsed），
+    // 初始读回；展开宽度持久化在 AppLayout（cl.sidebarWidth）。
+    sidebarCollapsed: readBool(LS_COLLAPSE.sidebar),
     // 主流程锚点点击后要定位的子 agent（按 parentAgentId），子Agent 面板据此滚动高亮。
     focusedSubAgentId: null as string | null,
+    // A4（2026-12-05）：BackgroundTaskBar 胶囊点击后要定位的后台任务卡（按 taskId），
+    // TaskQueuePanel「后台任务」Tab 据此滚动高亮（bg-task-${taskId}）。
+    focusedBackgroundTaskId: null as string | null,
     // 力度② turn 边界：当前发送回合在 messages 中的起始索引。MessageList 据此在发送中
     // 隐藏本回合已落库的 text/thinking（与流式块去重）。回合结束不清理：sending=false 时
     // MessageList 短路返回全量分组，本索引不再被消费（隐藏逻辑兜底停用）。实际更新点：
@@ -255,6 +333,25 @@ export const useSessionStore = defineStore('session', {
     // taskId，对齐 subAgentStreamingThinking 形态）：task_notification 终态后保留到本会话
     // 下一次新回合边界；切换会话不清（各会话桶互不可见，修 A/B 面板串扰与跨会话误清）。
     backgroundTasks: {} as Record<string, Record<string, BackgroundTask>>,
+    // B1（2026-12-10 后台子任务交互重构，F-P1-06 / IR2-P2-06）：子 Agent 内部嵌套 L2 终态
+    // 侧通道（sessionId → toolUseId → 终态）。主进程 subagent_child_task_outcome 瞬态事件
+    // 写入（绝不写 backgroundTasks——顶层零污染）；右侧 L1 过程组内 L2 工具行经
+    // mergeBackgroundTaskOutcomes 消费收敛。deleteSession 与 clearAllBackgroundTasks 同步清理。
+    subagentChildTaskOutcomes: {} as Record<string, Record<string, BackgroundTaskOutcome>>,
+    // P5（五项增强 2026-12-01）：后台驻留态（主进程权威，渲染层投影缓存）——
+    // backgroundResidingBySession[sessionId] = 该会话是否处于后台驻留（background_waiting）；
+    // backgroundableToolUseIdsBySession[sessionId] = 可转后台 toolUseId 集（ToolCallBlock
+    // 「转后台」按钮 D-04 门控数据源）。驱动面：background_residency_changed 事件 +
+    // getRuntimeSnapshot 快照恢复（applyRuntimeSnapshot），无偏差还原（TC16 双端一致）。
+    backgroundResidingBySession: {} as Record<string, boolean>,
+    backgroundableToolUseIdsBySession: {} as Record<string, string[]>,
+    // P5：驻留会话的活跃后台任务数（background_residency_changed.activeTaskIds.length 镜像）。
+    backgroundResidencyTaskCounts: {} as Record<string, number>,
+    // P6（五项增强 2026-12-01）：待桥接思考摘要（主进程权威，渲染层按会话分桶镜像）——
+    // thinkingBridgeBySession[sessionId] = InterruptedThinkingBridgeView | undefined（undefined/null=
+    // 无摘要）。驱动面：thinking_bridge_changed 事件（含 bridge=null 清除）+ getRuntimeSnapshot
+    // 快照恢复（applyRuntimeSnapshot）。单槽覆盖语义（连续打断以最新为准，TC14 零多胶囊堆叠）。
+    thinkingBridgeBySession: {} as Record<string, import('../../shared/types/cli').InterruptedThinkingBridgeView | undefined>,
     // C：实时压缩进行中（system:compacting）。compact_result（成功/失败）复位为 false；压缩横幅快照
     // 到达（shouldShowCompactedBanner）时同样复位。compact_boundary 不在此复位，仅落库为过程消息。
     compacting: false as boolean,
@@ -289,6 +386,13 @@ export const useSessionStore = defineStore('session', {
     apiRetryInfo: {} as Record<string, ApiRetryInfo>,
     // 主进程终态消息落库失败时的运行期兜底；新回合、删除会话或显式关闭时清理。
     apiRetryTerminalFallback: {} as Record<string, ApiRetryTerminalFallback>,
+    // F1（2026-11-15 八问题批次）：回合终态脚注（per-session 单槽）——该回合最后内容块之后
+    // 的独立载体数据面（MessageList 列表尾渲染）。use-chat 后台/前台 turn_ended 两分支在
+    // running 守卫之前经 setTurnFootnote 无条件记账（与 noteTurnEndedServer 同门同位，迟到
+    // 终态也入账）；markRunning 新回合边界清槽（契约：同一会话仅最新回合显示，历史回合不堆
+    // 脚注）；deleteSession 随会话清理。重开语义：中断/错误回合 P2-1 不落库（刷新后无内存
+    // 脚注即不显示，诚实不造数），成功回合由 MessageList 回落 DB sessions.last_turn_*。
+    turnFootnote: {} as Record<string, { outcome: 'success' | 'error' | 'interrupted'; durationMs: number; endedAt: number }>,
     // Bug2：per-session 子 agent 实时思考快照（stream_event thinking_delta 按 parentToolUseId 路由）。
     // 外层 key=sessionId，内层 key=parentAgentId → 累积思考文本。子 Agent Tab 据此在思考中显示
     // ThinkingBlock；该子 agent 的 message 到达（完整思考落库）或回合结束时清除，避免与落库重复。
@@ -349,12 +453,35 @@ export const useSessionStore = defineStore('session', {
       if (!state.activeSession) return null;
       return state.apiRetryInfo[state.activeSession.id] ?? null;
     },
-    // 侧栏展示状态：统一解析基础终态（sessionStatus）+ retry 瞬态（apiRetryInfo），
-    // 按固定优先级 completed > network_interrupted > retrying > running > idle。
-    // 侧栏只能通过这个统一入口解析状态，避免模板分别拼基础状态和 retry 瞬态。
+    // 侧栏展示状态：统一解析基础终态（sessionStatus）+ retry 瞬态（apiRetryInfo）+ 后台子 Agent
+    // 驻留运行态（A7：hasBackgroundRunningFor），按固定优先级 completed > network_interrupted >
+    // retrying > running（含后台驻留）> idle。侧栏只能通过这个统一入口解析状态，避免模板分别拼
+    // 基础状态和 retry 瞬态。后台驻留期主回合已结束的会话持续返回 running（呼吸黄灯），直到全部
+    // 后台任务终结且最终收口（applyBackgroundResidency(false)/任务卡终态清理）后转回完成/空闲。
     sessionDisplayStatus(state) {
       return (sessionId: string): SessionDisplayStatus =>
-        resolveSessionDisplayStatus(state.sessionStatus[sessionId], Boolean(state.apiRetryInfo[sessionId]));
+        resolveSessionDisplayStatus(
+          state.sessionStatus[sessionId],
+          Boolean(state.apiRetryInfo[sessionId]),
+          this.hasBackgroundRunningFor(sessionId),
+        );
+    },
+    // A7（2026-12-05）：会话是否有活跃后台子 Agent 运行（侧栏呼吸灯判定源，与 active 解耦——
+    // 任意会话可查）。三源任一为真即判运行：① 主进程权威驻留标记 backgroundResidingBySession；
+    // ② 驻留任务计数 backgroundResidencyTaskCounts > 0（标记缺失但计数在场的防御半）；③ 非终态
+    //（!status）后台任务卡——中途态任务卡跨回合保留，主回合收口后仍代表活跃后台工作。
+    // 严格按会话 id 查表（分桶隔离，严禁 Object.values 跨会话全表扫描假阳）；空 id 恒 false。
+    hasBackgroundRunningFor(state) {
+      return (sessionId: string): boolean => {
+        if (!sessionId) return false;
+        if (state.backgroundResidingBySession[sessionId]) return true;
+        if ((state.backgroundResidencyTaskCounts[sessionId] ?? 0) > 0) return true;
+        const bucket = state.backgroundTasks[sessionId] ?? {};
+        for (const t of Object.values(bucket)) {
+          if (!t.status) return true;
+        }
+        return false;
+      };
     },
     activeApiRetryTerminalFallback(state): ApiRetryTerminalFallback | null {
       if (!state.activeSession) return null;
@@ -374,6 +501,38 @@ export const useSessionStore = defineStore('session', {
     // 与 ProcessGroup 只消费本桶——后台任务卡按会话隔离（修 A/B 会话任务卡串扰）。
     activeBackgroundTasks(state): Record<string, BackgroundTask> {
       return state.backgroundTasks[state.activeSession?.id ?? ''] ?? {};
+    },
+    // B1（2026-12-10）：当前活动会话的嵌套 L2 子 Agent 终态映射（toolUseId → outcome）。
+    activeSubagentChildTaskOutcomes(state): Record<string, BackgroundTaskOutcome> {
+      return state.subagentChildTaskOutcomes[state.activeSession?.id ?? ''] ?? {};
+    },
+    // P5（五项增强 2026-12-01）：当前活动会话的后台运行中指示（TurnTimer 消费）——
+    // 非驻留会话按活跃后台任务卡数（无终态卡）判定；驻留会话恒真（主进程权威 residing）。
+    activeBackgroundTaskCount(state): number {
+      const sid = state.activeSession?.id;
+      if (!sid) return 0;
+      if (state.backgroundResidingBySession[sid]) {
+        return state.backgroundResidencyTaskCounts[sid] ?? 0;
+      }
+      const bucket = state.backgroundTasks[sid] ?? {};
+      return Object.values(bucket).filter((t) => !t.status).length;
+    },
+    // P5：当前活动会话是否后台驻留（TurnTimer/ChatPage 消费）。
+    activeBackgroundResiding(state): boolean {
+      const sid = state.activeSession?.id;
+      return sid ? state.backgroundResidingBySession[sid] === true : false;
+    },
+    // P5（D-04）：toolUseId 是否已收到 task_started 且未终态——ToolCallBlock「转后台」按钮
+    // 渲染门控（未就绪不渲染，严禁无参 backgroundTasks 假阳）。
+    // R1-P2-14（round-001）：仅查询当前活跃会话——Object.values 跨会话全表扫描让 A 会话
+    // 消费 B 会话登记的同值 toolUseId（假阳渲染/误转后台），违背会话隔离原则。
+    isToolUseBackgroundable(state) {
+      return (toolUseId: string): boolean => {
+        if (!toolUseId) return false;
+        const sid = state.activeSession?.id;
+        if (!sid) return false;
+        return (state.backgroundableToolUseIdsBySession[sid] ?? []).includes(toolUseId);
+      };
     },
     // 上下文统计（Task 9）：从 canonicalContext 派生。圆环只读当前窗口可信值；
     // turn usage 仅作参考。无可信当前窗口时 currentUsedTokens/currentPercent 为 null（pending）。
@@ -421,11 +580,36 @@ export const useSessionStore = defineStore('session', {
       this.errorSeq++;
     },
     async loadSessions() {
+      // R2-P2-1：先换代再发 IPC——删除会话会使在途旧请求作废，迟到回包一律早退。
+      const requestSeq = ++loadSessionsRequestSeq;
       try {
-        this.sessions = await window.claudeLink.listSessions();
+        const listed = await window.claudeLink.listSessions();
+        // IPC 往返期间可能已删除会话（deleteSession 换代）：旧回包不得更新列表，
+        // 更不得清删除标记（否则旧概览随即复活已删会话的三类状态）。
+        if (requestSeq !== loadSessionsRequestSeq) return;
+        // FG-R4-2 / P2-1：逐会话删除门。删除 IPC pending 期间的列表回包仍含旧行，
+        // 不得填回列表、不得播种已见集合、更不得清删除标记（否则旧概览复活三类状态）；
+        // 已提交会话仅在「删除完成后发起（seq > 提交水位）」的列表里才接受同 id 重建。
+        const isDeleting = (sid: string): boolean => {
+          const phase = sessionDeletePhase[sid];
+          if (phase === 'pending') return true;
+          if (phase === 'committed') return requestSeq <= (sessionDeleteCommittedSeq[sid] ?? 0);
+          return false;
+        };
+        this.sessions = listed.filter((s) => !isDeleting(s.id));
         // A3：播种已见集合（幽灵守卫收窄的「已见消失」判据数据源）。
-        for (const s of this.sessions) this.knownSessionIds[s.id] = true;
+        for (const s of this.sessions) {
+          if (isDeleting(s.id)) continue;
+          this.knownSessionIds[s.id] = true;
+          // R1-F-A4-07：重新出现的 id（例如外部工具重建同 id 会话）解除删除代际标记，
+          // 合法的桥接/刷新概览不再被旧删除记录误拒（仅限删除提交后的新鲜列表确认）。
+          delete deletedSessionIds[s.id];
+          delete sessionDeletePhase[s.id];
+          delete sessionDeleteCommittedSeq[s.id];
+        }
       } catch (error) {
+        // 晚到的旧失败同理：不清新结果、不误报 error。
+        if (requestSeq !== loadSessionsRequestSeq) return;
         this.fail(error instanceof Error ? error.message : '加载会话失败');
       }
       // hb10-SMG-03：仅在无搜索词时清搜索态——搜索中的自动命名/主题回调触发的 reload
@@ -459,8 +643,17 @@ export const useSessionStore = defineStore('session', {
       sessionsChangedTimer = setTimeout(() => {
         sessionsChangedTimer = null;
         // 命中判定在去抖到期时重查——500ms 窗口内用户可能已自行切走，切走则仅重拉列表。
-        if (kind === 'delete' && this.activeSession?.id === sessionId) {
-          this.startTransientSession();
+        if (kind === 'delete') {
+          // R2-FE-P3-04（round-002，R1-P3-07 双端对称清理对齐）：删除终态清理本地编辑态与
+          // 草稿——clearSession 丢编辑态 + editScopeKey 草稿桶（附件行已随会话级联删除，不调
+          // removeDraftAttachment），discardDraft 丢 sessionId 原草稿桶；500ms 窗口内用户已
+          // 切走（activeSession 已非该 id）同样清理，不命中活动会话也要清（防死会话草稿/编辑
+          // 态常驻泄漏）。幂等：两 action 对无态目标均 no-op。
+          useComposerEditStore().clearSession(sessionId);
+          useChatDraftStore().discardDraft(sessionId);
+          if (this.activeSession?.id === sessionId) {
+            this.startTransientSession();
+          }
         }
         void this.loadSessions();
       }, 500);
@@ -478,6 +671,10 @@ export const useSessionStore = defineStore('session', {
     // materializeActiveTransient 物化为同 id 的 DB 行。狂点新会话只回到同一暂态（单例），
     // 侧栏不出现任何条目；文字/附件草稿按 id 存于 chat-draft-store，天然跨视图/跨会话切换存活。
     startTransientSession() {
+      // R2-P2-7：进入暂态使在途 switchSession 的消息加载整体过期（含单例复用早退路径——
+      // 早退同样即时收敛 loading，兜底在途切换链未及收敛的残余，防居中空态误判）。
+      ++switchMessagesSeq;
+      this.messagesLoading = false;
       if (this.activeSession?.transient) useCommandStore().markTransientSession(this.activeSession.id, useConfigStore().config.skillOverrides);
       if (this.activeSession?.transient) return; // 单例：当前已在暂态则原地复用（草稿与选择全保留）
       // 离开的是持久会话：先保存流式快照（与 switchSession 同构），否则下面的瞬态清空会让
@@ -540,6 +737,9 @@ export const useSessionStore = defineStore('session', {
       this.streamingThinking = '';
       this.streamingTool = '';
       this.error = null;
+      // P2-13：暂态无历史可拉、不走 getSessionMessages，直接收敛 loading（兜底上一持久会话
+      // 加载链未及收敛的残余，防居中空态误判）。
+      this.messagesLoading = false;
       this.messages = [];
       this.turnStartIndex = 0;
       this.compactedJustNow = false;
@@ -588,10 +788,14 @@ export const useSessionStore = defineStore('session', {
           permissionMode: transient.permissionMode ?? undefined,
           thinkingLevel: transient.thinkingLevel ?? undefined,
           bindTransientAttachmentIds: draftIds,
+          // P3（2026-12-01）：暂态物化标记——主进程据此登记 newlyMaterializedTransientSessions，
+          // 首次 CHAT_SEND 成功受理后消费该登记更新全局「最近使用」默认模型（唯一写入点）。
+          fromTransient: true,
         });
         this.sessions.unshift(session);
         // A3：物化入库播种已见集合（新 id 即刻成为守卫判据的已知会话）。
         this.knownSessionIds[session.id] = true;
+        delete deletedSessionIds[session.id];
         // 物化成功：单例暂态退场（下次「新会话」= 全新空白暂态，B6）。
         this.transientDraft = null;
         // 「网页访问」P1-5：物化成功且仍在本会话 → 补记持久 id（暂态期 key 已清，此处转为
@@ -612,6 +816,9 @@ export const useSessionStore = defineStore('session', {
       }
     },
     async switchSession(session: Session) {
+      // R2-P2-7：抓取本次切换的消息加载代际——await 期间又发起新切换/暂态/删除活跃会话都会
+      // 递增 switchMessagesSeq，本请求的回填与收口随即整体过期（不得写消息、不得清 loading）。
+      const reqSeq = ++switchMessagesSeq;
       // 问题 1：切换会话不再清空一切。保存当前会话的流式快照，恢复目标会话的快照。
       // sending 不再无条件 false，而是根据目标会话是否在 runningSessions 中决定。
       const oldId = this.activeSession?.id;
@@ -646,6 +853,9 @@ export const useSessionStore = defineStore('session', {
       // sending 现在是 getter（从 runningSessions 派生），无需手动设。
       // switchSession 恢复流式快照 + 从 DB 重载 messages 即可。
       this.error = null;
+      // P2-13：先置加载态再清 messages——清空到 getSessionMessages 回包之间的 IPC 窗口内，
+      // 居中空态判定（ChatPage isCenteredEmpty）须看到 loading 而非「空会话」，防闪欢迎页。
+      this.messagesLoading = true;
       this.messages = [];
       this.turnStartIndex = 0;
       // 问题 4：切换会话时复位自动压缩横幅标记，避免会话 A 的横幅串扰到会话 B。
@@ -670,6 +880,9 @@ export const useSessionStore = defineStore('session', {
         // P2-17：并发竞态守卫（对照 materializeActiveTransient 既有先例）——getSessionMessages
         // 的 IPC 往返期间用户可能已切到别的会话，慢响应不得覆盖新会话的 messages/turnStartIndex。
         if (this.activeSession?.id !== session.id) return;
+        // R2-P2-7：代际守卫——双击同会话（A→A）时本请求已被新请求作废，过期回包不得写消息
+        //（旧守卫只拦「切到别的会话」，拦不住同会话的新一代请求）。
+        if (reqSeq !== switchMessagesSeq) return;
         this.messages = loaded;
         // 运行中会话切回时，不能把 turnStartIndex 固定成 0；否则 MessageList 会把全量历史
         // 都当成本回合流式重复内容隐藏，造成「主过程/思考消失但计时还在跳」。
@@ -679,15 +892,32 @@ export const useSessionStore = defineStore('session', {
         }
       } catch {
         // session may have no messages yet
+      } finally {
+        // P2-13：加载终态（成功/失败/竞态早退 return 都会经过 finally）收敛 loading；
+        // 仅仍为当前会话才清——await 期间已切走时由新会话自己的 switchSession 接管，
+        // 旧会话迟到回包不得误清新会话的 loading 态。
+        // R2-P2-7：再叠加代际守卫——双击同会话/A→B→A 时过期请求不得清新请求在途的 loading
+        //（新请求自持 loading=true，由其自身 finally 收敛；过期请求跳过即无副作用）。
+        if (this.activeSession?.id === session.id && reqSeq === switchMessagesSeq) this.messagesLoading = false;
       }
-      // P1-G2（网页运行态同步）：切到运行中会话时拉投影细快照——恢复已流出内容/瞬态/权威计时。
-      // 桌面不关窗时靠事件流累积本就无需；网页重开/断线重连后点进 running 会话全靠这里。
-      // applyRuntimeSnapshot 终态快照内部自拒（endedAt 前置 return），markRunning 幂等分支刷新
-      // 权威 startedAt + serverNow；再次竞态守卫防 IPC 往返期间用户又切走。
-      if (this.runningSessions.includes(session.id)) {
+      // P1-G2（网页运行态同步）：切到会话时拉投影细快照——恢复已流出内容/瞬态/权威计时。
+      // 桌面不关窗时靠事件流累积本就无需；网页重开/断线重连后点进会话全靠这里。
+      // R1-P1-05（round-001 B4 批）：不再限制「命中 runningSessions」——空闲但带附着态
+      //（待桥接胶囊/驻留/后台任务卡）的会话同样拉取（getRunningOverview 跳过 endedAt 非空
+      // 投影，旧门控使 60s 内外切回必丢胶囊与驻留）。快照 null（主进程无投影/附着态）时清理
+      // 本地过期镜像；applyRuntimeSnapshot 内部按 isForegroundLive 门控运行置位（终态/合成
+      // 快照不再误 markRunning）。竞态守卫防 IPC 往返期间用户又切走。
+      if (!session.transient) {
         try {
+          // R1-P3-01（round-002 修复）：请求前取驻留事件序号快照并透传——IPC 往返期间若
+          // background_residency_changed 事件先到，迟到的快照不再把事件结果覆盖回旧值。
+          const residencySeq = this.residencySeqSnapshot();
           const snap = await window.claudeLink.getRuntimeSnapshot(session.id);
-          if (snap && this.activeSession?.id === session.id) this.applyRuntimeSnapshot(snap);
+          if (snap) {
+            if (this.activeSession?.id === session.id) this.applyRuntimeSnapshot(snap, residencySeq);
+          } else {
+            this.clearProjectionMirrors(session.id, residencySeq);
+          }
         } catch {
           // 投影恢复失败不致命：黄灯/计时由 overview 路径兜底
         }
@@ -722,6 +952,10 @@ export const useSessionStore = defineStore('session', {
       }
     },
     async deleteSession(id: string) {
+      // R2-P2-1：删除即刻使在途 loadSessions 作废——删除前发起的列表回包若迟到，
+      // 仍含该 id 会清掉刚登记的删除标记，随后旧概览复活驻留/前台 running/任务卡。
+      // 换代在同步段完成（先于任何 await），保证 await 期间释放的旧回包一律早退。
+      ++loadSessionsRequestSeq;
       // 乐观更新：先从 UI 移除（列表/搜索态/activeSession/执行状态），让会话瞬间从侧栏消失，
       // 避免「confirm 弹窗已消失但列表刷新滞后」致用户反复点删除触发新 confirm。IPC 失败时回滚。
       const prevSessions = this.sessions;
@@ -733,6 +967,11 @@ export const useSessionStore = defineStore('session', {
         this.searchResults = this.searchResults.filter((s) => s.id !== id);
       }
       if (this.activeSession?.id === id) {
+        // R2-P2-7：删除当前活跃会话——在途 switchSession（含本会话）的消息加载整体过期，
+        // 并即时收敛 loading（乐观置空后不等迟到回包）；失败回滚恢复 activeSession 的路径
+        // 同样不卡死加载态（在途请求已全部作废，回滚无人再置 true）。
+        ++switchMessagesSeq;
+        this.messagesLoading = false;
         this.activeSession = null;
         this.messages = [];
       }
@@ -763,6 +1002,8 @@ export const useSessionStore = defineStore('session', {
       delete this.turnGeneration[id];
       // B1：最近回合元数据随会话删除一并清理（DB 行由级联删除处理）。
       delete this.lastTurnMeta[id];
+      // F1：回合终态脚注随会话删除一并清理（防内存泄漏；已删会话不会再收 turn_ended 记账）。
+      delete this.turnFootnote[id];
       // review-v3 High-2：已删会话的 context 代际记录一并清理（防内存泄漏；会话已删，
       // 主进程不会再发该会话的 CONTEXT_UPDATE，无需保留 known generation 拒收旧值）。
       delete this.contextQueryGenerations[id];
@@ -770,6 +1011,26 @@ export const useSessionStore = defineStore('session', {
       // P5（2026-10-22）：backgroundTasks 按会话分桶——只删本会话桶（其他会话的任务卡保留）。
       this.toolProgress = {};
       delete this.backgroundTasks[id];
+      // B1：嵌套 L2 终态侧通道随会话删除清口（防跨会话串扰/内存泄漏）。
+      delete this.subagentChildTaskOutcomes[id];
+      // P5：驻留态随会话删除清理（防内存泄漏 + 幽灵「后台运行中」指示）。
+      delete this.backgroundResidingBySession[id];
+      delete this.backgroundableToolUseIdsBySession[id];
+      delete this.backgroundResidencyTaskCounts[id];
+      // IR1-P3-04（round-001 修复）：驻留序号表为模块级（跨 store 实例存续），随会话删除
+      // 一并清键——防内存泄漏，且防同一 id 复用的新会话被旧序号水合对账误拒。
+      delete backgroundResidencySeq[id];
+      // R1-F-A4-07（round-002）：登记已删代际——清键后缺省序号 0 会与请求前缺键快照
+      // 重新相等，故需独立的删除代际拒收在途概览（含前台运行态与后台驻留两路写入）。
+      deletedSessionIds[id] = true;
+      // FG-R4-2 / P2-1：登记删除阶段为 pending，并记录当前列表代际水位。pending 期间
+      // （含删除 IPC 主动等待 50ms 窗口）的列表回包不得复活该会话行/清标记；提交后
+      // seq 大于本水位的列表才可能确认同 id 重建。
+      sessionDeletePhase[id] = 'pending';
+      sessionDeleteCommittedSeq[id] = loadSessionsRequestSeq;
+      // P6：待桥接思考摘要随会话删除清理（TC13 场景A 渲染层镜像同收口——主进程
+      // markSessionDeleted 已清权威 Map，本地镜像删除防幽灵胶囊复活）。
+      delete this.thinkingBridgeBySession[id];
       this.compacting = false;
       this.thinkingTokens = null;
       // 清理 Claude 计划状态（独立于手动排队 tasks 表）。
@@ -778,10 +1039,18 @@ export const useSessionStore = defineStore('session', {
       planStore.clearSession(id);
       try {
         await window.claudeLink.deleteSession(id);
+        // FG-R4-2 / P2-1：删除 IPC 成功（committed）——提升到已提交阶段，水位取当前
+        // 列表代际：早于此刻发起（含 pending 窗口内迟到）的列表回包 seq ≤ 水位，不得
+        // 确认同 id 重建；仅删除完成后发起、seq 大于水位的列表才可确认重建。
+        sessionDeletePhase[id] = 'committed';
+        sessionDeleteCommittedSeq[id] = loadSessionsRequestSeq;
         // B11（D01-F6）：删除终态同步清草稿——文字草稿与附件摘要登记（暂态附件内存态）随会话
         // 一并连 key 移除。暂态会话物化沿用同一 id（createSession 的 id 参数），暂态 id/会话 id
         // 两种键形态同 key 一次覆盖；仅在成功路径调用，失败（catch 回滚）不动草稿。
         useChatDraftStore().discardDraft(id);
+        // R1-P3-07（round-001 B5 批）：删除终态同步清编辑态与 editScopeKey 草稿桶（防已删会话
+        // 幽灵编辑条复活 / editScopeKey 滞留内存）——仅成功路径调用，失败回滚不动编辑态。
+        useComposerEditStore().clearSession(id);
       } catch (error) {
         // IPC 失败回滚——只恢复静态、仍然真实的状态：列表/搜索/活动会话与其消息、
         // plan、completed/network_interrupted 终态（及常红对应 fallback）。
@@ -799,6 +1068,11 @@ export const useSessionStore = defineStore('session', {
         if (prevSessionStatus === 'network_interrupted' && prevFallback !== undefined) {
           this.apiRetryTerminalFallback[id] = prevFallback;
         }
+        // FG-R4-2 / P2-1：删除失败按原语义回滚——撤销删除标记与阶段/水位登记，
+        // 否则回滚后的列表刷新仍被永久拒收、迟到概览无法解除（幽灵拒收回归）。
+        delete deletedSessionIds[id];
+        delete sessionDeletePhase[id];
+        delete sessionDeleteCommittedSeq[id];
         // F11: 恢复 plan store 状态（clearSession 已删除）
         if (prevPlan) {
           planStore.planBySession[id] = prevPlan;
@@ -842,62 +1116,86 @@ export const useSessionStore = defineStore('session', {
     // =供应商模型选择器 setActiveSessionProviderModel；preload 的 updateModelOverride 方法同步移除）。
     // 会话级供应商×模型选用（doc2 §4.4）：一次写两个 override + 主进程更新全局「最近使用」记忆。
     // 切换保留会话历史，从下一条消息起生效（每条消息 = 全新 query + resume，天然成立）。
-    async setActiveSessionProviderModel(providerId: string, modelId: string) {
+    // R1-P1-12（round-001 B5 批）：参数放宽 string | null——P7 编辑态失效降级写回「跟随全局默认
+    //（null）」复用同一通道（updateSession IPC 本就接受 null override）。
+    async setActiveSessionProviderModel(providerId: string | null, modelId: string | null) {
       if (!this.activeSession) return;
+      // P3（2026-12-01）P3-TC14：入口捕获稳定 sessionId——await 往返期间用户可能切走，
+      // 异步回包不得把界面弹回旧会话（activeSession 赋值带 id 守卫）。
+      const sessionId = this.activeSession.id;
       // 暂态会话：尚未落库，先写内存；物化时随 SessionCreateSpec 一并落库（原位变更保单例引用）。
+      // P3：暂态期反复切换纯内存态（P3-TC06），全局默认只随物化后首次成功发送更新。
       if (this.activeSession.transient) {
         this.activeSession.providerOverride = providerId;
         this.activeSession.modelOverride = modelId;
         return;
       }
       try {
-        const updated = await window.claudeLink.updateSession(this.activeSession.id, {
+        const updated = await window.claudeLink.updateSession(sessionId, {
           providerOverride: providerId,
           modelOverride: modelId,
         });
         if (updated) {
-          this.activeSession = updated;
+          // P3-TC14 竞态守卫：仅仍处发起时的会话才替换 activeSession。
+          if (this.activeSession?.id === sessionId) this.activeSession = updated;
           this.sessions = this.sessions.map((session) => (session.id === updated.id ? updated : session));
           // hb10-SMG-03/V02 + hb13-v 批C 修正（F7）：原 patch {name} 对模型选用恒 no-op
           //（updateSession 写的是 override，name 不变）——改 patch 全量 updated 对象，
           // 搜索视图的 override 字段一并同步（显示一致性；选择器/spawn 原本读 activeSession/DB 不受影响）。
+          // P3-TC14：无条件同步（列表与搜索视图不随竞态守卫跳过）。
           this.patchSessionInLists(updated.id, updated);
         }
       } catch (error) {
         this.fail(error instanceof Error ? error.message : '更新会话模型失败');
       }
-      // hb10 P2-3：写入侧同步——主进程已 recordLastUsed，重拉快照刷新触发器显示态。
+      // hb10 P2-3：写入侧同步——重拉快照刷新触发器显示态（P3 起 SESSION_UPDATE 不再写
+      // 全局 lastUsed，本重拉仅同步供应商库快照，幂等无害）。
       void useProviderStore().ensureReload();
     },
     // 会话级工作空间：写入 session.workingDir，spawn 时生效；同时记入最近历史便于复用。
+    // R2-P3-3：addRecentWorkspace 直调仅 setActiveSessionWorkingDir 两互斥分支各 1 处
+    //（顶栏选目录链路唯一入口；ConfigPage.vue Skill 项目目录为独立功能入口，不属选目录链路），
+    // 暂态分支 return 互斥 → 每次选目录恰发 1 次 WORKSPACE_ADD_RECENT；持久分支留痕先于
+    // updateSession 落盘（工作区白名单先有据可查）。原顶栏直调 + store 兜底的双广播形态废弃，
+    // 勿回潮。
     async setActiveSessionWorkingDir(dir: string | null) {
-      if (!this.activeSession) return;
-      // 暂态会话：先写内存（原位变更保单例引用），物化时随 SessionCreateSpec 一并落库；目录照记历史。
-      if (this.activeSession.transient) {
-        this.activeSession.workingDir = dir;
-        // hb12-SMG-02：历史记录失败只影响历史，不影响工作目录切换本身。
+      // hb10-PERM-02 同款入口捕获：await 期间用户可能切走——目录写入仍落回发起时的目标会话
+      //（暂态原位写 workingDir；持久按 target.id 走既有更新通道落库）。
+      const target = this.activeSession;
+      if (!target) return;
+      // 暂态会话：先同步原位写 workingDir（原位变更保单例引用），再留痕——R4-F2 方案 A：
+      // 同步写先于留痕 await，物化读 SessionCreateSpec 时任何时刻都读到新值，暂态选目录 ×
+      // 首条消息物化的交错窗口消除（旧「留痕前置 + find 兜底」形态废弃勿回潮：生产回包序下
+      // WORKSPACE_ADD_RECENT 零 await 确定性先回、物化行在 createSession 回包后才入列，兜底
+      // find 恒 miss、workingDir 落空竞态原样保留，见 .plan-loop round-003 fix-R4-F2 报告）。
+      if (target.transient) {
+        target.workingDir = dir;
+        // hb12-SMG-02：历史记录失败只影响历史，不影响工作目录切换本身（null 清除不留痕）。
         if (dir) {
           try {
             this.recentWorkspaces = await window.claudeLink.addRecentWorkspace(dir);
           } catch {
-            /* 历史失败静默 */
+            /* hb12-SMG-02：历史失败静默 */
           }
         }
         return;
       }
-      try {
-        const updated = await window.claudeLink.updateSession(this.activeSession.id, { workingDir: dir });
-        if (updated) {
-          this.activeSession = updated;
-          this.sessions = this.sessions.map((session) => (session.id === updated.id ? updated : session));
+      // hb12-SMG-02：历史记录失败只影响历史，不影响工作目录切换本身（null 清除不留痕）；
+      // R2-P3-3：持久分支留痕先于 updateSession 落盘。
+      if (dir) {
+        try {
+          this.recentWorkspaces = await window.claudeLink.addRecentWorkspace(dir);
+        } catch {
+          /* hb12-SMG-02：历史失败静默 */
         }
-        // hb12-SMG-02：历史记录独立 try/catch（失败只影响历史）。
-        if (dir) {
-          try {
-            this.recentWorkspaces = await window.claudeLink.addRecentWorkspace(dir);
-          } catch {
-            /* 历史失败静默 */
-          }
+      }
+      try {
+        const updated = await window.claudeLink.updateSession(target.id, { workingDir: dir });
+        if (updated) {
+          // await 期间已切走：列表同步无条件，activeSession 仅仍处本会话时才替换
+          //（不得把本会话的 updated 对象盖到已切走的会话上）。
+          if (this.activeSession?.id === target.id) this.activeSession = updated;
+          this.sessions = this.sessions.map((session) => (session.id === updated.id ? updated : session));
         }
       } catch (error) {
         this.fail(error instanceof Error ? error.message : '更新工作空间失败');
@@ -919,8 +1217,11 @@ export const useSessionStore = defineStore('session', {
       try {
         const updated = await window.claudeLink.updateSession(sessionId, { permissionMode: mode });
         if (updated) {
-          this.activeSession = updated;
+          // P3（2026-12-01）P3-TC14 竞态守卫：仅仍处发起时的会话才替换 activeSession。
+          if (this.activeSession?.id === sessionId) this.activeSession = updated;
           this.sessions = this.sessions.map((session) => (session.id === updated.id ? updated : session));
+          // P3-TC14：无条件同步列表与搜索视图（不随竞态守卫跳过）。
+          this.patchSessionInLists(updated.id, updated);
         }
         // 批次二 #3：运行中回合经 streaming 控制请求即时生效；无运行回合（返回 false）自然
         // 回落「下一条消息生效」——新 query 读上面已落库的 session.permissionMode。
@@ -941,15 +1242,21 @@ export const useSessionStore = defineStore('session', {
     // 与 setActiveSessionPermissionMode 同构（通用 updateSession 通道）。
     async setActiveSessionThinkingLevel(level: ThinkingLevel | null) {
       if (!this.activeSession) return;
+      // P3（2026-12-01）P3-TC14：入口捕获稳定 sessionId——await 往返期间用户可能切走，
+      // 异步回包不得把界面弹回旧会话。
+      const sessionId = this.activeSession.id;
       if (this.activeSession.transient) {
         this.activeSession.thinkingLevel = level;
         return;
       }
       try {
-        const updated = await window.claudeLink.updateSession(this.activeSession.id, { thinkingLevel: level });
+        const updated = await window.claudeLink.updateSession(sessionId, { thinkingLevel: level });
         if (updated) {
-          this.activeSession = updated;
+          // P3-TC14 竞态守卫：仅仍处发起时的会话才替换 activeSession。
+          if (this.activeSession?.id === sessionId) this.activeSession = updated;
           this.sessions = this.sessions.map((session) => (session.id === updated.id ? updated : session));
+          // P3-TC14：无条件同步列表与搜索视图（不随竞态守卫跳过）。
+          this.patchSessionInLists(updated.id, updated);
         }
       } catch (error) {
         this.fail(error instanceof Error ? error.message : '更新思考强度失败');
@@ -1157,6 +1464,9 @@ export const useSessionStore = defineStore('session', {
         // 「已 running + 传入 startedAt 幂等覆盖」（turn_started 校正 / 快照恢复）不递增，否则
         // abort finally 的代际守卫错位、新回合被误判为「旧中断迟到」而卡 running。
         this.turnGeneration[sessionId] = (this.turnGeneration[sessionId] ?? 0) + 1;
+        // F1（2026-11-15 八问题批次）：新回合起步=上一回合终态脚注退场（契约：同一会话仅最新
+        // 回合显示脚注，历史回合不重复堆脚注）。
+        delete this.turnFootnote[sessionId];
       } else if (typeof startedAt === 'number' && Number.isFinite(startedAt)) {
         // 已在 runningSessions（重复 turn_started / 快照恢复 / 本端乐观置位后校正）：
         // 仍无条件覆盖权威起点（幂等）；同回合同代，generation 不递增（R7，见上分支注）。
@@ -1175,12 +1485,102 @@ export const useSessionStore = defineStore('session', {
     // 快照）→ 保留本地；相等保守保留本地。长度比较即可，不引入 seq。
     // 累加器落位以既有切会话恢复机制的形态为准：active 会话灌前台流式态（streamingContent/
     // streamingThinking/streamingTool），后台会话灌后台快照态（sessionStreams），不新建平行状态。
-    applyRuntimeSnapshot(snap: TurnProjectionSnapshotView) {
-      // 终态快照（60s 保留期内可查到 endedAt 非空）不做运行置位——置位会点亮无收口方的黄灯；
-      // 已结束回合的展示由 DB 重载路径接管。
-      if (snap.endedAt != null) return;
+    applyRuntimeSnapshot(snap: TurnProjectionSnapshotView, seqSnapshot?: Record<string, number>) {
       const sid = snap.sessionId;
       const isActive = this.activeSession?.id === sid;
+      // R1-F-A4-06（round-002）：同一套序号对账同时管驻留三态与后台任务卡水合——
+      // 请求在途期间 background_residency_changed 事件先到（序号 ≠ 请求前快照）时，
+      // 该快照对驻留与任务卡均已过期。此前序号门只包驻留三态，卡片在门之前无条件
+      // 水合，撤回后的旧快照携非终态卡复活 → hasBackgroundRunningFor 重新为 true。
+      // 无 seqSnapshot（旧客户端/冷加载）恒为 false，水合路径与修复前一致。
+      const seqMismatch = seqSnapshot != null
+        && (backgroundResidencySeq[sid] ?? 0) !== (seqSnapshot[sid] ?? 0);
+      // ── ① 总是水合段（R1-P1-05，round-001 B4 批：置于 endedAt/generation 判定之前）──
+      // 终态保留窗内快照 / !p 附着态合成快照（endedAt=Date.now、generation=-1）同样还原附着
+      // 三态（任务卡/驻留/胶囊）；此前整段被 `if (snap.endedAt != null) return;` 早退吞掉——
+      // 60s 内刷新丢胶囊/驻留、60s 后合成快照误 markRunning（僵尸黄灯）与任务数归 0 三缺陷同根。
+      // 后台任务置位：startedAtServer 是主进程时钟，按本快照偏移换算为客户端等价时刻
+      //（TaskQueuePanel 计时用 now - startedAt 客户端口径）。本地已有卡（事件建立的，信息更全）
+      // 只补缺的 startedAt，不整卡覆盖。P5（2026-10-22）：按快照会话 id 落本会话桶（调用面为
+      // active 会话——ChatPage 挂载恢复 / web-bridge realign / switchSession，按 snap.sessionId 落桶等价）。
+      const snapOffset = snap.serverNow - Date.now();
+      // R1-F-A4-06：序号失配时跳过任务卡回填（撤回/事件换代后的旧快照不得复活活跃卡）。
+      if (!seqMismatch) for (const [taskId, task] of Object.entries(snap.backgroundTasks)) {
+        const startedClient = task.startedAtServer - snapOffset;
+        const taskBucket = (this.backgroundTasks[sid] ??= {});
+        const existing = taskBucket[taskId];
+        if (existing) {
+          if (existing.startedAt == null) existing.startedAt = startedClient;
+        } else {
+          taskBucket[taskId] = { taskId, startedAt: startedClient };
+        }
+        // P8：快照水合回填可选元数据与终态 status（防刷新后把已停止任务误还原为运行中卡，
+        // 并保子 Agent toolUseId 反查链在刷新后不断裂）。
+        const hydrated = taskBucket[taskId];
+        if (task.toolUseId != null) hydrated.toolUseId = task.toolUseId;
+        // B6（IR2-P3-06）：终态 4+1 字段完整水合。description 沿用 B1 标题保真规则——
+        // 快照空串（或仅有 progress 文案）绝不覆写本地已有的非空主标题；本地无标题时才用快照值。
+        const snapDesc = task.description?.trim();
+        if (snapDesc && !hydrated.description?.trim()) hydrated.description = snapDesc;
+        if (task.taskType != null) hydrated.taskType = task.taskType;
+        if (task.subagentType != null) hydrated.subagentType = task.subagentType;
+        if (task.status != null) hydrated.status = task.status;
+        // B6：progressDescription（临时步骤文案）与 startedAt 同钟域折算的 finishedAt。
+        // finishedAt = max(已水合 startedAt, task.finishedAt - snapOffset)——客户端与服务端
+        // 时钟偏移全额消除，且对负数耗时钳到 startedAt（防 1970 起算/负耗时）。
+        const progressDesc = task.progressDescription?.trim();
+        if (progressDesc) hydrated.progressDescription = progressDesc;
+        if (task.finishedAt != null) {
+          const startedClient = hydrated.startedAt ?? (task.startedAtServer - snapOffset);
+          hydrated.finishedAt = Math.max(startedClient, task.finishedAt - snapOffset);
+        }
+        // B6：usage / summary 主进程权威回填（快照在场即用，缺省保守保留本地）。
+        if (task.usage) hydrated.usage = { ...task.usage };
+        if (task.summary !== undefined) hydrated.summary = task.summary;
+        // B6（B6-06）：outputFile trim + 空白串归一化——空白串不落卡，杜绝渲染无效「查看输出」按钮。
+        const outFile = typeof task.outputFile === 'string' ? task.outputFile.trim() : '';
+        if (outFile) hydrated.outputFile = outFile;
+      }
+      // P5（五项增强 2026-12-01）+ R1-P1-05：驻留三态随快照还原（TC16 双端一致）。活跃任务
+      // id 集以快照新字段 backgroundActiveTaskIds 为首源，缺省（旧主进程未带字段）从非终态
+      // backgroundTasks 派生——此前恒传空 []，驻留任务数归 0（TurnTimer 后台指示消失）。
+      const snapActiveTaskIds = snap.backgroundActiveTaskIds
+        ?? Object.entries(snap.backgroundTasks ?? {}).filter(([, t]) => !t.status).map(([id]) => id);
+      // R2-FE-P2-02②（round-002）：重连/恢复对账——本地非终态（!status）任务卡若既不在快照
+      // backgroundTasks、也不在活跃 id 集（snapActiveTaskIds），即主进程权威态已不存在的过期
+      // 镜像（重连竞态残留僵尸卡），删除（桶空删桶）；快照在场的卡与活跃 id 集零触碰（防误删
+      // 运行中任务卡 / P4 误入队——活跃 id 可能先于完整卡存在，保守保留）。
+      const snapTaskIdSet = new Set(Object.keys(snap.backgroundTasks ?? {}));
+      for (const id of snapActiveTaskIds) snapTaskIdSet.add(id);
+      const localBucket = this.backgroundTasks[sid];
+      // R1-F-A4-06：序号失配时整段旧快照对账一并跳过——否则撤回后新事件建立的活动卡
+      // 会被旧 id 集误删；无失配时照旧清理僵尸卡（R2-FE-P2-02② 语义零变化）。
+      if (localBucket && !seqMismatch) {
+        for (const [taskId, t] of Object.entries(localBucket)) {
+          if (!t.status && !snapTaskIdSet.has(taskId)) delete localBucket[taskId];
+        }
+        if (Object.keys(localBucket).length === 0) delete this.backgroundTasks[sid];
+      }
+      // R1-P3-01（round-002 修复）+ R1-F-A4-06：带 seqSnapshot 时做时序对账——请求在途
+      // 期间若 background_residency_changed 事件已先到（会话序号 ≠ 请求前快照），该快照
+      // 对驻留态与任务卡均已过期，两段水合同时跳过。
+      if (!seqMismatch) {
+        this.applyBackgroundResidency(sid, snap.backgroundResiding === true, snapActiveTaskIds, snap.backgroundableToolUseIds ?? [], 'hydrate');
+      }
+      // P6：待桥接思考摘要随快照还原（胶囊刷新/切回恢复面——快照是查询时刻权威值；null=
+      // 主进程已清除，本地残留镜像一并清掉）。
+      this.setThinkingBridge(sid, snap.interruptedThinkingBridge ?? null);
+      // ── ② 仅真前台运行段（R1-P1-05：isForegroundLive 门控）──
+      // endedAt 非空（终态保留窗/附着态合成快照）或 generation<0（!p 合成）/ startedAt<=0
+      // 时不做运行置位——置位会点亮无收口方的黄灯（僵尸黄灯常亮、计时从 1970 起、永无
+      // turn_ended）；已结束回合的展示由 DB 重载路径接管。
+      const isForegroundLive = snap.endedAt == null && snap.generation >= 0 && snap.startedAt > 0;
+      if (!isForegroundLive) return;
+      // R2-FE-P3-03（回路外既有项 · round-002）：本地已记账终态对账——turn_ended 权威 endedAt
+      // ≥ 快照 startedAt（同主进程钟域，对齐 applyRunningOverview 既有 skip 条件）⇒ 快照描述
+      // 的回合本地已结束（概览/快照 IPC 往返竞态迟到），不得重新点亮运行态（僵尸黄灯）。
+      const endedAt = this.lastTurnEndedServerAt[sid];
+      if (endedAt != null && endedAt >= snap.startedAt) return;
       // 本地三路累加器（前台流式态 / 后台快照态；sessionStreams 既有键形态 content/thinking/tool）。
       const local = isActive
         ? { content: this.streamingContent, thinking: this.streamingThinking, tool: this.streamingTool }
@@ -1210,8 +1610,7 @@ export const useSessionStore = defineStore('session', {
       // 运行置位必须走既有 markRunning action（承担清终态/清 toolProgress/递增 generation 副作用，
       // 不得旁路另写）；传入服务器 startedAt + serverNow（同时刷新时钟偏移）。
       // R4（round-001）：先 markRunning 再落瞬态——markRunning 体内无条件 delete apiRetryInfo，
-      // 瞬态先写会被同 tick 抹除（快照恢复的 API 重试横幅永不生效）。stalled/backgroundTasks 虽
-      // 不受 markRunning 影响，一并后移保持「先运行置位、后瞬态置位」的一致顺序。
+      // 瞬态先写会被同 tick 抹除（快照恢复的 API 重试横幅永不生效）。
       this.markRunning(sid, snap.startedAt, snap.serverNow);
       // 瞬态置位：快照是查询时刻的权威值，订阅后新事件到达自然覆盖；null 表示该瞬态不存在 → 清除
       //（本地若有同键记录必早于快照拉取，属过期值）。apiRetry 需 count/limit 齐全才构成有效
@@ -1231,21 +1630,6 @@ export const useSessionStore = defineStore('session', {
       }
       if (snap.stalled) this.markStalled(sid, snap.stalled);
       else this.clearStalled(sid);
-      // 后台任务置位：startedAtServer 是主进程时钟，按本快照偏移换算为客户端等价时刻
-      //（TaskQueuePanel 计时用 now - startedAt 客户端口径）。本地已有卡（事件建立的，信息更全）
-      // 只补缺的 startedAt，不整卡覆盖。P5（2026-10-22）：按快照会话 id 落本会话桶（该函数当前
-      // 仅对 active 会话调用——ChatPage 挂载恢复 / web-bridge realign，按 snap.sessionId 落桶等价）。
-      const snapOffset = snap.serverNow - Date.now();
-      for (const [taskId, task] of Object.entries(snap.backgroundTasks)) {
-        const startedClient = task.startedAtServer - snapOffset;
-        const taskBucket = (this.backgroundTasks[sid] ??= {});
-        const existing = taskBucket[taskId];
-        if (existing) {
-          if (existing.startedAt == null) existing.startedAt = startedClient;
-        } else {
-          taskBucket[taskId] = { taskId, startedAt: startedClient };
-        }
-      }
     },
     // SA-3（turn-projection）：进行中回合概览落地点（SA-4 启动恢复接线调用）。对列表内会话逐个
     // 置运行态：非 active 会话 markRunning(sid, startedAt, serverNow)（黄灯/侧栏计时）；active 会话
@@ -1255,14 +1639,124 @@ export const useSessionStore = defineStore('session', {
     // 已在 runningSessions 的会话跳过——「先订阅后拉」协议下本地 running 态来自更早到达的
     // turn_started（含 serverNow 校正，数据不旧于概览），重复 markRunning 会无谓递增 generation
     // 并清掉事件已建立的瞬态。
-    applyRunningOverview(list: TurnRunningOverviewEntry[]) {
+    // P5（五项增强 2026-12-01）：后台驻留态落地点（use-chat 消费 background_residency_changed
+    // 后调用 + applyRuntimeSnapshot 快照恢复路径调用）。主进程权威，渲染层零臆断。
+    // R1-P3-01（round-002 修复）：增 source 来源参数——'event'（真实事件路径，use-chat 消费
+    // background_residency_changed）先递增会话序号再落值；'hydrate'（概览/快照水合）不递增。
+    // 序号表为模块级 backgroundResidencySeq（非响应式，见其定义处注释）。
+    applyBackgroundResidency(sessionId: string, residing: boolean, activeTaskIds: string[], backgroundableToolUseIds: string[], source: 'event' | 'hydrate') {
+      if (source === 'event') backgroundResidencySeq[sessionId] = (backgroundResidencySeq[sessionId] ?? 0) + 1;
+      this.backgroundResidingBySession[sessionId] = residing;
+      this.backgroundableToolUseIdsBySession[sessionId] = [...backgroundableToolUseIds];
+      this.backgroundResidencyTaskCounts[sessionId] = activeTaskIds.length;
+    },
+    // R1-P3-01（round-002 修复）：驻留事件序号快照——水合请求点在发起请求前取，透传给
+    // applyRunningOverview / applyRuntimeSnapshot 做时序对账（判定「请求在途期间是否有事件先到」）。
+    residencySeqSnapshot(): Record<string, number> {
+      return { ...backgroundResidencySeq };
+    },
+    // R1-P1-05（round-001 B4 批）：快照拉取返回 null（主进程既无投影也无附着态——保留期已清
+    // 或会话已删）时清理本地过期的投影镜像：待桥接思考胶囊（thinkingBridge）与驻留三态镜像。
+    // 三入口（switchSession / ChatPage.onMounted / web-bridge runRealignSequence）共用一个收口，
+    // 防主进程权威态已消失而本地残留旧胶囊/驻留（过期镜像复活）。
+    // R2-FE-P2-02①（round-002）：镜像对账扩到后台任务卡——主进程权威态已消失时，本地非终态
+    //（!status）任务卡必属过期镜像（重连/恢复竞态残留的僵尸「运行中」卡），同步过滤删除；
+    // 终态卡（status 在场）不在此清（保留至回合边界既有收口）。过滤后桶空删桶（与 deleteSession
+    // 分桶清理语义一致，防空桶常驻）。
+    clearProjectionMirrors(sessionId: string, seqSnapshot?: Record<string, number>) {
+      if (!sessionId) return;
+      this.setThinkingBridge(sessionId, null);
+      // B6（IR2-P2-07）+ F-P2-05#3：可选序号守卫——请求在途期间若本会话收到了更新的
+      // background_residency_changed 事件（序号已推进），慢回包的 null 快照不得清掉新建立的
+      // 驻留态与任务卡（否则新一轮僵尸呼吸灯/任务卡被误清）。无 seqSnapshot（旧客户端/本地
+      // 单测/rewind 强制清理）恒清，与修复前语义一致。
+      const seqMismatch = seqSnapshot != null
+        && (backgroundResidencySeq[sessionId] ?? 0) !== (seqSnapshot[sessionId] ?? 0);
+      if (seqMismatch) return;
+      this.applyBackgroundResidency(sessionId, false, [], [], 'hydrate');
+      const bucket = this.backgroundTasks[sessionId];
+      if (!bucket) return;
+      for (const [taskId, t] of Object.entries(bucket)) {
+        if (!t.status) delete bucket[taskId];
+      }
+      if (Object.keys(bucket).length === 0) delete this.backgroundTasks[sessionId];
+    },
+    // P6：待桥接思考摘要写入/清除（use-chat 消费 thinking_bridge_changed 后调用；bridge=null
+    // 表示清除——主进程一次性消费/点 ×/删会话广播的权威终态）。单槽覆盖，TC14。
+    setThinkingBridge(sessionId: string, bridge: import('../../shared/types/cli').InterruptedThinkingBridgeView | null) {
+      if (bridge) this.thinkingBridgeBySession[sessionId] = { ...bridge };
+      else delete this.thinkingBridgeBySession[sessionId];
+    },
+    applyRunningOverview(list: TurnRunningOverviewEntry[], seqSnapshot?: Record<string, number>) {
+      // B6（IR2-P2-07 / R9）：记录本概览权威仍后台驻留的会话 id，循环后做差集清口——
+      // 断线期间后台任务全部结束、重连概览不再含该会话时，精准清除本地残留驻留态/计数/
+      // 非终态卡（保留终态卡），侧栏僵尸呼吸灯立即熄灭。空数组 [] 照常走差集清口（B6-07）。
+      const overviewBgSessionIds = new Set<string>();
       for (const entry of list) {
+        // R1-F-A4-07（round-002）：已知删除会话的迟到概览一律拒收——deleteSession 清驻留序号
+        // 后缺省 0 === 请求前缺键快照 0，旧序号门无法拒收；三类状态写入（驻留三态、前台
+        // runningSessions、任务卡对账）全部在入口处被本门挡下。仅拦本会话内存活期内真实
+        // 删除过的 id；从未见过的合法桥接会话（缺键）与无快照旧客户端兼容路径照常。
+        if (deletedSessionIds[entry.sessionId] === true) continue;
+        // A4（2026-12-05 七项修复）：后台驻留合并——带驻留/活跃后台字段的条目先水合后台任务
+        // 卡与驻留三态（TaskStopHoldButton/BackgroundTaskBar 数据源），再决定是否置运行态。
+        // R1-P3-01（round-002 修复）：带 seqSnapshot 时先做时序对账——请求在途期间若
+        // background_residency_changed 事件已先到（会话序号 ≠ 请求前快照），该概览对驻留态已
+        // 过期，跳过驻留水合（晚到概览不得把事件结果覆盖回旧值）；运行态置位链照旧不受影响。
+        const isBackgroundResiding = entry.backgroundResiding === true
+          || (entry.backgroundActiveTaskIds?.length ?? 0) > 0;
+        if (isBackgroundResiding) overviewBgSessionIds.add(entry.sessionId);
+        if (isBackgroundResiding) {
+          // IR1-P2-03（round-001 修复）：seq 失配只跳过「驻留水合」这一步，绝不再 continue 掉
+          // 整个条目——否则同一条概览携带的前台 startedAt>0 回合被连带丢弃 markRunning
+          //（重连/刷新瞬间前台唤醒回合丢失黄灯、计时器与停止按钮）。无 seqSnapshot（旧客户端）
+          // 或序号仍一致时照常水合。
+          if (seqSnapshot == null
+            || (backgroundResidencySeq[entry.sessionId] ?? 0) === (seqSnapshot[entry.sessionId] ?? 0)) {
+            const bgIds = entry.backgroundActiveTaskIds ?? [];
+            this.applyBackgroundResidency(entry.sessionId, entry.backgroundResiding === true, bgIds, entry.backgroundableToolUseIds ?? [], 'hydrate');
+          }
+        }
         if (this.runningSessions.includes(entry.sessionId)) continue;
+        // A4：纯后台驻留条目（主进程 getRunningOverview 第三段合并段：startedAt:0/generation:-1
+        // 占位）只水合后台态，绝不 markRunning——置位会点亮无收口方的僵尸黄灯（计时从 1970 起）。
+        if (isBackgroundResiding && (entry.startedAt <= 0 || entry.generation < 0)) continue;
         // P1-G4：概览捕获早于 turn_ended 到达的对账——同钟域（均主进程 epoch ms）比较，
         // endedAt ≥ entry.startedAt ⇒ 该 entry 描述的回合已结束，不得重新点亮黄灯。
         const endedAt = this.lastTurnEndedServerAt[entry.sessionId];
         if (endedAt != null && endedAt >= entry.startedAt) continue;
         this.markRunning(entry.sessionId, entry.startedAt, entry.serverNow);
+      }
+      // ── B6（IR2-P2-07）差集清口段 ────────────────────────────────────────────
+      // 仅在带 seqSnapshot（网页重连 / 挂载恢复对账路径）时执行：旧客户端/本地单测无参调用
+      // 完全不受影响。候选集 = 本地驻留态为真 / 驻留计数 > 0 / 桶内有非终态卡的会话。
+      // 三重守卫：① 概览权威仍驻留 → 跳过；② 本会话已真实删除 → 跳过（F-P2-03 / R9，
+      // 用模块级 deletedSessionIds 而非 this.*，deleteSession 后不复活）；③ 序号推进
+      //（请求在途期间收到新实时事件）→ 跳过（B6-09，慢回包不得抹零新一轮运行态）。
+      if (seqSnapshot != null) {
+        const localBgCandidates = new Set<string>();
+        for (const [sid, residing] of Object.entries(this.backgroundResidingBySession)) {
+          if (residing) localBgCandidates.add(sid);
+        }
+        for (const [sid, cnt] of Object.entries(this.backgroundResidencyTaskCounts)) {
+          if (cnt > 0) localBgCandidates.add(sid);
+        }
+        for (const [sid, bucket] of Object.entries(this.backgroundTasks)) {
+          if (Object.values(bucket).some((t) => !t.status)) localBgCandidates.add(sid);
+        }
+        for (const sid of localBgCandidates) {
+          if (overviewBgSessionIds.has(sid)) continue;
+          if (deletedSessionIds[sid] === true) continue;
+          if ((backgroundResidencySeq[sid] ?? 0) !== (seqSnapshot[sid] ?? 0)) continue;
+          this.applyBackgroundResidency(sid, false, [], [], 'hydrate');
+          const bucket = this.backgroundTasks[sid];
+          if (bucket) {
+            for (const [taskId, task] of Object.entries(bucket)) {
+              if (!task.status) delete bucket[taskId];
+            }
+            if (Object.keys(bucket).length === 0) delete this.backgroundTasks[sid];
+          }
+        }
       }
     },
     // P1-G4（网页运行态同步）：记录主进程 turn_ended 的权威 endedAt（epoch ms，与投影 startedAt
@@ -1273,6 +1767,16 @@ export const useSessionStore = defineStore('session', {
       if (typeof endedAt !== 'number' || !Number.isFinite(endedAt)) return;
       const prev = this.lastTurnEndedServerAt[sessionId];
       this.lastTurnEndedServerAt[sessionId] = Math.max(prev ?? 0, endedAt);
+    },
+    // F1（2026-11-15 八问题批次）：写入回合终态脚注（per-session 单槽，末事件胜）。
+    //  - 无效耗时诚实降级（P2-2 无造数纪律同款）：durationMs 非正数/非有限置 0，渲染层只显
+    //    「结束于/已中断/失败」半句，绝不造数补齐耗时；
+    //  - running 门防复活：新回合已起步（runningSessions 含该会话）时迟到 turn_ended 不得
+    //    复活旧脚注（与 use-chat turn_ended 两分支 :533/:789 幂等收口门同谓词；空闲态正常入账）。
+    setTurnFootnote(sessionId: string, note: { outcome: 'success' | 'error' | 'interrupted'; durationMs: number; endedAt: number }): void {
+      const dur = Number.isFinite(note.durationMs) && note.durationMs > 0 ? note.durationMs : 0;
+      if (this.runningSessions.includes(sessionId)) return;
+      this.turnFootnote[sessionId] = { ...note, durationMs: dur };
     },
     // B1：写入最近回合元数据（内存态 + 就地补 sessions/activeSession 对象字段，保持侧栏数据一致）。
     // P2-2 语义收口：只记「完整有效记录」——耗时无效（null/非正/非有限数）一律早退、保持上一条
@@ -1325,7 +1829,23 @@ export const useSessionStore = defineStore('session', {
     // 基础状态按规则处理：running 删除回 idle；undefined 保持 idle；
     // completed 保留绿灯；network_interrupted 保留常红——exhausted 后迟到的
     // 失败 result/error/aborted 不得清掉已确认的常红。
-    markStopped(sessionId: string, options: { preserveApiRetry?: boolean } = {}) {
+    // P2-3（round-002）：options.footnoteOutcome——乐观收口临时脚注的 outcome（缺省
+    // 'interrupted' 即 abort/中断兜底/user_stopped 调用面；失败 result/error 调用面显式传
+    // 'error'，详见体内注释）。
+    // A4（2026-12-05 七项修复）：options.skipTurnFootnote——后台驻留转场收口（主回合 result
+    // 到达但仍有活跃后台任务，bgActive 门控改调本方法）传 true：回合实际未终（turn_ended 由
+    // 主进程在后台任务全部结算后的最终收口时才发），不得写假 'interrupted'/'error' 临时脚注
+    // （ 否则任务条尚在跑的会话气泡被误标「已中断」）。
+    markStopped(sessionId: string, options: { preserveApiRetry?: boolean; footnoteOutcome?: 'error' | 'interrupted'; skipTurnFootnote?: boolean } = {}) {
+      // P2-3（round-002）：真停止过渡判定（先于 runningSessions 摘除）——仅 running→stopped
+      // 的过渡落临时账，幂等重入（迟到 result/aborted 重停）不重写（endedAt 不漂移）。
+      const wasRunning = this.runningSessions.includes(sessionId);
+      // P2-3（round-002）：临时脚注耗时须先于 turnStartedAt 清除读取（计时协议同 TurnTimer：
+      // 本地钟 + serverClockOffset；缺起点/非正数由 setTurnFootnote 诚实降级置 0，无造数）。
+      const startedAt = this.turnStartedAt[sessionId];
+      const runMs = startedAt != null
+        ? Math.round(Date.now() + (this.serverClockOffset[sessionId] ?? 0) - startedAt)
+        : 0;
       this.runningSessions = this.runningSessions.filter((sid) => sid !== sessionId);
       // 清理该会话的流式快照（执行结束，快照不再需要）
       delete this.sessionStreams[sessionId];
@@ -1341,6 +1861,19 @@ export const useSessionStore = defineStore('session', {
       if (this.sessionStatus[sessionId] === 'running') {
         delete this.sessionStatus[sessionId];
       }
+      // P2-3（round-002）：乐观收口临时脚注（仅内存不落库——P2-1 中断不落库裁决维持，刷新后
+      // 自然消失）。堵 abort 乐观收口（markStopped）到 turn_ended 到达前的秒级窗：该窗内
+      // MessageList 无内存脚注会命中 DB 回落分支，把上一成功回合的「本次回复 X · 结束于 Y」
+      // 挂在刚中断回合内容下。临时账先落地显「已中断/失败」半句，权威 turn_ended 到达时经
+      // setTurnFootnote 以权威值覆盖。仅在真停止过渡（wasRunning）时记账。
+      // A4：skipTurnFootnote=true（后台驻留转场）直接跳过——回合未终，脚注由最终 turn_ended 记账。
+      if (wasRunning && !options.skipTurnFootnote) {
+        this.setTurnFootnote(sessionId, {
+          outcome: options.footnoteOutcome ?? 'interrupted',
+          durationMs: runMs,
+          endedAt: Date.now(),
+        });
+      }
     },
     // 问题 1：向非当前会话的流式快照追加内容（后台执行时累积流式，切回时恢复）。
     appendBackgroundStream(sessionId: string, type: 'content' | 'thinking' | 'tool', text: string) {
@@ -1352,6 +1885,16 @@ export const useSessionStore = defineStore('session', {
     // 问题 1：清空非当前会话的流式快照（result/error/aborted 时）。
     clearBackgroundStream(sessionId: string) {
       delete this.sessionStreams[sessionId];
+    },
+    // P7（五项增强 2026-12-01）：session_rewound 广播消费——以主进程权威消息列表替换本地
+    //（撤回的旧回合与旧附件零复活，TC21 双端刷新一致）。当前会话走 messages 主槽 +
+    // turnStartIndex 重算；非当前会话本地不缓存消息（切换时 getSessionMessages 重拉，天然一致）。
+    applyRewoundMessages(sessionId: string, messages: Message[]) {
+      if (this.activeSession?.id === sessionId) {
+        this.messages = messages;
+        this.turnStartIndex = computeTurnStartIndex(messages);
+      }
+      void sessionId;
     },
     // 卡死检测：主进程 stalled 事件 → 记录；用户「继续等待」/重试/中断 → 清除。
     markStalled(sessionId: string, info: StallInfo) {
@@ -1604,6 +2147,14 @@ export const useSessionStore = defineStore('session', {
     removeBackgroundTask(sessionId: string, taskId: string) {
       delete this.backgroundTasks[sessionId]?.[taskId];
     },
+    // B1（2026-12-10 后台子任务交互重构，F-P1-06）：嵌套 L2 子 Agent 终态写入（侧通道专用）。
+    // 只写 subagentChildTaskOutcomes（绝不写 backgroundTasks——顶层零污染）；按 toolUseId 键，
+    // 同 toolUseId 后到者胜（最后终态）。
+    setSubagentChildTaskOutcome(sessionId: string, toolUseId: string, outcome: BackgroundTaskOutcome) {
+      if (!sessionId || !toolUseId) return;
+      this.subagentChildTaskOutcomes[sessionId] ??= {};
+      this.subagentChildTaskOutcomes[sessionId][toolUseId] = outcome;
+    },
     // D 点：回合边界清卡（新用户消息成功发出处调用）——只清【本会话】上一回合【终态】卡
     // （completed/failed/stopped）；运行中卡保留跨回合（新回合的 progress 继续被消费）；
     // 其他会话的桶一律不动（P5：1973d30「运行中卡跨回合保留」语义保留、作用域收窄到本会话）。
@@ -1618,6 +2169,48 @@ export const useSessionStore = defineStore('session', {
       if (Object.keys(next).length === 0) delete this.backgroundTasks[sessionId];
       else this.backgroundTasks[sessionId] = next;
     },
+    // B5（2026-12-10，边界 3A）：回合边界「归档」替代删除——将本会话全部终态卡（completed/failed/
+    // stopped）置 archived=true 并返回本次新归档的 taskId[]（供发送失败回滚反归档）。与
+    // clearBackgroundTasks 的区别：后者物理删除终态卡（旧契约保留不动），本方法保留卡片、仅打归档
+    // 标记（供「历史任务（N）」折叠抽屉展示）。运行中卡（!status）零触碰（跨回合保留在当前区）。
+    archiveTerminalBackgroundTasks(sessionId: string): string[] {
+      const bucket = this.backgroundTasks[sessionId];
+      if (!bucket) return [];
+      const newlyArchived: string[] = [];
+      for (const [id, task] of Object.entries(bucket)) {
+        if (task.status && task.archived !== true) {
+          task.archived = true;
+          newlyArchived.push(id);
+        }
+      }
+      return newlyArchived;
+    },
+    // B5（2026-12-10）：发送失败回滚反归档——将本次新归档的终态卡恢复回当前区（archived=false）。
+    // 只复位传入的 taskId（绝不动更早轮次已在历史抽屉中的任务）；缺桶/缺卡静默 no-op。
+    unarchiveBackgroundTasks(sessionId: string, taskIds: string[]) {
+      if (!taskIds.length) return;
+      const bucket = this.backgroundTasks[sessionId];
+      if (!bucket) return;
+      for (const id of taskIds) {
+        const task = bucket[id];
+        if (task && task.archived === true) {
+          task.archived = false;
+        }
+      }
+    },
+    // A4（2026-12-05 七项修复，A4-18）：撤回广播（session_rewound）后的整桶清理——旧回合被
+    // 彻底撤回时其残留后台任务卡（含运行中假计时器）与驻留三态一并清零。与 clearBackgroundTasks
+    // 的区别：后者只清终态卡（新回合边界保运行卡跨回合），本方法**整桶清空**（撤回语义下旧回合
+    // 的运行卡也是僵尸）。仅定点本会话桶（多会话隔离），其他会话零触碰；随驻留三态镜像一并清。
+    clearAllBackgroundTasks(sessionId: string) {
+      if (!sessionId) return;
+      delete this.backgroundTasks[sessionId];
+      // B1：嵌套 L2 终态侧通道随整桶清理一并收口（撤回语义下旧回合的 L2 终态同样作废）。
+      delete this.subagentChildTaskOutcomes[sessionId];
+      // IR1-P3-04（round-001 修复）：撤回是真实状态跃迁而非水合——必须走 'event' 递增序号，
+      // 否则撤回前抓到旧序号的请求（概览/快照）迟到回写可把会话翻回 backgroundResiding:true。
+      this.applyBackgroundResidency(sessionId, false, [], [], 'event');
+    },
     // C：实时压缩态。
     setCompacting(v: boolean) {
       this.compacting = v;
@@ -1630,17 +2223,37 @@ export const useSessionStore = defineStore('session', {
     setRightTab(tab: 'all' | 'plan' | 'queue' | 'subagent' | 'background' | 'changes') {
       this.rightTab = tab;
     },
-    // 折叠/展开活动总览主体（保留 rail 图标轨）。
+    // 折叠/展开活动总览主体（保留 rail 图标轨）。D1：翻转先行+写回 localStorage（try/catch 静默）。
     toggleOverviewCollapsed() {
       this.overviewCollapsed = !this.overviewCollapsed;
+      try { localStorage.setItem(LS_COLLAPSE.overview, this.overviewCollapsed ? '1' : '0'); } catch { /* 静默 */ }
+    },
+    // 折叠/展开左侧栏（UI13-P4）：同步布尔翻转，无异步中间态（连点最终态=最后一次点击）。
+    // D1：翻转后写回 localStorage（try/catch 静默，无异步中间态不变）。
+    toggleSidebarCollapsed() {
+      this.sidebarCollapsed = !this.sidebarCollapsed;
+      try { localStorage.setItem(LS_COLLAPSE.sidebar, this.sidebarCollapsed ? '1' : '0'); } catch { /* 静默 */ }
     },
     // 主流程子 Agent 锚点点击：切到子Agent Tab 并标记要定位的 parentAgentId。
+    // A4（2026-12-05）：右侧总览折叠时自动展开（BackgroundTaskBar/工具行点名定位的前置——
+    // 折叠态下定位无目标卡可滚，先 toggleOverviewCollapsed 展开再高亮）。
     focusSubAgent(parentAgentId: string) {
+      if (this.overviewCollapsed) this.toggleOverviewCollapsed();
       this.rightTab = 'subagent';
       this.focusedSubAgentId = parentAgentId;
     },
     clearFocusedSubAgent() {
       this.focusedSubAgentId = null;
+    },
+    // A4（2026-12-05）：后台任务条胶囊点击（非子 Agent 类任务）→ 切「后台任务」Tab 并标记
+    // 定位 taskId（TaskQueuePanel watch bg-task-${taskId} 滚动高亮）；折叠总览自动展开。
+    focusBackgroundTask(taskId: string) {
+      if (this.overviewCollapsed) this.toggleOverviewCollapsed();
+      this.rightTab = 'background';
+      this.focusedBackgroundTaskId = taskId;
+    },
+    clearFocusedBackgroundTask() {
+      this.focusedBackgroundTaskId = null;
     },
     finalizeStream() {
       if (this.streamingContent) {

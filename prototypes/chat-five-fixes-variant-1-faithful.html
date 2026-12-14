@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>变体一 · 忠实收敛 — 聊天页五问题修复效果图</title>
+<style>
+/* ── claude-link 默认 warm-paper 主题 token（与 variables.css 对齐）── */
+:root {
+  --color-bg: #F8F4ED;
+  --color-panel: #F4F0EA;
+  --color-panel-soft: #FCFAF5;
+  --color-border: rgba(122, 96, 88, 0.18);
+  --color-border-strong: #D9D0C6;
+  --color-text: #3B3D3F;
+  --color-text-muted: #6A6C70;
+  --color-accent: #537D96;
+  --color-accent-strong: #456A80;
+  --color-fail: #C05656;
+  --color-success: #4A9E5E;
+  --radius-sm: 8px; --radius-md: 12px; --radius-pill: 999px;
+  --elevation-1: 0 1px 2px rgba(0,0,0,0.06);
+  --ring-light: inset 0 -1px 0 rgba(0,0,0,0.04);
+  --font-sans: Inter, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", Consolas, monospace;
+  --sidebar-width: 240px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: var(--font-sans); background: var(--color-bg); color: var(--color-text); height: 100vh; display: flex; overflow: hidden; font-size: 14px; }
+
+/* ══ 侧栏 ══ */
+.sidebar { width: var(--sidebar-width); min-width: var(--sidebar-width); background: var(--color-panel); border-right: 1px solid var(--color-border-strong); display: flex; flex-direction: column; }
+.sidebar__brand { display: flex; align-items: center; gap: 8px; padding: 14px 16px 8px; font-weight: 700; font-size: 13px; }
+.sidebar__brand-dot { width: 20px; height: 20px; border-radius: 6px; background: var(--color-accent); }
+.sidebar__new { margin: 6px 12px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--color-accent); color: #fff; font-weight: 600; text-align: center; font-size: 13px; }
+.sidebar__search { margin: 0 12px 8px; padding: 7px 10px; border-radius: var(--radius-sm); background: var(--color-panel-soft); border: 1px solid var(--color-border); color: var(--color-text-muted); font-size: 12px; display: flex; justify-content: space-between; }
+.sidebar__search kbd { border: 1px solid var(--color-border); border-radius: 4px; padding: 0 4px; font-size: 10px; }
+/* 【问题1 修复】滚动条贴近侧栏右缘：滚动容器 padding-right 归零，滚动条贴边 2px，
+   不再与拖拽调宽边缘之间留大空隙 */
+.sidebar__sessions { flex: 1; overflow-y: auto; padding: 4px 0 4px 8px; scrollbar-gutter: stable; }
+.sidebar__sessions::-webkit-scrollbar { width: 8px; }
+.sidebar__sessions::-webkit-scrollbar-thumb { background: rgba(122,96,88,0.25); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+.sidebar__sessions::-webkit-scrollbar-thumb:hover { background: rgba(122,96,88,0.4); border: 2px solid transparent; background-clip: padding-box; }
+.sidebar__sessions::-webkit-scrollbar-track { background: transparent; }
+.group-label { font-size: 10px; font-weight: 700; text-transform: uppercase; color: var(--color-text-muted); padding: 10px 8px 4px; letter-spacing: 0.5px; }
+.session-card { padding: 8px 10px; border-radius: var(--radius-sm); font-size: 12.5px; color: var(--color-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 2px; cursor: pointer; }
+.session-card:hover { background: var(--color-panel-soft); }
+.session-card--active { background: var(--color-panel-soft); border: 1px solid color-mix(in srgb, var(--color-accent) 35%, transparent); font-weight: 600; }
+.session-card time { display: block; font-size: 10px; color: var(--color-text-muted); font-weight: 400; margin-top: 2px; }
+.sidebar__footer { padding: 8px 12px; border-top: 1px solid var(--color-border); display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--color-text-muted); }
+
+/* ══ 主区 ══ */
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.chat-header { padding: 10px 24px; border-bottom: 1px solid var(--color-border); font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; color: var(--color-text); }
+.chat-header span:last-child { font-weight: 400; color: var(--color-text-muted); font-size: 12px; }
+
+/* 【问题2 修复】无页面级横向滚动条：滚动容器只允许纵向滚动，
+   长内容在列内折行，代码块内部自行横向滚动 */
+.chat-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 20px max(24px, calc((100% - 800px) / 2)); }
+.chat-inner { max-width: 752px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+
+.bubble-wrap { display: flex; flex-direction: column; }
+.bubble-wrap--user { align-self: flex-end; align-items: flex-end; }
+.bubble-wrap--assistant { align-self: flex-start; align-items: flex-start; max-width: 100%; }
+
+.bubble { padding: 12px 16px; border-radius: var(--radius-md); position: relative; }
+.bubble--user { max-width: 85%; background: color-mix(in srgb, var(--color-accent) 12%, var(--color-panel-soft)); border: 1px solid color-mix(in srgb, var(--color-accent) 30%, transparent); border-right: 3px solid var(--color-accent); box-shadow: var(--ring-light), var(--elevation-1); word-break: break-word; overflow-wrap: anywhere; }
+.bubble--assistant { max-width: 85%; background: var(--color-panel-soft); border: 1px solid var(--color-border); border-left: 3px solid var(--color-accent); box-shadow: var(--ring-light), var(--elevation-1); line-height: 1.75; word-break: break-word; overflow-wrap: anywhere; }
+.bubble--assistant p { margin: 0 0 0.35rem; }
+.bubble--assistant p:last-child { margin-bottom: 0; }
+
+/* 【问题5 修复】折叠思考块：宽度收窄到与正文气泡同列（max-width:85% 同参照），
+   不再比正文宽 */
+.thinking-block { max-width: 85%; align-self: flex-start; border: 1px dashed color-mix(in srgb, var(--color-accent) 40%, transparent); border-radius: var(--radius-md); background: color-mix(in srgb, var(--color-accent) 5%, transparent); }
+.thinking-block summary { display: flex; align-items: center; gap: 6px; padding: 8px 14px; font-size: 12px; color: var(--color-text-muted); cursor: pointer; list-style: none; }
+.thinking-block summary::-webkit-details-marker { display: none; }
+.thinking-block summary .chev { transition: transform .15s; font-size: 10px; }
+.thinking-block[open] summary .chev { transform: rotate(90deg); }
+.thinking-body { padding: 4px 14px 10px; font-size: 12.5px; color: var(--color-text-muted); line-height: 1.7; word-break: break-word; overflow-wrap: anywhere; }
+
+/* 工具调用行（折叠态）：与正文同宽对齐 */
+.tool-row { max-width: 85%; align-self: flex-start; display: flex; align-items: center; gap: 8px; padding: 7px 14px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-panel); font-size: 12px; color: var(--color-text-muted); box-shadow: var(--ring-light); }
+.tool-row .ok { color: var(--color-success); font-weight: 700; }
+.tool-row code { font-family: var(--font-mono); font-size: 11px; color: var(--color-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 480px; }
+
+/* 【问题2 修复】代码块：pre 自身横向滚动，不撑破页面 */
+.code-card { max-width: 100%; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-panel); overflow: hidden; margin: 6px 0; }
+.code-card header { padding: 6px 12px; font-size: 11px; color: var(--color-text-muted); border-bottom: 1px solid var(--color-border); font-family: var(--font-mono); }
+.code-card pre { padding: 10px 12px; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; overflow-x: auto; }
+.code-card pre::-webkit-scrollbar { height: 8px; }
+.code-card pre::-webkit-scrollbar-thumb { background: rgba(122,96,88,0.25); border-radius: 4px; }
+
+/* 【问题3 修复】用户消息发送时间：与 assistant 脚注同族样式
+   （时钟图标 + muted 小字 + tabular-nums + 同分隔语言），从"你 · 发送于"纯文字升级 */
+.bubble-caption { margin-top: 4px; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; padding-right: 4px; }
+.bubble-caption .clock { width: 12px; height: 12px; fill: none; stroke: var(--color-accent-strong); stroke-width: 1.8; stroke-linecap: round; opacity: 0.85; }
+.bubble-caption .strong { color: var(--color-text); font-weight: 600; }
+
+/* 【问题4 修复】翻译/复制按钮：从"气泡右下角外侧裸图标"收编为
+   meta 行内联操作钮（hover 显现，带圆角底 + 统一 14px 图标规格） */
+.bubble-meta { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--color-border); display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.bubble-meta .clock { width: 12px; height: 12px; fill: none; stroke: var(--color-accent-strong); stroke-width: 1.8; stroke-linecap: round; opacity: 0.85; flex: none; }
+.bubble-meta .strong { color: var(--color-text); font-weight: 600; }
+.bubble-meta .spacer { flex: 1; }
+.icon-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: var(--radius-sm); border: 1px solid transparent; background: transparent; color: var(--color-text-muted); font-size: 11px; cursor: pointer; opacity: 0; transition: opacity .15s, background .15s, color .15s; }
+.bubble:hover .icon-btn, .icon-btn:focus-visible { opacity: 1; }
+.icon-btn:hover { color: var(--color-accent-strong); background: color-mix(in srgb, var(--color-accent) 12%, var(--color-panel-soft)); border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-border)); }
+.icon-btn svg { width: 13px; height: 13px; fill: currentColor; }
+.icon-btn--copied { color: var(--color-accent-strong); background: color-mix(in srgb, var(--color-accent) 18%, var(--color-panel-soft)); border-color: color-mix(in srgb, var(--color-accent) 50%, var(--color-border)); opacity: 1; }
+/* 翻译钮四态：idle 同 copy；translating 常显 spinner；done 显示"中/EN"切换 pill；error 红字 */
+.icon-btn--translating { opacity: 1; color: var(--color-accent-strong); }
+.icon-btn--translating .spin { width: 12px; height: 12px; border: 2px solid color-mix(in srgb, var(--color-accent) 35%, transparent); border-top-color: var(--color-accent-strong); border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.icon-btn--error { opacity: 1; color: var(--color-fail); }
+.demo-note { margin: 18px 0 6px; font-size: 11px; color: var(--color-text-muted); border-top: 1px dashed var(--color-border); padding-top: 8px; }
+.pill-tag { display: inline-block; padding: 1px 8px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--color-accent) 14%, transparent); color: var(--color-accent-strong); font-size: 10px; margin: 0 4px; }
+</style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="sidebar__brand"><div class="sidebar__brand-dot"></div>Claude Link</div>
+    <div class="sidebar__new">+ 新建会话</div>
+    <div class="sidebar__search"><span>搜索会话…</span><kbd>/</kbd></div>
+    <!-- 滚动条贴右缘（问题1 修复后）：thumb 距侧栏右缘仅 2px -->
+    <nav class="sidebar__sessions">
+      <div class="group-label">今天</div>
+      <div class="session-card session-card--active">修复聊天页横向滚动条问题<time>14:02</time></div>
+      <div class="session-card">翻译设置 UI 三变体评审<time>11:37</time></div>
+      <div class="session-card">agent2API 部署脚本排查<time>09:15</time></div>
+      <div class="group-label">昨天</div>
+      <div class="session-card">问题对话框三变体效果图<time>昨天 20:44</time></div>
+      <div class="session-card">selftest 静态清单登记<time>昨天 16:20</time></div>
+      <div class="session-card">sidecar 进程崩溃分析<time>昨天 10:03</time></div>
+      <div class="group-label">本周</div>
+      <div class="session-card">v0.4.17 发布流程<time>周一 18:30</time></div>
+      <div class="session-card">MCP 冒烟隔离 profile<time>周一 15:12</time></div>
+      <div class="session-card">turn-diff checkpoint 对齐<time>周一 09:40</time></div>
+      <div class="session-card">侧栏折叠轨交互优化<time>周二 14:22</time></div>
+      <div class="session-card">字体缩放档位迁移<time>周二 11:05</time></div>
+      <div class="session-card">warm-paper 主题微调<time>周三 17:48</time></div>
+    </nav>
+    <div class="sidebar__footer"><span>⚙ 设置</span><span>「 折叠</span></div>
+  </aside>
+
+  <main class="main">
+    <div class="chat-header"><span>修复聊天页横向滚动条问题</span><span>GLM-5.3 · 12 条消息</span></div>
+    <div class="chat-scroll">
+      <div class="chat-inner">
+
+        <!-- 用户消息：新发送时间样式（问题3） -->
+        <div class="bubble-wrap bubble-wrap--user">
+          <div class="bubble bubble--user">主会话页面出现横向滚动条了，长 URL 直接把布局撑破，这个必须自动换行处理掉。另外看下这个超长链接 https://example.com/docs/very/long/path/that/never/ends?with=parameters&and=more</div>
+          <div class="bubble-caption">
+            <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+            <span class="strong">发送于</span> 14:02:11
+          </div>
+        </div>
+
+        <!-- assistant 回复：新 meta 行 + 内联按钮（问题4）；长 URL 折行（问题2） -->
+        <div class="bubble-wrap bubble-wrap--assistant">
+          <div class="bubble bubble--assistant">
+            <p>已定位：横向滚动来自 <code>white-space: nowrap</code> 的长行与未约束的 <code>pre</code>。修复为列内 <code>overflow-wrap: anywhere</code> 折行 + 代码块内部滚动，例如：</p>
+            <div class="code-card">
+              <header>ts</header>
+              <pre>.message-list__scroller {
+  overflow-y: auto;
+  overflow-x: hidden;   /* 页面级横向滚动禁止 */
+}
+pre { overflow-x: auto; } /* 代码块内部滚动 */</pre>
+            </div>
+            <p>长链接也会在任意字符处折行：<span style="word-break:break-all;color:var(--color-accent-strong)">https://example.com/docs/very/long/path/that/never/ends?with=parameters&and=more</span></p>
+            <!-- 新 meta 行：脚注 + 内联操作钮同排（问题4 修复核心） -->
+            <div class="bubble-meta">
+              <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span class="strong">0:42</span><span>· 结束于 14:02:53</span>
+              <span class="spacer"></span>
+              <!-- hover 后可见的操作钮组（本图演示 hover 态） -->
+              <button class="icon-btn"><svg viewBox="0 0 24 24"><path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg>复制</button>
+              <button class="icon-btn"><svg viewBox="0 0 24 24"><path d="M12.87 15.07l-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></svg>翻译</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 折叠思考块：宽度与正文对齐（问题5） -->
+        <details class="thinking-block">
+          <summary><span class="chev">▶</span>已深度思考（用时 6 秒）</summary>
+          <div class="thinking-body">用户报告横向滚动条。排查顺序：scroller 的 overflow 设置 → 752px 列内未折行元素 → pre 默认 overflow。定位到 pre 与长 URL，分别在块内滚动与 anywhere 折行即可，不动布局骨架。</div>
+        </details>
+
+        <!-- 工具行：与正文同宽（问题5） -->
+        <div class="tool-row"><span class="ok">✓</span><span>Edit</span><code>src/renderer/components/chat/MessageList.vue</code><span>· +3 −1</span></div>
+
+        <!-- 用户消息 2 -->
+        <div class="bubble-wrap bubble-wrap--user">
+          <div class="bubble bubble--user">好，翻译按钮什么时候会出现？我平时不想看到它。</div>
+          <div class="bubble-caption">
+            <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+            <span class="strong">发送于</span> 14:05:40
+          </div>
+        </div>
+
+        <!-- assistant 回复 2：翻译三态演示（translating / done / error 由三张图区隔说明） -->
+        <div class="bubble-wrap bubble-wrap--assistant">
+          <div class="bubble bubble--assistant">
+            <p>默认随气泡 hover 才浮现，与复制钮同排同语言；只有翻译进行中（可中止）或失败（可重试）时才常显。进行中形态：<span class="icon-btn icon-btn--translating" style="position:static;display:inline-flex"><span class="spin"></span>翻译中 · 可点击中止</span></p>
+            <div class="bubble-meta">
+              <svg class="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+              <span class="strong">0:18</span><span>· 结束于 14:06:12</span>
+              <span class="spacer"></span>
+              <button class="icon-btn icon-btn--copied"><svg viewBox="0 0 24 24"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg>已复制</button>
+              <button class="icon-btn"><svg viewBox="0 0 24 24"><path d="M12.87 15.07l-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></svg>翻译</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="demo-note">变体一 · 忠实收敛：五问题的最小改动解——①滚动条贴侧栏右缘 2px；②页面级横向滚动禁止 + 代码块内部滚动 + URL anywhere 折行；③发送时间升级为「时钟 + 发送于 HH:mm:ss」同族脚注；④复制/翻译收编为 meta 行内联钮（hover 显现、统一图标+文字规格、四态齐备）；⑤思考块/工具行 max-width 与正文气泡同为 85% 同列对齐。</div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

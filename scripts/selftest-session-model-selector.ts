@@ -155,7 +155,11 @@ console.log('\n=== 6) 渲染层：级联选择器（A2 视觉 1:1）+ 会话选�
   const ss = readRel('src/renderer/stores/session-store.ts');
   const api = readRel('src/preload/api.ts');
 
-  check('SessionToolbar 挂载 ProviderModelSelector（替换旧 ModelSelector；生成中不再禁用）', st.includes('<ProviderModelSelector />') && !st.includes('ProviderModelSelector :disabled') && !st.includes("from './ModelSelector.vue'"));
+  // W6 收口最小同步（U3b 2026-11-30）：使用点接线升级为 @model-switched 透传，旧字面
+  // '<ProviderModelSelector />' 不再存在——改按开标签自闭合存在 + 零 :disabled 双断言，
+  // 保留旧 ModelSelector 负断言（语义不减）。
+  check('SessionToolbar 挂载 ProviderModelSelector（替换旧 ModelSelector；生成中不再禁用）',
+    /<ProviderModelSelector\b[^>]*\/>/.test(st) && !/<ProviderModelSelector\b[^>]*:disabled/.test(st) && !st.includes("from './ModelSelector.vue'"));
   check('旧 ModelSelector.vue 已删除', readRel('src/renderer/components/chat/ModelSelector.vue') === '');
 
   // a2 关键尺寸/结构契约（rem 化，随 fontScale 缩放）。
@@ -167,7 +171,10 @@ console.log('\n=== 6) 渲染层：级联选择器（A2 视觉 1:1）+ 会话选�
   check('左列页脚「设置中管理供应商」跳设置', pms.includes('设置中管理供应商') && pms.includes("router.push('/config')"));
   check('右列页脚「下一条消息起生效 · 全部任务统一当前模型」', pms.includes('下一条消息起生效') && pms.includes('全部任务统一当前模型'));
   check('模型 ID 用 mono 字体', pms.includes('model-id') && /font-mono/.test(pms));
-  check('触发器显示 供应商名 / 模型ID + ⌃', pms.includes('model-trigger__provider') && pms.includes('model-trigger__model'));
+  // UI-v2 点 P3（2026-11-29）：触发器去供应商前缀——直接显示完整模型全名（label 由
+  // shared/composer-ui formatModelTriggerDisplay 单源输出）；供应商名与「/」分隔符退场，
+  // 完整「供应商 / 模型」上下文移到悬停 tooltip。
+  check('触发器直接显示完整模型全名（无供应商前缀/分隔符；tooltip 保完整上下文）', !pms.includes('model-trigger__provider') && !pms.includes('model-trigger__sep') && pms.includes('formatModelTriggerDisplay') && pms.includes('triggerDisplay.label') && pms.includes('model-trigger__model'));
   check('ESC / 点外部关闭', pms.includes("key === 'Escape'") && pms.includes('handleClickOutside'));
   check('空库兜底「未配置模型 → 前往设置」', pms.includes('未配置模型 → 前往设置'));
   check('两列独立滚动（各自 .scroll overflow-y:auto）', /\.scroll \{[\s\S]*?overflow-y: auto/.test(pms));

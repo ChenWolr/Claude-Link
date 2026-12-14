@@ -187,42 +187,91 @@ async function runTurn(): Promise<{
   };
 
   console.log('=== 引擎后台请求六开关 seam 自测（真实 buildSpawnEnv / buildClaudeLinkSettingsBlock + fake sdk.query）===');
+  // ── A3（2026-12-05 七项修复）同步（01-impl-design §3.1 #3）：subagentAlwaysBackground 默认
+  // true 时 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS 被跳过注入（启用=不注入禁用键，绝不赋 '0'，
+  // 即使 disableBackgroundTasks:true）；其余 5 开关零回归；显式 false 恢复原有六键语义。
+  const BG_KEY = 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS';
 
-  // 断言 1：默认 config（全开）→ 进程 env 通道注入全部六键 === '1'。
+  // 断言 1：默认 config（全开 + subagentAlwaysBackground 默认 true）→ 其余 5 键注入 '1'、
+  // 禁用键不存在（跳过），即使 disableBackgroundTasks:true。
   {
     const cfg = getConfig();
     const envDefault = buildSpawnEnv();
     check('① 默认 config 六字段全 true', SIX.every(({ field }) => cfg[field] === true),
       JSON.stringify(SIX.map(({ field }) => [field, cfg[field]])));
+    check('① 默认 config subagentAlwaysBackground === true（A3 新开关缺省开）', cfg.subagentAlwaysBackground === true,
+      `实际=${String(cfg.subagentAlwaysBackground)}`);
     for (const { field, key } of SIX) {
-      check(`① buildSpawnEnv() 注入 ${key} === '1'（${field} 默认 true）`, envDefault[key] === '1',
-        `实际=${String(envDefault[key])}`);
+      if (key === BG_KEY) {
+        check(`① buildSpawnEnv() 跳过 ${key}（subagentAlwaysBackground 默认 true，即使 disableBackgroundTasks:true）`,
+          !(key in envDefault) && envDefault[key] !== '0', `实际=${String(envDefault[key])}`);
+      } else {
+        check(`① buildSpawnEnv() 注入 ${key} === '1'（${field} 默认 true，A3 零回归）`, envDefault[key] === '1',
+          `实际=${String(envDefault[key])}`);
+      }
     }
   }
 
   // 断言 2：六字段逐个单开（其余显式 false 压住默认 true）→ 进程 env 通道只注入对应键 '1'（逐字段断言）。
+  // A3 同步：禁用键单开时被 subagentAlwaysBackground（默认 true）跳过——其余五键语义不变；
+  // 末尾再显式 subagentAlwaysBackground:false 复跑禁用键单开，恢复注入（关闭态=完整旧行为）。
   for (const { field, key } of SIX) {
     for (const f of SIX) saveConfig({ [f.field]: false } as Record<string, boolean>);
     const saved = saveConfig({ [field]: true } as Record<string, boolean>);
     const envOn = buildSpawnEnv();
     check(`② saveConfig({${field}:true}) 读回 true`, saved[field] === true, `实际=${String(saved[field])}`);
-    check(`② buildSpawnEnv() 注入 ${key} === '1'`, envOn[key] === '1', `实际=${String(envOn[key])}`);
+    if (key === BG_KEY) {
+      check(`② buildSpawnEnv() 跳过 ${key}（${field} 单开但 subagentAlwaysBackground 默认 true）`,
+        !(key in envOn) && envOn[key] !== '0', `实际=${String(envOn[key])}`);
+    } else {
+      check(`② buildSpawnEnv() 注入 ${key} === '1'`, envOn[key] === '1', `实际=${String(envOn[key])}`);
+    }
     const others = SIX.filter((f) => f.key !== key);
     check(`② 其余五键不出现（${field} 单开，显式 false 生效）`, others.every(({ key: k }) => !(k in envOn)),
       others.filter(({ key: k }) => k in envOn).map((f) => f.key).join(','));
   }
-  // 还原默认全开，避免污染后续断言。
+  // A3 关闭态恢复面：subagentAlwaysBackground 显式 false + disableBackgroundTasks 单开 → 恢复注入。
+  {
+    for (const f of SIX) saveConfig({ [f.field]: false } as Record<string, boolean>);
+    saveConfig({ disableBackgroundTasks: true, subagentAlwaysBackground: false });
+    const envOff = buildSpawnEnv();
+    check(`②A3 subagentAlwaysBackground:false 恢复注入 ${BG_KEY} === '1'（绝不 '0'）`,
+      envOff[BG_KEY] === '1' && envOff[BG_KEY] !== '0', `实际=${String(envOff[BG_KEY])}`);
+    const others = SIX.filter((f) => f.key !== BG_KEY);
+    check('②A3 恢复态其余五键仍不出现（显式 false 不受 A3 恢复影响）',
+      others.every(({ key: k }) => !(k in envOff)), others.filter(({ key: k }) => k in envOff).map((f) => f.key).join(','));
+  }
+  // 还原默认全开，避免污染后续断言（A3：subagentAlwaysBackground 一并还原 true）。
   for (const f of SIX) saveConfig({ [f.field]: true } as Record<string, boolean>);
+  saveConfig({ subagentAlwaysBackground: true });
 
-  // 断言 3：六字段全部 true → 生产 query 的 Options.settings.env 六键全部 === '1'（送达 SDK Options 主证据）。
+  // 断言 3：六字段全部 true → 生产 query 的 Options.settings.env：其余 5 键 === '1' 且
+  // 禁用键被 subagentAlwaysBackground（默认 true）跳过（A3 同步：启用=不注入禁用键）。
   {
     for (const f of SIX) saveConfig({ [f.field]: true } as Record<string, boolean>);
     const r = await runTurn();
     check('③ query 走 SDK 路径（工厂被调用，exit 0）', r.factoryCalls === 1 && r.exitCode === 0, `factoryCalls=${r.factoryCalls} exitCode=${r.exitCode}`);
     for (const { field, key } of SIX) {
-      check(`③ Options.settings.env 的 ${key} === '1'（送达引擎）`, r.settingsEnv?.[key] === '1',
+      if (key === BG_KEY) {
+        check('③ Options.settings.env 跳过 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS（A3 默认态，绝不 0）',
+          !!r.settingsEnv && !(key in r.settingsEnv) && r.settingsEnv?.[key] !== '0',
+          r.settingsEnv ? `实际=${JSON.stringify(r.settingsEnv[key])}` : 'settings.env 未捕获');
+      } else {
+        check(`③ Options.settings.env 的 ${key} === '1'（送达引擎，A3 零回归）`, r.settingsEnv?.[key] === '1',
+          r.settingsEnv ? `实际=${JSON.stringify(r.settingsEnv[key])}` : 'settings.env 未捕获');
+      }
+    }
+  }
+  // 断言 3-A3：显式 subagentAlwaysBackground:false + 六字段全 true → settings.env 恢复六键全 '1'。
+  {
+    saveConfig({ subagentAlwaysBackground: false });
+    const r = await runTurn();
+    check('③A3 query 走 SDK 路径（工厂被调用，exit 0）', r.factoryCalls === 1 && r.exitCode === 0, `factoryCalls=${r.factoryCalls} exitCode=${r.exitCode}`);
+    for (const { key } of SIX) {
+      check(`③A3 关闭态恢复注入 ${key} === '1'（绝不 '0'）`, r.settingsEnv?.[key] === '1' && r.settingsEnv?.[key] !== '0',
         r.settingsEnv ? `实际=${JSON.stringify(r.settingsEnv[key])}` : 'settings.env 未捕获');
     }
+    saveConfig({ subagentAlwaysBackground: true });
   }
 
   // 断言 4：六字段全部显式 false → 生产 query 的 Options.settings.env 不含六键（关=完全不注入）。
@@ -239,9 +288,15 @@ async function runTurn(): Promise<{
   // 断言 5：UI 链 + 主进程 config 链文本断言。
   {
     const configPageSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'pages', 'ConfigPage.vue'), 'utf-8');
-    const persistedBlock = configPageSrc.match(/const PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '';
+    // J4 最小同步（round-004 G1）：PERSISTED_FIELDS 数组字面已上移单源 src/shared/config-editable-fields.ts，
+    // ConfigPage.vue 仅保留 `const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;` 别名。字段清单断言改钉单源
+    // 文件（等价强度），并补钉别名一行防清单旁路。
+    const sharedFieldsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'shared', 'config-editable-fields.ts'), 'utf-8');
+    const persistedBlock = (sharedFieldsSrc.match(/export const CONFIG_PERSISTED_FIELDS = \[[\s\S]*?\] as const;/)?.[0] ?? '')
+      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    check('⑤ ConfigPage.vue PERSISTED_FIELDS 别名指向单源 CONFIG_PERSISTED_FIELDS', /const PERSISTED_FIELDS = CONFIG_PERSISTED_FIELDS;/.test(configPageSrc), 'ConfigPage.vue 未找到单源别名');
     for (const { field } of SIX) {
-      check(`⑤ ConfigPage.vue PERSISTED_FIELDS 含 '${field}'`, persistedBlock.includes(`'${field}'`), 'PERSISTED_FIELDS 数组中未找到');
+      check(`⑤ PERSISTED_FIELDS 单源（config-editable-fields.ts）含 '${field}'`, persistedBlock.includes(`'${field}'`), 'CONFIG_PERSISTED_FIELDS 数组中未找到');
       check(`⑤ ConfigPage.vue 模板已隐藏（无 v-model="store.config.${field}"）`, !configPageSrc.includes(`v-model="store.config.${field}"`), '模板中仍存在该开关');
     }
     check('⑤ ConfigPage.vue 模板已移除 .field-group-note 组说明', !/class="field-group-note"/.test(configPageSrc), '模板中仍存在');

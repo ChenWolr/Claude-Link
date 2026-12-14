@@ -26,8 +26,10 @@ function windowAfter(src: string, anchor: string, target: string, radius = 400):
   return at !== -1 && src.slice(at, at + anchor.length + radius).includes(target);
 }
 
+// 撞钉最小同步（dwfq-4b8bf5fa-4 扩圈裁定）：B3/R1-P1-03 gotResult 字段化令旧闭包守卫字面全仓零残留，
+// 生产收尾守卫现为 entry.gotResult !== true，仅同步锚字面、窗口与断言语义零变化。
 scheck('结构① 合成 aborted 出口（流丢 result）补记账',
-  windowAfter(backend, 'if (isCurrentEntry(sessionId, entry) && !gotResult) {', 'finishApiRetryExhausted(sessionId, mainWindow, entry.queryInstance)'));
+  windowAfter(backend, 'if (isCurrentEntry(sessionId, entry) && entry.gotResult !== true) {', 'finishApiRetryExhausted(sessionId, mainWindow, entry.queryInstance)'));
 scheck('结构② catch 非（用户中断）出口补记账', (() => {
   const at = backend.indexOf('if (interruptedQueries.has(query)) {');
   const elseAt = backend.indexOf('} else {', at);
